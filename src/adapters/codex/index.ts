@@ -913,6 +913,11 @@ export function createCodexAdapter(
             }
           },
           onClose: () => {
+            if (!closingStarter && delivery === "auto" && targetThreadId && starterFollowUp) {
+              // auto 启动器异常断开前已收到追发消息：登记补唤醒，待进程彻底退出释放写锁后拉起新唤醒器。
+              rewakeRequested.add(targetThreadId);
+            }
+            closingStarter = true;
             clearStarterTimer();
             clearStarterSettle();
             if (starter) activeStarters.delete(starter);

@@ -890,4 +890,69 @@ test('Codex 已有未加载会话入队后自动通过短生命周期 thread/res
   queueChangedHooks.onNotification('thread/queue/changed', { threadId: ID });
   await new Promise((r) => setTimeout(r, 80));
   assert.equal(queueChangedStarterClosed, 1, '空闲态收到 thread/queue/changed 后应重新安排排空核查并释放写锁');
+
+  // 场景 11：auto 启动器异常断开（onClose 先触发，底层进程 closed 延迟完成）期间追发消息，
+  // 必须立即标记 closing 并在进程彻底退出后补拉起 waker，防止消息滞留队列。
+  let crashStarterHooks;
+  let releaseCrashExit;
+  const crashExitGate = new Promise((r) => (releaseCrashExit = r));
+  let crashWakerOpens = 0;
+  let crashWakerResumes = 0;
+  const crashAdapter = createCodexAdapter({
+    bindings: store.codexSessions,
+    wakeStartGraceMs: 20,
+    wakeSettleMs: 15,
+    connect: async () => ({
+      transport: 'daemon',
+      close() {},
+      async request(method) {
+        if (method === 'thread/queue/add') return { queuedSubmission: { id: 'q-after-crash' } };
+        throw new Error(`unexpected: ${method}`);
+      },
+    }),
+    connectVisibleStarter: async (hooks) => {
+      crashStarterHooks = hooks;
+      return {
+        transport: 'stdio',
+        closed: crashExitGate,
+        async request(method) {
+          if (method === 'thread/start') return { thread: { id: ID, status: { type: 'idle' } } };
+          if (method === 'turn/start') return { turn: { id: 'turn-crash-1' } };
+          if (method === 'thread/name/set') return { ok: true };
+          return {};
+        },
+        close() {},
+      };
+    },
+    connectVisibleWaker: async (hooks) => {
+      crashWakerOpens++;
+      return {
+        transport: 'stdio',
+        closed: Promise.resolve(),
+        async request(method) {
+          if (method === 'thread/resume') {
+            crashWakerResumes++;
+            return { thread: { id: ID, status: { type: 'idle' } } };
+          }
+          if (method === 'thread/read') return { thread: { id: ID, status: { type: 'idle' } } };
+          if (method === 'thread/queue/list') return { data: [], nextCursor: null };
+          return {};
+        },
+        close() {
+          hooks?.onClose?.();
+        },
+      };
+    },
+  });
+  t.after(() => crashAdapter.dispose());
+  assert.equal((await crashAdapter.startVisibleSession({ cwd: workDir, content: '异常断开首轮', delivery: 'auto' })).status, 'started');
+  // 模拟启动器管道异常断开触发 onClose，但底层进程尚未退出（crashExitGate 未 resolve）
+  crashStarterHooks.onClose();
+  assert.equal((await crashAdapter.sendMessage(ID, '异常断开后退出前追发')).status, 'sent');
+  await new Promise((r) => setTimeout(r, 25));
+  assert.equal(crashWakerOpens, 0, '进程彻底退出释放锁前不应提前拉起 waker');
+  releaseCrashExit();
+  await new Promise((r) => setTimeout(r, 60));
+  assert.equal(crashWakerOpens, 1, '异常断开的启动器退出后必须补拉起 waker 消费追发消息');
+  assert.equal(crashWakerResumes, 1);
 });
