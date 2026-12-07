@@ -1,4 +1,4 @@
-import { createElement as h, useEffect } from "react";
+import { createElement as h, useEffect, useState } from "react";
 import { notifyText, type Rpc } from "./format.js";
 
 // ---- 浏览器通知提醒（渠道抽象，后续可扩展 macOS / 飞书等） ----
@@ -32,6 +32,36 @@ const browserNotifyChannel: NotifyChannel = {
 
 const NOTIFY_STORAGE_KEY = "dsh-agent-relay:notify:lastSeen";
 const NOTIFY_POLL_INTERVAL_MS = 30_000;
+const SETUP_POLL_INTERVAL_MS = 60_000;
+export const SETUP_OVERVIEW_EVENT = "dsh-agent-relay:setup-updated";
+
+function useSetupBadge(rpc: Rpc | undefined) {
+  const [badge, setBadge] = useState<"none" | "info" | "attention">("none");
+  useEffect(() => {
+    if (!rpc || typeof window === "undefined" || typeof window.addEventListener !== "function") return;
+    let stopped = false;
+    async function check() {
+      try {
+        const result = await rpc!.call("/api", "agent-relay/setup_overview", {});
+        if (stopped || !result.ok || !result.value) return;
+        const overview = result.value as { needs_attention?: boolean; show_banner?: boolean };
+        setBadge(overview.needs_attention ? "attention" : overview.show_banner ? "info" : "none");
+      } catch {
+        /* 状态不可用时静默，不干扰侧栏图标 */
+      }
+    }
+    void check();
+    const onUpdate = () => void check();
+    window.addEventListener(SETUP_OVERVIEW_EVENT, onUpdate);
+    const timer = setInterval(check, SETUP_POLL_INTERVAL_MS);
+    return () => {
+      stopped = true;
+      window.removeEventListener(SETUP_OVERVIEW_EVENT, onUpdate);
+      clearInterval(timer);
+    };
+  }, [rpc]);
+  return badge;
+}
 
 // 常驻轮询：侧边栏图标挂载期间，定时拉取 notify_poll 的新增通知并弹浏览器通知。
 function useNotifyPolling(
@@ -115,14 +145,22 @@ export function AgentRelayIcon({
   openSession?: (id: string) => void;
 }) {
   useNotifyPolling(rpc, openSession);
+  const setupBadge = useSetupBadge(rpc);
+  const title =
+    setupBadge === "attention"
+      ? "任务跟踪（前置接入有待处理或冲突项）"
+      : setupBadge === "info"
+        ? "任务跟踪（有版本更新或接入引导）"
+        : "任务跟踪";
   return h(
     "span",
     {
       "data-dsh-plugin": "@nz_in_dva/dsh-conch",
       "data-dsh-part": "sidebar-icon",
-      "aria-label": "任务跟踪",
-      title: "任务跟踪",
+      "aria-label": title,
+      title,
       style: {
+        position: "relative",
         display: "inline-flex",
         width: "20px",
         height: "20px",
@@ -130,6 +168,19 @@ export function AgentRelayIcon({
         justifyContent: "center",
       },
     },
+    setupBadge !== "none" &&
+      h("span", {
+        "data-dsh-part": "setup-badge",
+        style: {
+          position: "absolute",
+          top: "-1px",
+          right: "-1px",
+          width: "7px",
+          height: "7px",
+          borderRadius: "50%",
+          backgroundColor: setupBadge === "attention" ? "#e8a838" : "#3b82f6",
+        },
+      }),
     h(
       "svg",
       {

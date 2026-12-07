@@ -101,7 +101,7 @@ DSH 桌面版使用独立的 `desktop` profile（默认 `~/.dsh/profiles/desktop
    - macOS：`"/Applications/DeepSeek Harness.app/Contents/Resources/runtime/cli/bin/dsh" plugin --profile desktop add --save-exact @nz_in_dva/dsh-conch`（或传入本地 `.tgz` 绝对路径）。
    - 注意：npm 全局安装的普通 `dsh` CLI 不能直接管理保留的 `desktop` profile，须使用桌面应用自带的插件管理界面或桌面版内置 CLI。
 
-安装后重启桌面应用，如此前曾用旧版桌面宿主执行过前置安装接入，请打开「任务跟踪 → 前置安装接入」重新点击「安装 / 修复」，将 Claude MCP / Antigravity Sidecar 刷新为独立 Node 路径。
+安装后重启桌面应用。插件启动后会自动校验已接入的 Agent（含此前安装过的可选接力 Skill），并在备份后自动更新插件自有的过期配置与脚本（例如将旧 Electron 路径刷新为独立 Node，绝不触碰未接入的 Agent 或用户手动改过的冲突文件；如需禁用自动更新可设 `DSH_AGENT_RELAY_DISABLE_AUTO_SETUP_SYNC=1`）。若有新增缺项、人工改动冲突或需重启 Claude 终端/启用 Antigravity Sidecar，侧栏图标与「任务跟踪」顶部引导横幅会给出明确提示与一键修复入口。
 
 ### Windows 安装
 
