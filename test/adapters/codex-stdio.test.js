@@ -86,6 +86,7 @@ rl.on('line', line => {
   if (m.method === 'initialized') return;
   if (m.id && m.result !== undefined) { approvals.push(m); return; }
   if (m.method === 'thread/start') return send({ id: m.id, result: { thread: { id: '11111111-1111-4111-8111-111111111111', status: { type: 'idle' } } } });
+  if (m.method === 'thread/read') return send({ id: m.id, result: { thread: { id: m.params.threadId, status: { type: 'active' } } } });
   if (m.method === 'thread/name/set') return send({ id: m.id, result: { ok: true, approvalsCount: approvals.length } });
   if (m.method === 'turn/start') {
     send({ id: 9001, method: 'item/commandExecution/requestApproval', params: {} });
@@ -115,6 +116,8 @@ rl.on('close', () => process.exit(0));
   }
   const started = await client.request('thread/start', { cwd: dir, sandbox: 'workspace-write' });
   assert.equal(started.thread.id, '11111111-1111-4111-8111-111111111111');
+  const read = await client.request('thread/read', { threadId: started.thread.id });
+  assert.equal(read.thread.status.type, 'active');
   const turn = await client.request('turn/start', { threadId: started.thread.id, input: [{ type: 'text', text: 'hi' }] });
   assert.equal(turn.turn.id, 'turn-starter-1');
 

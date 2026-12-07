@@ -1047,6 +1047,24 @@ export function createBridgeService({
             : Math.max(0, Math.floor((observedAt - snapshot.last_activity_at) / 1000)),
       };
     },
+    async updateMaxFailures(id: string, maxConsecutiveFailures: number): Promise<ChangeResult> {
+      const initial = subs.get(id);
+      if (!initial) return { ok: false, code: "not_found", message: "订阅不存在" };
+      return serial(routeKey(initial.agent, initial.external_session_id), async () => {
+        const current = subs.get(id);
+        if (!current) return { ok: false, code: "not_found", message: "订阅不存在" };
+        if (current.status === "ended") return conflict("订阅已结束");
+        subs.update({
+          id,
+          expected_status: current.status,
+          patch: {
+            max_consecutive_failures: maxConsecutiveFailures,
+            updated_at: now(),
+          },
+        });
+        return { ok: true, subscription: subs.get(id)! };
+      });
+    },
     async deleteSubscription(id: string): Promise<ChangeResult> {
       const initial = subs.get(id);
       if (!initial) return { ok: false, code: "not_found", message: "订阅不存在" };

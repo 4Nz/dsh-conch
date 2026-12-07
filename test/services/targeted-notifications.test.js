@@ -196,14 +196,33 @@ test('真实 CLI 经专用 HTTP 入口发送，返回原目标和送达状态；
   const {fileURLToPath} = await import('node:url');
   const server = createPushServer({handler: createPushHandler({bridge: f.bridge, store: f.store,
     credentials: {verify: value => value === 'T'.repeat(43)}, requireReady: async () => {}}), port: 0});
-  const {port} = await server.start();
+  let port;
+  try {
+    ({port} = await server.start());
+  } catch (error) {
+    if (error?.code === 'EPERM' || error?.code === 'EACCES') {
+      t.skip(`受限沙箱禁止回环监听（${error.code}）`);
+      return;
+    }
+    throw error;
+  }
   t.after(() => server.stop());
   const config = join(f.dir, 'client.json');
   writeFileSync(config, JSON.stringify({token: 'T'.repeat(43), endpoint: `http://127.0.0.1:${port}/api/agent-relay/notifications`}));
   const args = [fileURLToPath(new URL('../../skills/dsh-notify/send.mjs', import.meta.url)), '--agent', 'codex', '--external-session-id', 'external',
     '--request-id', 'cli-demo', '--summary', '定向消息测试', '--dsh-session-name', '目标会话'];
   const run = () => promisify(execFile)(process.execPath, args, {env: {...process.env, DSH_AGENT_RELAY_CONFIG: config}});
-  const first = JSON.parse((await run()).stdout);
+  let firstOut;
+  try {
+    firstOut = (await run()).stdout;
+  } catch (error) {
+    if (/（EPERM）|（EACCES）|EPERM|EACCES/.test(String(error?.stderr ?? error?.message ?? ''))) {
+      t.skip('受限沙箱禁止回环网络连接（EPERM/EACCES）');
+      return;
+    }
+    throw error;
+  }
+  const first = JSON.parse(firstOut);
   assert.deepEqual(first, {accepted: true, duplicate: false, subscription_id: null, dsh_session_id: 'b', targeted: true, delivery_status: 'delivered'});
   assert.equal(JSON.parse((await run()).stdout).duplicate, true);
   assert.deepEqual(f.delivered.map(x => x.id), ['b']);

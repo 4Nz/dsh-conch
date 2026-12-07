@@ -74,7 +74,8 @@ export function deleteSubscription(
   return transaction(db, () => {
     db.prepare(
       `UPDATE relay_bridge_batch
-       SET state='needs_attention', retry_at=NULL, error='所属订阅已删除，批次已收敛'
+       SET state=CASE WHEN state IN ('delivering','unknown') THEN 'unknown_attention' ELSE 'needs_attention' END,
+           retry_at=NULL, error='所属订阅已删除，批次已收敛'
        WHERE subscription_id=? AND state IN ('pending','delivering','unknown','delivered','exhausted','muted')`,
     ).run(id);
     return {
@@ -105,7 +106,8 @@ export function cleanupSubscriptions(
   return transaction(db, () => {
     db.prepare(
       `UPDATE relay_bridge_batch
-       SET state='needs_attention', retry_at=NULL, error='所属订阅已清理，批次已收敛'
+       SET state=CASE WHEN state IN ('delivering','unknown') THEN 'unknown_attention' ELSE 'needs_attention' END,
+           retry_at=NULL, error='所属订阅已清理，批次已收敛'
        WHERE subscription_id IN (${expiredSubQuery})
          AND state IN ('pending','delivering','unknown','delivered','exhausted','muted')`,
     ).run(cutoff, now);

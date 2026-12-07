@@ -1,5 +1,5 @@
 import type { ParameterSchemaSpec } from "@deepseek-ai/dsh-tools";
-import type { RelayService } from "./services/relay.js";
+import type { Endpoint, RelayService } from "./services/relay.js";
 import { defineTool } from "@deepseek-ai/dsh-tools";
 import type { Context } from "@deepseek-ai/cordis";
 import type { openRelayStore } from "./storage/index.js";
@@ -35,7 +35,7 @@ export function registerTools(
   } as const;
   const definitions: {
     name: string;
-    endpoint: string;
+    endpoint: Endpoint;
     description: string;
     parameters: ParameterSchemaSpec;
   }[] = [

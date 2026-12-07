@@ -25,7 +25,14 @@ export function codexEndpoint(options: CodexConnectionOptions = {}): string {
   return resolve(path);
 }
 export class CodexTransportError extends AdapterError {
-  constructor(message: string, readonly dispatched: boolean) { super('unavailable', message); }
+  constructor(
+    message: string,
+    readonly dispatched: boolean,
+    // 单请求超时但底层 WebSocket 仍存活时为 true；调用方不应丢弃共享连接导致句柄泄漏。
+    readonly connectionAlive = false,
+  ) {
+    super('unavailable', message);
+  }
 }
 export class CodexRpcError extends Error {
   constructor(readonly code: number, message: string) { super(message); this.name = 'CodexRpcError'; }
@@ -163,7 +170,7 @@ export async function connectCodex(options: CodexConnectionOptions = {}): Promis
           return;
         }
         if (!pending.delete(id)) return;
-        entry.reject(new CodexTransportError('Codex 请求超时', entry.dispatched));
+        entry.reject(new CodexTransportError('Codex 请求超时', entry.dispatched, true));
       }, timeoutMs);
       pending.set(id, entry);
       try { send({ id, method, params }); entry.dispatched = true; } catch { stop(); }

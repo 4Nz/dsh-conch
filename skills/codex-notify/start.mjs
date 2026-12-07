@@ -495,6 +495,24 @@ export async function inspectJob(requestId, options = {}) {
         error = live.error;
       }
     }
+    const now = Date.now();
+    const finishedAt = status === 'completed' || status === 'failed' ? (state.finished_at ?? now) : null;
+    if (
+      (status === 'completed' || status === 'failed') &&
+      (state.status !== status || state.finished_at !== finishedAt || state.session_id !== sessionId)
+    ) {
+      await save(join(directory, 'state.json'), {
+        ...state,
+        mode: 'desktop',
+        status,
+        session_id: sessionId,
+        updated_at: now,
+        finished_at: finishedAt,
+        result,
+        result_truncated: resultTruncated,
+        error,
+      }).catch(() => {});
+    }
     const view = buildViewGuidance({
       agent: request.agent,
       cwd: request.cwd,
@@ -513,8 +531,8 @@ export async function inspectJob(requestId, options = {}) {
       status,
       session_id: sessionId,
       created_at: request.created_at,
-      updated_at: Date.now(),
-      finished_at: status === 'completed' || status === 'failed' ? (state.finished_at ?? Date.now()) : null,
+      updated_at: now,
+      finished_at: finishedAt,
       result,
       result_file: state.result_file ?? null,
       result_truncated: resultTruncated,

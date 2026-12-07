@@ -161,7 +161,7 @@ export function createRelayService({
   const sending = new Set<string>();
   return {
     async call(
-      endpoint: string,
+      endpoint: RelayEndpoint,
       payload: unknown,
       currentSession?: string,
     ): Promise<RelayResponse> {
@@ -953,20 +953,22 @@ export function createRelayService({
                     error: { code: result.code!, message: result.message! },
                   };
               }
-              if (args.max_consecutive_failures !== undefined)
-                store.subscriptions.update({
+              if (args.max_consecutive_failures !== undefined) {
+                const updated = await bridge.updateMaxFailures(
                   id,
-                  expected_status: current.status,
-                  patch: {
-                    max_consecutive_failures: integer(
-                      args.max_consecutive_failures,
-                      "max_consecutive_failures",
-                      1,
-                      100,
-                    ),
-                    updated_at: Date.now(),
-                  },
-                });
+                  integer(
+                    args.max_consecutive_failures,
+                    "max_consecutive_failures",
+                    1,
+                    100,
+                  ),
+                );
+                if (!updated.ok)
+                  return {
+                    ok: false,
+                    error: { code: updated.code!, message: updated.message! },
+                  };
+              }
               if (
                 args.check_interval_seconds === undefined &&
                 args.max_consecutive_failures === undefined

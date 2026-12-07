@@ -135,22 +135,104 @@ export const deliveryTone = (sub: any) => {
   return "muted";
 };
 
+const SUMMARY_KEYS = ["summary", "text", "message", "reply"] as const;
+
+function extractTruncatedJsonString(raw: string): string | null {
+  for (const key of SUMMARY_KEYS) {
+    const match = raw.match(new RegExp(`"${key}"\\s*:\\s*"`));
+    if (!match || match.index === undefined) continue;
+    let i = match.index + match[0].length;
+    let out = "";
+    while (i < raw.length) {
+      const ch = raw[i]!;
+      if (ch === '"') return out.trim() || null;
+      if (ch === "\\") {
+        if (i + 1 >= raw.length) break;
+        const next = raw[i + 1]!;
+        if (next === "n") {
+          out += "\n";
+          i += 2;
+          continue;
+        }
+        if (next === "r") {
+          out += "\r";
+          i += 2;
+          continue;
+        }
+        if (next === "t") {
+          out += "\t";
+          i += 2;
+          continue;
+        }
+        if (next === '"' || next === "\\" || next === "/") {
+          out += next;
+          i += 2;
+          continue;
+        }
+        if (next === "u") {
+          const hex = raw.slice(i + 2, i + 6);
+          if (/^[0-9a-fA-F]{4}$/.test(hex)) {
+            out += String.fromCharCode(parseInt(hex, 16));
+            i += 6;
+            continue;
+          }
+          break;
+        }
+        out += next;
+        i += 2;
+        continue;
+      }
+      out += ch;
+      i += 1;
+    }
+    if (out.trim()) return out.trim();
+  }
+  return null;
+}
+
+function parseSummaryLine(line: string): string {
+  const text = line.trim();
+  if (!text) return "";
+  if (text.startsWith("{")) {
+    if (text.endsWith("}")) {
+      try {
+        const parsed = JSON.parse(text) as Record<string, unknown>;
+        for (const key of SUMMARY_KEYS) {
+          if (typeof parsed[key] === "string" && parsed[key].trim()) {
+            return parsed[key].trim();
+          }
+        }
+      } catch {
+        /* 尝试截断 JSON 提取 */
+      }
+    }
+    const extracted = extractTruncatedJsonString(text);
+    if (extracted) return extracted;
+  }
+  return text;
+}
+
 export function parseSummaryText(raw: unknown): string {
   const text = String(raw ?? "").trim();
   if (!text) return "";
+  if (!text.includes("\n")) return parseSummaryLine(text);
   if (text.startsWith("{") && text.endsWith("}")) {
     try {
       const parsed = JSON.parse(text) as Record<string, unknown>;
-      for (const key of ["summary", "text", "message", "reply"]) {
+      for (const key of SUMMARY_KEYS) {
         if (typeof parsed[key] === "string" && parsed[key].trim()) {
           return parsed[key].trim();
         }
       }
     } catch {
-      /* 非 JSON 原样展示 */
+      /* 可能是 group_concat 拼接的多行 JSON 事件 */
     }
   }
-  return text;
+  const parts = text
+    .split(/\r?\n/)
+    .map((line) => parseSummaryLine(line))
+    .filter(Boolean);
+  return parts.join("；") || text;
 }
 
 export function notifyText(item: any) {

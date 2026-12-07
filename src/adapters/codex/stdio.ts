@@ -17,7 +17,7 @@ export interface CodexVisibleStarterClient extends CodexClient {
   readonly closed: Promise<void>;
 }
 const METHODS = new Set(['thread/list', 'thread/read', 'thread/turns/list']);
-const VISIBLE_START_METHODS = new Set(['thread/start', 'turn/start', 'thread/name/set']);
+const VISIBLE_START_METHODS = new Set(['thread/start', 'turn/start', 'thread/name/set', 'thread/read']);
 const MAX_MESSAGE = 16 * 1024 * 1024;
 const unavailable = (message: string) => new AdapterError('unavailable', message);
 
@@ -106,7 +106,7 @@ export async function connectCodexStdio(options: CodexStdioOptions = {}): Promis
   };
 }
 
-// 短生命周期桌面可见会话启动器：仅允许 thread/start、turn/start、thread/name/set，不允许 resume 已有会话；
+// 短生命周期桌面可见会话启动器：仅允许 thread/start、turn/start、thread/name/set 与 thread/read 状态探活，不允许 resume 已有会话；
 // 首轮结束后优雅退出进程以立即释放 Codex active writer 锁，避免在 Codex Desktop 中持续显示「已在另一个应用中打开」。
 export async function connectCodexVisibleStarter(
   options: CodexVisibleStarterOptions = {},
@@ -184,7 +184,7 @@ export async function connectCodexVisibleStarter(
           return;
         }
         if (!pending.delete(id)) return;
-        entry.reject(new CodexTransportError('Codex 请求超时', entry.dispatched));
+        entry.reject(new CodexTransportError('Codex 请求超时', entry.dispatched, true));
       }, timeout);
       pending.set(id, entry);
       try { send({ id, method, params }); entry.dispatched = true; }
@@ -250,7 +250,7 @@ export async function connectCodexVisibleStarter(
     closed,
     request(method, params) {
       if (!VISIBLE_START_METHODS.has(method))
-        return Promise.reject(new AdapterError('invalid_input', 'Codex 桌面可见新建连接仅允许创建会话、设置标题与提交首轮'));
+        return Promise.reject(new AdapterError('invalid_input', 'Codex 桌面可见新建连接仅允许创建会话、设置标题、查询状态与提交首轮'));
       return request(method, params);
     },
     close: () => stop(unavailable('Codex 可见会话启动进程已关闭'), true),
