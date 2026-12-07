@@ -1,6 +1,7 @@
 import { spawn } from "node:child_process";
 import { statSync } from "node:fs";
 import { posix, win32 } from "node:path";
+import { buildChildEnv, resolveNodeExecutable } from "../../services/node-runtime.js";
 
 export interface RunResult {
   code: number | null;
@@ -39,7 +40,7 @@ export function resolveClaudeCommand({
   cliArgs = [],
   env = process.env,
   platform = process.platform,
-  nodePath = process.execPath,
+  nodePath,
   existsFile = defaultExistsFile,
 }: {
   bin?: string;
@@ -49,10 +50,11 @@ export function resolveClaudeCommand({
   nodePath?: string;
   existsFile?: (path: string) => boolean;
 } = {}): { command: string; args: string[] } {
+  const resolvedNode = nodePath ?? resolveNodeExecutable({ env, platform, existsFile });
   const paths = platform === "win32" ? win32 : posix;
   const specified = bin === "claude" && env.DSH_CLAUDE_BIN?.trim() ? env.DSH_CLAUDE_BIN.trim() : bin;
   const wrap = (command: string): { command: string; args: string[] } => {
-    if (/\.[cm]?js$/i.test(command)) return { command: nodePath, args: [command, ...cliArgs] };
+    if (/\.[cm]?js$/i.test(command)) return { command: resolvedNode, args: [command, ...cliArgs] };
     if (platform === "win32" && /\.(cmd|ps1|bat)$/i.test(command)) {
       const dir = paths.dirname(command);
       const candidates = [
@@ -60,7 +62,7 @@ export function resolveClaudeCommand({
         paths.join(dir, "node_modules", "@anthropic-ai", "claude-code", "dist", "cli.js"),
       ];
       for (const entry of candidates) {
-        if (existsFile(entry)) return { command: nodePath, args: [entry, ...cliArgs] };
+        if (existsFile(entry)) return { command: resolvedNode, args: [entry, ...cliArgs] };
       }
       throw new Error(
         "无法在 Windows 上直接执行 claude .cmd/.bat 脚本，请安装原生 claude.exe 或将 DSH_CLAUDE_BIN 指向 claude.exe / cli.js",
@@ -101,8 +103,10 @@ export function createResolvedRunner(
     new Promise((resolve, reject) => {
       if (signal?.aborted) { reject(signal.reason); return; }
       const launch = resolveCommand(args);
+      const childEnv = buildChildEnv(launch.command);
       const child = spawn(launch.command, launch.args, {
         cwd,
+        ...(childEnv ? { env: childEnv } : {}),
         stdio: [input === undefined ? "ignore" : "pipe", "pipe", "pipe"],
       });
       let stdout = "",

@@ -1,10 +1,10 @@
 import { agySandboxItem, type AgySandboxItem } from "./agy-sandbox.js";
 import { discoverNotifySkills, safeSkillFile, type NotifySkillEntry } from "./notify-skill-registry.js";
-import { chmodSync, copyFileSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, copyFileSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { basename, dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { createHash } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import type { Agent } from "../storage/types.js";
 import { createResolvedRunner, type ClaudeRunner } from "../adapters/claude/runner.js";
 import type { ChannelCredentialService, NotificationCredentialService } from "./credentials.js";
@@ -20,6 +20,8 @@ import {
   resolveGeminiDir,
 } from "../adapters/agy/paths.js";
 import { CHANNEL_NAME, INSTRUCTIONS } from "../channel/server.js";
+import { PLUGIN_VERSION } from "../version.js";
+import { needsElectronRunAsNode, resolveNodeExecutable } from "./node-runtime.js";
 
 export const NOTIFICATION_SKILL = "dsh-notify";
 
@@ -47,9 +49,53 @@ export interface SetupReport {
   items: SetupItem[];
   agy_sandbox?: AgySandboxItem;
   optional_skills?: NotifySkillEntry[];
+  installed_optional_skills?: string[];
   sessions?: { online: number; need_restart: string[] };
   next_steps: string[];
 }
+export interface SetupAgentOverview {
+  agent: Agent;
+  configured: boolean;
+  overall: SetupReport["overall"];
+  version: string | null;
+  installed_optional_skills: string[];
+  outdated: SetupItem[];
+  missing: SetupItem[];
+  conflict: SetupItem[];
+  updated_items: string[];
+  next_steps: string[];
+}
+export interface SetupOverview {
+  plugin_version: string;
+  previous_version: string | null;
+  upgraded: boolean;
+  dismissed: boolean;
+  first_time: boolean;
+  auto_synced_count: number;
+  needs_attention: boolean;
+  show_banner: boolean;
+  checked_at: number;
+  agents: SetupAgentOverview[];
+}
+interface SetupVersionState {
+  last_seen_version: string | null;
+  previous_version: string | null;
+  dismissed_version: string | null;
+  last_synced_version: string | null;
+  last_checked_at: number | null;
+}
+const ALL_AGENTS: readonly Agent[] = ["claude", "codex", "agy"];
+const CONFIGURED_ITEM_KEYS = new Set([
+  "skill",
+  CREATOR_SKILL,
+  "mcp",
+  "credential",
+  "rule",
+  "claude_md",
+  "shell",
+  "agy_sidecar",
+  "agy_credential",
+]);
 export type ProbeState =
   | { status: "idle" }
   | { status: "waiting"; started_at: number; instructions: string[] }
@@ -96,10 +142,12 @@ export function agySidecarConfigText({
   nodePath,
   sidecarEntry,
   port,
+  electronRunAsNode = false,
 }: {
   nodePath: string;
   sidecarEntry: string;
   port: number;
+  electronRunAsNode?: boolean;
 }): string {
   return (
     JSON.stringify(
@@ -111,6 +159,7 @@ export function agySidecarConfigText({
         description: "连接本机 DSH Agent Relay，支持 Antigravity 会话状态同步与外部 Agent 消息投递。",
         env: {
           DSH_AGENT_RELAY_PORT: String(port),
+          ...(electronRunAsNode ? { ELECTRON_RUN_AS_NODE: "1" } : {}),
         },
       },
       null,
@@ -135,10 +184,12 @@ export function createSetupService({
   env = process.env,
   platform = process.platform,
   existsFile,
-  nodePath = process.execPath,
+  nodePath,
   channelEntry = fileURLToPath(new URL("../channel/main.js", import.meta.url)),
   agySidecarEntry = fileURLToPath(new URL("../agy-bridge/main.js", import.meta.url)),
   skillsDir = fileURLToPath(new URL("../../skills", import.meta.url)),
+  stateFile,
+  pluginVersion = PLUGIN_VERSION,
   now = Date.now,
   log = () => {},
 }: {
@@ -161,10 +212,14 @@ export function createSetupService({
   channelEntry?: string;
   agySidecarEntry?: string;
   skillsDir?: string;
+  stateFile?: string;
+  pluginVersion?: string;
   now?: () => number;
   // 检测命令、退出码和原始输出写入插件日志；不记录凭证与会话正文。
   log?: (text: string) => void;
 }) {
+  const resolvedNodePath = nodePath ?? resolveNodeExecutable({ env, platform, existsFile });
+  const electronRunAsNode = needsElectronRunAsNode(resolvedNodePath, { env, platform });
   const claudeDir = env.CLAUDE_CONFIG_DIR ?? join(homeDir, ".claude");
   const claudeJson = env.CLAUDE_CONFIG_DIR ? join(env.CLAUDE_CONFIG_DIR, ".claude.json") : join(homeDir, ".claude.json");
   const ruleFile = join(claudeDir, "agent-relay.md");
@@ -179,7 +234,7 @@ export function createSetupService({
   const resolvedAgyRunner =
     agyRunner ??
     createResolvedRunner((args) => {
-      const cmd = resolveAgyCommand({ cliArgs: args, env, homeDir, platform, nodePath, existsFile });
+      const cmd = resolveAgyCommand({ cliArgs: args, env, homeDir, platform, nodePath: resolvedNodePath, existsFile });
       return { command: cmd.command, args: cmd.args };
     });
 
@@ -311,7 +366,12 @@ export function createSetupService({
     } catch {
       return { key: "agy_sidecar", status: "conflict", message: `${agySidecarFile} 无法解析，请人工核对后重试` };
     }
-    const expected = agySidecarConfigText({ nodePath, sidecarEntry: agySidecarEntry, port: relayPort });
+    const expected = agySidecarConfigText({
+      nodePath: resolvedNodePath,
+      sidecarEntry: agySidecarEntry,
+      port: relayPort,
+      electronRunAsNode,
+    });
     if (text === expected) {
       return { key: "agy_sidecar", status: "ok", message: "Antigravity 桌面桥接 Sidecar 配置已就绪" };
     }
@@ -349,8 +409,10 @@ export function createSetupService({
       ? { key: "channel_server", status: "ok", message: "channel server 已随插件安装" }
       : { key: "channel_server", status: "unavailable", message: "插件安装包缺少 channel server，请重新安装插件" };
   }
-  function mcpConfig(): { command: string; args: string[] } {
-    return { command: nodePath, args: [channelEntry] };
+  function mcpConfig(): { command: string; args: string[]; env?: Record<string, string> } {
+    return electronRunAsNode
+      ? { command: resolvedNodePath, args: [channelEntry], env: { ELECTRON_RUN_AS_NODE: "1" } }
+      : { command: resolvedNodePath, args: [channelEntry] };
   }
   function mcpItem(): SetupItem {
     let config: Record<string, unknown> | null = null;
@@ -360,12 +422,14 @@ export function createSetupService({
     } catch {
       return { key: "mcp", status: "conflict", message: `${claudeJson} 无法解析，请检查后重试` };
     }
-    const servers = (config?.mcpServers ?? {}) as Record<string, { command?: unknown; args?: unknown }>;
+    const servers = (config?.mcpServers ?? {}) as Record<string, { command?: unknown; args?: unknown; env?: Record<string, unknown> }>;
     const current = servers[CHANNEL_NAME];
     if (!current) return { key: "mcp", status: "missing", message: "未登记 agent-relay MCP server" };
     const expected = mcpConfig();
     const args = Array.isArray(current.args) ? current.args : [];
-    if (current.command === expected.command && args.length === 1 && args[0] === expected.args[0])
+    const currentElectronEnv = current.env?.ELECTRON_RUN_AS_NODE;
+    const envMatches = electronRunAsNode ? currentElectronEnv === "1" : currentElectronEnv === undefined;
+    if (current.command === expected.command && args.length === 1 && args[0] === expected.args[0] && envMatches)
       return { key: "mcp", status: "ok", message: "agent-relay MCP server 已登记" };
     if (typeof args[0] === "string" && /[\\/]lib[\\/]channel[\\/]main\.js$/.test(args[0]))
       return { key: "mcp", status: "outdated", message: "agent-relay MCP server 指向旧的插件路径" };
@@ -567,7 +631,15 @@ export function createSetupService({
   }
   function fixAgySidecar(item: SetupItem): SetupItem {
     const backupPath = backup(agySidecarFile);
-    write(agySidecarFile, agySidecarConfigText({ nodePath, sidecarEntry: agySidecarEntry, port: relayPort }));
+    write(
+      agySidecarFile,
+      agySidecarConfigText({
+        nodePath: resolvedNodePath,
+        sidecarEntry: agySidecarEntry,
+        port: relayPort,
+        electronRunAsNode,
+      }),
+    );
     return { ...agySidecarItem(), action: item.status === "missing" ? "installed" : "updated", backup: backupPath };
   }
   function fixAgyToken(item: SetupItem): SetupItem {
@@ -663,7 +735,255 @@ export function createSetupService({
     }
     report.next_steps = steps;
     report.optional_skills = catalog();
+    report.installed_optional_skills = installedOptionalSkills(report.agent);
     return report;
+  }
+
+  function installedOptionalSkills(agent: Agent): string[] {
+    return catalog()
+      .filter((entry) => entry.available && registeredItem(agent, entry.name).status !== "missing")
+      .map((entry) => entry.name);
+  }
+
+  function isAgentConfigured(report: SetupReport): boolean {
+    const installedSet = new Set(report.installed_optional_skills ?? []);
+    return report.items.some(
+      (item) =>
+        (CONFIGURED_ITEM_KEYS.has(item.key) || installedSet.has(item.key)) &&
+        item.status !== "missing" &&
+        item.status !== "unavailable",
+    );
+  }
+
+  function readState(): SetupVersionState {
+    if (!stateFile) {
+      return {
+        last_seen_version: null,
+        previous_version: null,
+        dismissed_version: null,
+        last_synced_version: null,
+        last_checked_at: null,
+      };
+    }
+    try {
+      const raw = read(stateFile);
+      if (!raw) throw new Error("empty");
+      const parsed = JSON.parse(raw) as Partial<SetupVersionState>;
+      return {
+        last_seen_version: typeof parsed.last_seen_version === "string" ? parsed.last_seen_version : null,
+        previous_version: typeof parsed.previous_version === "string" ? parsed.previous_version : null,
+        dismissed_version: typeof parsed.dismissed_version === "string" ? parsed.dismissed_version : null,
+        last_synced_version: typeof parsed.last_synced_version === "string" ? parsed.last_synced_version : null,
+        last_checked_at: typeof parsed.last_checked_at === "number" ? parsed.last_checked_at : null,
+      };
+    } catch {
+      return {
+        last_seen_version: null,
+        previous_version: null,
+        dismissed_version: null,
+        last_synced_version: null,
+        last_checked_at: null,
+      };
+    }
+  }
+
+  function writeState(state: SetupVersionState): void {
+    if (!stateFile) return;
+    mkdirSync(dirname(stateFile), { recursive: true, mode: 0o700 });
+    const temp = `${stateFile}.${randomUUID()}.tmp`;
+    writeFileSync(temp, JSON.stringify(state, null, 2) + "\n", { mode: 0o600 });
+    if (platform !== "win32") chmodSync(temp, 0o600);
+    renameSync(temp, stateFile);
+  }
+
+  let cachedOverview: SetupOverview | null = null;
+  let startupSyncPromise: Promise<SetupOverview> | null = null;
+  const startupUpdatedByAgent = new Map<Agent, string[]>();
+
+  function toAgentOverview(report: SetupReport, updatedItems: string[]): SetupAgentOverview {
+    const configured = isAgentConfigured(report);
+    const outdated = report.items.filter((i) => i.status === "outdated");
+    const missing = report.items.filter((i) => i.status === "missing");
+    const conflict = report.items.filter((i) => i.status === "conflict");
+    return {
+      agent: report.agent,
+      configured,
+      overall: report.overall,
+      version: report.version,
+      installed_optional_skills: report.installed_optional_skills ?? [],
+      outdated,
+      missing,
+      conflict,
+      updated_items: updatedItems,
+      next_steps: report.next_steps,
+    };
+  }
+
+  function composeOverview(agents: SetupAgentOverview[], state: SetupVersionState): SetupOverview {
+    const configuredAgents = agents.filter((a) => a.configured);
+    const firstTime = configuredAgents.length === 0;
+    const upgraded = Boolean(state.previous_version && state.previous_version !== pluginVersion);
+    const dismissed = state.dismissed_version === pluginVersion;
+    const autoSyncedCount = agents.reduce((sum, a) => sum + a.updated_items.length, 0);
+    const needsAttention = configuredAgents.some(
+      (a) => a.outdated.length > 0 || a.missing.length > 0 || a.conflict.length > 0 || a.overall === "unavailable",
+    );
+    const showBanner = needsAttention || (!dismissed && (upgraded || autoSyncedCount > 0 || firstTime));
+    return {
+      plugin_version: pluginVersion,
+      previous_version: state.previous_version,
+      upgraded,
+      dismissed,
+      first_time: firstTime,
+      auto_synced_count: autoSyncedCount,
+      needs_attention: needsAttention,
+      show_banner: showBanner,
+      checked_at: now(),
+      agents,
+    };
+  }
+
+  // 安全自动同步：仅修复已接入 Agent 中 status === "outdated" 的插件自有配置/Skill，
+  // 绝不触碰未接入 Agent、绝不覆盖用户修改导致的 conflict、绝不自动开启 agy_sandbox。
+  async function autoFixOutdatedForAgent(agent: Agent, selected: string[]): Promise<{ report: SetupReport; updated: string[] }> {
+    const before = await check(agent, selected);
+    const configured = isAgentConfigured(before);
+    const blocking = before.overall === "unavailable";
+    if (!configured || blocking) return { report: before, updated: [] };
+    const outdatedItems = before.items.filter((i) => i.status === "outdated");
+    if (outdatedItems.length === 0) return { report: before, updated: [] };
+    const updated: string[] = [];
+    for (const item of outdatedItems) {
+      let fixed: SetupItem | null = null;
+      try {
+        if (item.key === "skill") fixed = fixSkill(agent, item);
+        else if (item.key === CREATOR_SKILL) fixed = fixCreator(agent, item);
+        else if (selected.includes(item.key)) fixed = fixRegistered(agent, item, item.key);
+        else if (agent === "agy" && item.key === "agy_sidecar") fixed = fixAgySidecar(item);
+        else if (agent === "agy" && item.key === "agy_credential") fixed = fixAgyToken(item);
+        else if (agent === "claude" && item.key === "mcp") fixed = await fixMcp(item);
+        else if (agent === "claude" && item.key === "credential") fixed = fixToken(item);
+        else if (agent === "claude" && item.key === "rule") fixed = fixRule(item);
+        else if (agent === "claude" && item.key === "shell") fixed = fixShell(item);
+      } catch (error) {
+        log(`启动自动同步 ${agent}/${item.key} 失败：${error instanceof Error ? error.message : String(error)}`);
+      }
+      if (fixed && (fixed.action === "updated" || fixed.action === "installed") && fixed.status === "ok") {
+        updated.push(item.key);
+      }
+    }
+    const after = updated.length > 0 ? await check(agent, selected) : before;
+    return { report: after, updated };
+  }
+
+  async function inspectOverview(): Promise<SetupOverview> {
+    const state = readState();
+    const agents: SetupAgentOverview[] = [];
+    for (const agent of ALL_AGENTS) {
+      const selected = installedOptionalSkills(agent);
+      const report = await check(agent, selected);
+      agents.push(toAgentOverview(report, startupUpdatedByAgent.get(agent) ?? []));
+    }
+    const overview = composeOverview(agents, state);
+    cachedOverview = overview;
+    return overview;
+  }
+
+  function syncOnStartup(): Promise<SetupOverview> {
+    if (startupSyncPromise) return startupSyncPromise;
+    const run = (async () => {
+      const prev = readState();
+      const nextState: SetupVersionState = {
+        ...prev,
+        previous_version:
+          prev.last_seen_version && prev.last_seen_version !== pluginVersion
+            ? prev.last_seen_version
+            : prev.last_seen_version === pluginVersion
+              ? prev.previous_version
+              : null,
+        last_seen_version: pluginVersion,
+        last_checked_at: now(),
+      };
+      const autoSyncEnabled = env.DSH_AGENT_RELAY_DISABLE_AUTO_SETUP_SYNC !== "1";
+      const agents: SetupAgentOverview[] = [];
+      for (const agent of ALL_AGENTS) {
+        const selected = installedOptionalSkills(agent);
+        if (autoSyncEnabled) {
+          const { report, updated } = await autoFixOutdatedForAgent(agent, selected);
+          if (updated.length > 0) startupUpdatedByAgent.set(agent, updated);
+          agents.push(toAgentOverview(report, updated));
+        } else {
+          const report = await check(agent, selected);
+          agents.push(toAgentOverview(report, []));
+        }
+      }
+      if (agents.some((a) => a.updated_items.length > 0)) {
+        nextState.last_synced_version = pluginVersion;
+      }
+      try {
+        writeState(nextState);
+      } catch (error) {
+        log(`写入前置安装状态失败：${error instanceof Error ? error.message : String(error)}`);
+      }
+      const overview = composeOverview(agents, nextState);
+      cachedOverview = overview;
+      return overview;
+    })();
+    startupSyncPromise = run;
+    void run.catch(() => {
+      if (startupSyncPromise === run) startupSyncPromise = null;
+    });
+    return run;
+  }
+
+  async function syncConfigured(): Promise<SetupOverview> {
+    // 避免与刚启动时仍在进行的自动同步并发写入同一批配置文件。
+    if (startupSyncPromise) await startupSyncPromise.catch(() => {});
+    const state = readState();
+    const agents: SetupAgentOverview[] = [];
+    for (const agent of ALL_AGENTS) {
+      const selected = installedOptionalSkills(agent);
+      const before = await check(agent, selected);
+      if (!isAgentConfigured(before)) {
+        agents.push(toAgentOverview(before, []));
+        continue;
+      }
+      const result = await installBase(agent, selected);
+      const updated = result.items
+        .filter((i) => i.action === "installed" || i.action === "updated")
+        .map((i) => i.key);
+      if (updated.length > 0) startupUpdatedByAgent.set(agent, updated);
+      agents.push(toAgentOverview(result, updated));
+    }
+    const nextState: SetupVersionState = {
+      ...state,
+      last_seen_version: pluginVersion,
+      last_synced_version: pluginVersion,
+      last_checked_at: now(),
+    };
+    try {
+      writeState(nextState);
+    } catch { /* 忽略状态文件写入异常 */ }
+    const overview = composeOverview(agents, nextState);
+    cachedOverview = overview;
+    return overview;
+  }
+
+  async function dismissNotice(): Promise<SetupOverview> {
+    const state = readState();
+    const nextState: SetupVersionState = {
+      ...state,
+      last_seen_version: pluginVersion,
+      dismissed_version: pluginVersion,
+    };
+    try {
+      writeState(nextState);
+    } catch { /* 忽略状态文件写入异常 */ }
+    if (cachedOverview) {
+      cachedOverview = composeOverview(cachedOverview.agents, nextState);
+      return cachedOverview;
+    }
+    return inspectOverview();
   }
 
   async function check(agent: Agent, selected: string[] = []): Promise<SetupReport> {
@@ -792,8 +1112,18 @@ export function createSetupService({
       if (typeof enableSandbox !== "boolean") throw new TypeError("沙箱选项须为布尔值");
       if (enableSandbox && agent !== "agy" && !selected.includes("agy-notify"))
         throw new TypeError("请先选择 Antigravity 或 agy-notify");
-      return withSandbox(await installBase(agent, selected), selected, enableSandbox, revision);
+      const report = await withSandbox(await installBase(agent, selected), selected, enableSandbox, revision);
+      cachedOverview = null;
+      return report;
     },
+    async overview(options?: { refresh?: boolean }) {
+      if (!options?.refresh && cachedOverview) return cachedOverview;
+      if (!options?.refresh && startupSyncPromise) return startupSyncPromise;
+      return inspectOverview();
+    },
+    syncOnStartup,
+    syncConfigured,
+    dismissNotice,
     // 卸载 channel 配置；通知 Skill 保留。只删除 Agent Relay 写入的内容。
     async uninstall(): Promise<SetupReport> {
       const items: SetupItem[] = [];
@@ -833,6 +1163,7 @@ export function createSetupService({
       report.next_steps = items.some((i) => i.key === "shell" && i.action === "removed")
         ? ["新开终端使 claude 函数的删除生效；已运行的会话退出后不再启用 channel"]
         : [];
+      cachedOverview = null;
       return report;
     },
     // 连通测试：用户新开终端运行 claude，Relay 等到测试开始后新登记的会话，推送探测消息并等 ack。

@@ -3,6 +3,7 @@ import { AdapterError } from '../types.js';
 import { PLUGIN_VERSION } from '../../version.js';
 import { CodexRpcError, CodexTransportError, type CodexClient } from './rpc.js';
 import { resolveCodexCommand } from './cli.js';
+import { buildChildEnv } from '../../services/node-runtime.js';
 
 export interface CodexStdioOptions {
   cliPath?: string;
@@ -27,7 +28,9 @@ export async function connectCodexStdio(options: CodexStdioOptions = {}): Promis
   const timeout = options.timeoutMs ?? 15000;
   if (!Number.isInteger(timeout) || timeout <= 0) throw new AdapterError('invalid_input', 'Codex 查询超时必须为正整数');
   const launch = resolveCodexCommand(options);
+  const childEnv = buildChildEnv(launch.command);
   const child = spawn(launch.command, launch.args, {
+    ...(childEnv ? { env: childEnv } : {}),
     stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true,
   });
   let ended = false, sequence = 0, buffer = '';
@@ -117,7 +120,9 @@ async function connectCodexShortLived(
   const timeout = options.timeoutMs ?? 15000;
   if (!Number.isInteger(timeout) || timeout <= 0) throw new AdapterError('invalid_input', 'Codex 启动超时必须为正整数');
   const launch = resolveCodexCommand(options);
+  const childEnv = buildChildEnv(launch.command);
   const child = spawn(launch.command, launch.args, {
+    ...(childEnv ? { env: childEnv } : {}),
     stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true,
   });
   let ended = false, initialized = false, sequence = 0, buffer = '';

@@ -1,5 +1,12 @@
 # 变更记录
 
+## 0.3.3 - 2026-12-07
+
+- **DSH 桌面版与桌面插件市场适配**：将 `@deepseek-ai/dsh-home-paths` 从 `dependencies` 移至 `peerDependencies` 并与 `@deepseek-ai/dsh-tools` 统一声明 `0.2.x` 兼容范围，消除桌面版 `dshmarket` 兼容拦截与 pnpm 宿主包遮蔽；补充 256 KiB 以内的包内图标 `assets/plugin-icon.png` 及中英文 `locale/*.json` 元信息，适配桌面版内置插件管理与发现页展示。
+- **桌面版 Electron 运行时隔离**：在 DSH 桌面版（`ELECTRON_RUN_AS_NODE=1`）环境下，前置安装接入与外部 CLI 命令解析自动优先使用桌面版内置独立 Node（`$DSH_PRIMARY_RUNTIME/dependencies/node/...`）或 PATH 中的真实 `node`，避免把 Electron 主程序写入 Claude MCP / Antigravity Sidecar 配置；拉起外部 CLI 与浏览器子进程时剥离 `ELECTRON_RUN_AS_NODE` 标记。
+- **版本更新前置自动校验、安全同步与引导**：插件启动后自动校验已接入 Agent（含已安装的可选接力 Skill），仅对插件自有的 `outdated` 项备份并安全更新，绝不触碰未接入 Agent 或用户手工改动的 `conflict` 文件（可通过 `DSH_AGENT_RELAY_DISABLE_AUTO_SETUP_SYNC=1` 关闭自动同步）；任务跟踪面板与侧栏图标新增版本更新/待处理引导横幅、一键修复全部已接入项按钮，并在打开「前置安装接入」时自动回填已安装的可选 Skill。
+- **Claude / Codex 投递与接力优化（合入 #28 / #29 / #30 / #31）**：降低 Claude 通道忙时与排队投递延迟；Codex 向未加载会话入队后自动唤醒消费并在排空后释放写锁；收口桌面任务记录回收、Codex 连接与通知解析问题；补充正式发版四步流程与社区市场自动同步说明。
+
 ## 0.3.2 - 2026-12-02
 
 - GitHub 仓库更名为 `4Nz/dsh-conch`，同步 npm 仓库地址、主页、问题反馈入口和 README 图片链接。

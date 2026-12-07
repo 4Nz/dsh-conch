@@ -223,6 +223,8 @@ export function apply(ctx: Context): void {
     listAgents: listClaudeAgents,
     channelCredentials,
     notificationCredentials,
+    stateFile: join(dataDir, "setup-state.json"),
+    pluginVersion: PLUGIN_VERSION,
     log: (text) => ctx.logger.info("[agent-relay] setup: %s", text),
   });
   const createReceiveSession = (context?: ReceiveSessionContext) =>
@@ -364,6 +366,24 @@ export function apply(ctx: Context): void {
     })
     .catch((error) => {
       ctx.logger.warn("[agent-relay] push endpoint unavailable:", error);
+    })
+    .finally(() => {
+      if (stopping) return;
+      void setup
+        .syncOnStartup()
+        .then((overview) => {
+          if (overview.auto_synced_count > 0 || overview.needs_attention) {
+            ctx.logger.info(
+              "[agent-relay] setup startup audit v%s: auto_synced=%d needs_attention=%s",
+              overview.plugin_version,
+              overview.auto_synced_count,
+              String(overview.needs_attention),
+            );
+          }
+        })
+        .catch((error) => {
+          ctx.logger.warn("[agent-relay] setup startup audit failed: %s", error);
+        });
     });
   ctx.logger.info(
     "[agent-relay] server plugin loaded, version %s",

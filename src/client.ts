@@ -17,7 +17,7 @@ import {
 } from "./client/format.js";
 import { panelCss } from "./client/styles.js";
 import { filterSelect } from "./client/drawer.js";
-import { AgentRelayIcon } from "./client/notifications.js";
+import { AgentRelayIcon, SETUP_OVERVIEW_EVENT } from "./client/notifications.js";
 import { renderInstallDrawer } from "./client/install-drawer.js";
 import {
   renderConflictDrawer,
@@ -78,8 +78,11 @@ export function AgentRelayPanel({ rpc, openSession }: PanelProps) {
   const [notifyCatalog, setNotifyCatalog] = useState<any[]>([]);
   const [enableAgySandbox, setEnableAgySandbox] = useState(false);
   const [optionalSkills, setOptionalSkills] = useState<string[]>([]);
+  const optionalTouched = useRef(false);
   const [installBusy, setInstallBusy] = useState(false);
   const [setupReport, setSetupReport] = useState<any>(null);
+  const [setupOverview, setSetupOverview] = useState<any>(null);
+  const [setupSyncBusy, setSetupSyncBusy] = useState(false);
   const [probe, setProbe] = useState<any>(null);
   const [installError, setInstallError] = useState("");
   const [setupMessage, setSetupMessage] = useState("");
@@ -223,7 +226,75 @@ export function AgentRelayPanel({ rpc, openSession }: PanelProps) {
 
   useEffect(() => {
     void call("agents").then(setCapabilities).catch((e) => setError(e.message));
+    void call("setup_overview", {}).then(setSetupOverview).catch(() => {});
   }, []);
+
+  function emitSetupUpdated() {
+    if (typeof window !== "undefined" && typeof window.dispatchEvent === "function" && typeof Event === "function") {
+      window.dispatchEvent(new Event(SETUP_OVERVIEW_EVENT));
+    }
+  }
+
+  async function refreshSetupOverview(refresh = false) {
+    try {
+      const value = await call("setup_overview", { refresh });
+      setSetupOverview(value);
+      emitSetupUpdated();
+    } catch { /* 不阻塞主面板操作 */ }
+  }
+
+  function openInstallDrawer(preferredAgent?: string) {
+    const attentionAgent =
+      preferredAgent ??
+      setupOverview?.agents?.find(
+        (a: any) =>
+          a.configured &&
+          (a.outdated?.length > 0 || a.missing?.length > 0 || a.conflict?.length > 0 || a.overall === "unavailable"),
+      )?.agent ??
+      "claude";
+    optionalTouched.current = false;
+    setEnableAgySandbox(false);
+    setInstallAgent(attentionAgent);
+    setOptionalSkills([]);
+    setInstallError("");
+    setSetupMessage("");
+    setSetupReport(null);
+    setProbe(null);
+    setDrawer("install");
+  }
+
+  async function syncAllSetup() {
+    setSetupSyncBusy(true);
+    setError("");
+    try {
+      const value = await call("setup_sync", {});
+      setSetupOverview(value);
+      emitSetupUpdated();
+      const updated = (value?.agents ?? []).reduce((sum: number, a: any) => sum + (a.updated_items?.length ?? 0), 0);
+      setNotice(
+        value?.needs_attention
+          ? `已处理 ${updated} 项，仍有冲突或未就绪项，请点击「打开前置安装接入」查看详情。`
+          : updated > 0
+            ? `已一键同步 ${updated} 项前置接入配置。`
+            : "所有已接入 Agent 的前置配置均已是最新。",
+      );
+    } catch (e) {
+      setError((e as Error).message);
+    } finally {
+      setSetupSyncBusy(false);
+    }
+  }
+
+  async function dismissSetupBanner() {
+    setSetupSyncBusy(true);
+    try {
+      const value = await call("setup_dismiss_notice", {});
+      setSetupOverview(value);
+      emitSetupUpdated();
+    } catch { /* 静默 */ } finally {
+      setSetupSyncBusy(false);
+    }
+  }
 
   useEffect(() => {
     if (drawer !== "install") return;
@@ -233,10 +304,21 @@ export function AgentRelayPanel({ rpc, openSession }: PanelProps) {
     setSetupReport(null);
     void call("setup_check", { agent: installAgent, optional_skills: optionalSkills })
       .then((value) => {
-        if (live) {
-          setSetupReport(value);
-          setNotifyCatalog(value.optional_skills ?? []);
+        if (!live) return;
+        const installed: string[] = Array.isArray(value.installed_optional_skills)
+          ? value.installed_optional_skills
+          : [];
+        if (
+          !optionalTouched.current &&
+          installed.length > 0 &&
+          installed.some((name) => !optionalSkills.includes(name))
+        ) {
+          optionalTouched.current = true;
+          setOptionalSkills(installed);
+          return;
         }
+        setSetupReport(value);
+        setNotifyCatalog(value.optional_skills ?? []);
       })
       .catch((e) => {
         if (live) setInstallError((e as Error).message);
@@ -624,6 +706,7 @@ export function AgentRelayPanel({ rpc, openSession }: PanelProps) {
         setSetupMessage(
           changed > 0 ? `安装完成，本次处理 ${changed} 项。` : "无需改动，所有项已就绪。",
         );
+      if (endpoint !== "setup_check") void refreshSetupOverview(true);
     } catch (e) {
       setInstallError((e as Error).message);
     } finally {
@@ -856,17 +939,9 @@ export function AgentRelayPanel({ rpc, openSession }: PanelProps) {
         h(
           "button",
           {
-            onClick: () => {
-              setEnableAgySandbox(false);
-              setInstallAgent("claude");
-              setInstallError("");
-              setSetupMessage("");
-              setSetupReport(null);
-              setProbe(null);
-              setDrawer("install");
-            },
+            onClick: () => openInstallDrawer(),
           },
-          "前置安装接入",
+          setupOverview?.needs_attention ? "前置安装接入（需处理）" : "前置安装接入",
         ),
         h(
           "button",
@@ -889,6 +964,106 @@ export function AgentRelayPanel({ rpc, openSession }: PanelProps) {
       { className: "body" },
       error && h("div", { className: "error", role: "alert" }, error),
       notice && h("div", { className: "notice", role: "status" }, notice),
+      setupOverview?.show_banner && (() => {
+        const configured = (setupOverview.agents ?? []).filter((a: any) => a.configured);
+        const versionLabel = setupOverview.previous_version && setupOverview.previous_version !== setupOverview.plugin_version
+          ? `v${setupOverview.previous_version} → v${setupOverview.plugin_version}`
+          : `v${setupOverview.plugin_version}`;
+        const title = setupOverview.needs_attention
+          ? `前置接入需要更新或核对（${versionLabel}）`
+          : setupOverview.first_time
+            ? `欢迎使用海螺 ${versionLabel}`
+            : setupOverview.auto_synced_count > 0
+              ? `插件已更新（${versionLabel}），启动时已自动同步 ${setupOverview.auto_synced_count} 项前置配置`
+              : `插件已更新（${versionLabel}），全部已接入项校验通过`;
+        const nextSteps: string[] = [];
+        for (const a of configured) {
+          for (const step of a.next_steps ?? []) {
+            if (!nextSteps.includes(step)) nextSteps.push(step);
+          }
+        }
+        return h(
+          "section",
+          {
+            className: `setup-banner${setupOverview.needs_attention ? " attention" : ""}`,
+            "data-dsh-part": "setup-banner",
+          },
+          h("strong", null, title),
+          setupOverview.first_time
+            ? h(
+                "p",
+                { className: "muted small" },
+                "尚未检测到已接入的外部 Agent。如需订阅进度、接收主动通知或跨 Agent 接力，请点击下方按钮按需安装 Claude、Codex 或 Antigravity 前置接入。",
+              )
+            : h(
+                "ul",
+                { className: "small" },
+                ...configured.map((a: any) => {
+                  const parts: string[] = [];
+                  if (a.updated_items?.length) parts.push(`已自动更新 ${a.updated_items.length} 项`);
+                  if (a.outdated?.length) parts.push(`${a.outdated.length} 项待更新`);
+                  if (a.missing?.length) parts.push(`${a.missing.length} 项待补齐`);
+                  if (a.conflict?.length) parts.push(`${a.conflict.length} 项有人工改动冲突（未自动覆盖）`);
+                  if (!parts.length) parts.push(a.overall === "unavailable" ? "环境不可用" : "全部就绪");
+                  return h(
+                    "li",
+                    {
+                      key: a.agent,
+                      className: a.conflict?.length || a.overall === "unavailable" ? "error" : a.outdated?.length || a.missing?.length ? "warn" : "muted",
+                    },
+                    `${agentName(a.agent)}：${parts.join("；")}`,
+                  );
+                }),
+              ),
+          nextSteps.length > 0 &&
+            h(
+              "div",
+              { className: "muted small" },
+              nextSteps.map((step, i) => h("p", { key: i }, `提示：${step}`)),
+            ),
+          h(
+            "div",
+            { className: "row" },
+            setupOverview.needs_attention &&
+              h(
+                "button",
+                {
+                  className: "primary",
+                  disabled: setupSyncBusy || busy,
+                  onClick: () => void syncAllSetup(),
+                },
+                setupSyncBusy ? "正在同步…" : "一键修复全部已接入项",
+              ),
+            h(
+              "button",
+              {
+                className: setupOverview.first_time ? "primary" : undefined,
+                disabled: setupSyncBusy || busy,
+                onClick: () => openInstallDrawer(),
+              },
+              setupOverview.first_time ? "立即配置前置接入" : "打开前置安装接入",
+            ),
+            !setupOverview.first_time &&
+              h(
+                "button",
+                {
+                  disabled: setupSyncBusy || busy,
+                  onClick: () => void refreshSetupOverview(true),
+                },
+                "重新检查",
+              ),
+            !setupOverview.needs_attention &&
+              h(
+                "button",
+                {
+                  disabled: setupSyncBusy,
+                  onClick: () => void dismissSetupBanner(),
+                },
+                setupOverview.first_time ? "暂不提示" : "知道了",
+              ),
+          ),
+        );
+      })(),
       h(
         "div",
         { className: "row between" },
@@ -1138,6 +1313,7 @@ export function AgentRelayPanel({ rpc, openSession }: PanelProps) {
         enableAgySandbox,
         onToggleSandbox: setEnableAgySandbox,
         onChangeAgent: (v) => {
+          optionalTouched.current = false;
           setEnableAgySandbox(false);
           setInstallAgent(v);
           setOptionalSkills([]);
@@ -1146,6 +1322,7 @@ export function AgentRelayPanel({ rpc, openSession }: PanelProps) {
           setSetupMessage("");
         },
         onToggleOptionalSkill: (name, checked) => {
+          optionalTouched.current = true;
           if (name === "agy-notify") setEnableAgySandbox(false);
           setOptionalSkills((list) =>
             checked ? [...list, name] : list.filter((item) => item !== name),

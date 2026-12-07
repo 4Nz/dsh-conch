@@ -59,6 +59,9 @@ export const endpoints = [
   "setup_uninstall",
   "setup_probe_start",
   "setup_probe_status",
+  "setup_overview",
+  "setup_sync",
+  "setup_dismiss_notice",
   "list",
   "notify_poll",
   "unread",
@@ -353,7 +356,10 @@ export function createRelayService({
           case "setup_install":
           case "setup_uninstall":
           case "setup_probe_start":
-          case "setup_probe_status": {
+          case "setup_probe_status":
+          case "setup_overview":
+          case "setup_sync":
+          case "setup_dismiss_notice": {
             if (!setup) throw new Error("前置安装接入未就绪");
             if (endpoint === "setup_check")
               value = await setup.check(agent(args.agent), args.optional_skills);
@@ -363,7 +369,13 @@ export function createRelayService({
               value = await setup.uninstall();
             else if (endpoint === "setup_probe_start")
               value = setup.probeStart();
-            else value = setup.probeStatus();
+            else if (endpoint === "setup_probe_status")
+              value = setup.probeStatus();
+            else if (endpoint === "setup_overview")
+              value = await setup.overview({ refresh: args.refresh === true });
+            else if (endpoint === "setup_sync")
+              value = await setup.syncConfigured();
+            else value = await setup.dismissNotice();
             break;
           }
           case "create_session": {

@@ -5,6 +5,7 @@ import { join, posix, win32 } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { ensureDoubaoPrivateDirectory } from "./credentials.js";
 import type { DoubaoLogin } from "./access.js";
+import { buildChildEnv } from "../../services/node-runtime.js";
 
 const required = ["sessionid", "sessionid_ss", "sid_tt", "uid_tt"];
 const failure = () => new Error("豆包浏览器登录未完成，请重试");
@@ -139,13 +140,14 @@ export function createDoubaoBrowserLogin(directory: string): DoubaoLogin {
         ensureDoubaoPrivateDirectory(directory);
         profile = await mkdtemp(join(directory, "login-"));
         lifetime.throwIfAborted();
+        const browserEnv = buildChildEnv(executable);
         child = spawn(executable, [
           "--remote-debugging-address=127.0.0.1",
           "--remote-debugging-port=0",
           `--user-data-dir=${profile}`,
           "--no-first-run", "--no-default-browser-check",
           "https://www.doubao.com/chat/",
-        ], { stdio: "ignore", detached: process.platform !== "win32", windowsHide: false });
+        ], { ...(browserEnv ? { env: browserEnv } : {}), stdio: "ignore", detached: process.platform !== "win32", windowsHide: false });
         child.once("error", () => exited.abort());
         child.once("exit", () => exited.abort());
         const url = await waitForDevtools(profile, lifetime);

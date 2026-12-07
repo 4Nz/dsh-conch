@@ -1,6 +1,6 @@
 // 只验证安装产物，不启动宿主、不读取外部 Agent 历史。
 import assert from "node:assert/strict";
-import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { mkdtemp, readFile, rm, stat } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
@@ -22,6 +22,17 @@ runInNewContext(await readFile(join(root, "lib/client.js"), "utf8"), {
 });
 assert.equal(registration.id, "@nz_in_dva/dsh-conch");
 assert.equal(typeof registration.factory, "function");
+const manifest = JSON.parse(await readFile(join(root, "package.json"), "utf8"));
+assert.equal(typeof manifest.icon, "string");
+const iconStat = await stat(join(root, manifest.icon));
+assert.ok(iconStat.isFile() && iconStat.size > 0 && iconStat.size <= 256 * 1024, "插件图标须为有效文件且不超过 256 KiB");
+for (const localeFile of ["locale/en.json", "locale/zh.json"]) {
+  const locale = JSON.parse(await readFile(join(root, localeFile), "utf8"));
+  assert.equal(typeof locale.meta?.title, "string");
+  assert.equal(typeof locale.meta?.description, "string");
+  assert.equal(typeof locale.meta?.detail, "string");
+  await stat(join(root, locale.meta.detail));
+}
 const { openRelayStore } = await load("lib/storage/index.js");
 const dataDir = await mkdtemp(join(tmpdir(), "relay-package-db-"));
 try {

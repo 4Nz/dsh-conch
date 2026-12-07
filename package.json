@@ -1,7 +1,8 @@
 {
   "name": "@nz_in_dva/dsh-conch",
-  "version": "0.3.2",
+  "version": "0.3.3",
   "description": "Blow the conch and connect DSH with local Claude Code, Codex, and Antigravity sessions — track progress, relay messages, and hand off tasks across agents.",
+  "icon": "./assets/plugin-icon.png",
   "keywords": [
     "deepseek",
     "harness",
@@ -25,6 +26,8 @@
   "license": "Apache-2.0",
   "files": [
     "lib",
+    "assets/plugin-icon.png",
+    "locale/*.json",
     "README.en.md",
     "docs/images/showcase/*.png",
     "cordis.patch.yml",
@@ -59,6 +62,7 @@
       "import": "./lib/storage/index.js"
     },
     "./cordis.patch.yml": "./cordis.patch.yml",
+    "./locale/*.json": "./locale/*.json",
     "./package.json": "./package.json",
     "./team-mode": {
       "types": "./lib/team-mode.d.ts",
@@ -81,15 +85,14 @@
       "platform": "web"
     }
   },
-  "dependencies": {
-    "@deepseek-ai/dsh-home-paths": "0.2.1-rc.2"
-  },
   "peerDependencies": {
     "@deepseek-ai/cordis": "^4.0.4",
-    "@deepseek-ai/dsh-tools": "0.2.1-rc.2"
+    "@deepseek-ai/dsh-home-paths": ">=0.2.0 <0.3.0 || ^0.2.0-rc.1 || ^0.2.1-rc.1 || ^0.2.2-rc.1",
+    "@deepseek-ai/dsh-tools": ">=0.2.0 <0.3.0 || ^0.2.0-rc.1 || ^0.2.1-rc.1 || ^0.2.2-rc.1"
   },
   "devDependencies": {
     "@deepseek-ai/cordis": "^4.0.4",
+    "@deepseek-ai/dsh-home-paths": "0.2.1-rc.2",
     "@deepseek-ai/dsh-tools": "0.2.1-rc.2",
     "@types/node": "^24.19.2",
     "@types/react": "^19.3.0",
