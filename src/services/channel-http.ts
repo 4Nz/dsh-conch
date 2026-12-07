@@ -50,6 +50,7 @@ export function createChannelRoutes({
           version: optional(input.version, 100),
         },
         pollWaitMs,
+        request.signal,
       );
       return Response.json({ messages });
     },

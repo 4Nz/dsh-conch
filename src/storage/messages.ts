@@ -104,6 +104,15 @@ export function createMessages(db: DatabaseSync) {
         .all(agent, external_session_id)
         .map((row) => decode<Message>(row)!);
     },
+    // 列出某 Agent 当前存在待投递消息的外部会话 ID，避免无队列时轮询外部进程状态。
+    queuedSessions(agent: string) {
+      return db
+        .prepare(
+          `SELECT DISTINCT external_session_id FROM ${table} WHERE status='queued' AND agent=?`,
+        )
+        .all(agent)
+        .map((row) => String((row as { external_session_id: string }).external_session_id));
+    },
     // 某会话已推送、未 ack 且未超时的 channel 消息；存在时不推送下一条。
     inFlight(agent: string, external_session_id: string) {
       text(external_session_id, "external_session_id");

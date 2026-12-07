@@ -117,7 +117,7 @@ export interface AgentAdapter {
   snapshot(
     sessionId: string,
     baseline?: SessionCursor | null,
-    options?: { incremental?: boolean },
+    options?: { incremental?: boolean; fresh?: boolean },
   ): Promise<Snapshot>;
   incremental?(
     sessionId: string,

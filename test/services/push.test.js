@@ -186,3 +186,63 @@ test("push server 客户端中途断开不产生未处理异常", async () => {
     await stop();
   }
 });
+
+test("push server 长轮询客户端断开时通过 Request.signal 立即中止并摘除 channel 登记", async (t) => {
+  const { mkdtempSync, rmSync } = await import("node:fs");
+  const { tmpdir } = await import("node:os");
+  const { join } = await import("node:path");
+  const { openRelayStore } = await import("../../lib/storage/index.js");
+  const { createClaudeChannelService, NOT_ENABLED } = await import("../../lib/services/claude-channel.js");
+  const { createChannelRoutes, CHANNEL_POLL_PATH } = await import("../../lib/services/channel-http.js");
+  const dataDir = mkdtempSync(join(tmpdir(), "relay-push-abort-"));
+  const store = openRelayStore({ dataDir });
+  const S1 = "11111111-2222-3333-4444-555555555555";
+  const channel = createClaudeChannelService({
+    store,
+    listAgents: async () => [{ pid: 10, sessionId: S1, status: "idle" }],
+  });
+  const routes = createChannelRoutes({
+    channel,
+    credentials: { verify: (tok) => tok === "secret" },
+    pollWaitMs: 10_000,
+  });
+  const { start, stop } = createPushServer({
+    handler: async () => new Response("ok"),
+    routes,
+    port: 0,
+  });
+  const { port } = await start();
+  t.after(async () => {
+    channel.dispose();
+    await stop();
+    store.close();
+    rmSync(dataDir, { recursive: true, force: true });
+  });
+
+  const ac = new AbortController();
+  const polling = fetch(`http://127.0.0.1:${port}${CHANNEL_POLL_PATH}`, {
+    method: "POST",
+    headers: {
+      "content-type": "application/json",
+      authorization: "Bearer secret",
+    },
+    body: JSON.stringify({ pid: 10, session_id: S1, version: "0.3.2" }),
+    signal: ac.signal,
+  }).catch(() => null);
+
+  // 等待服务端收到长轮询并完成登记
+  for (let i = 0; i < 40 && channel.registrations().length === 0; i++) {
+    await new Promise((r) => setTimeout(r, 10));
+  }
+  assert.equal(channel.registrations().length, 1);
+  assert.deepEqual(await channel.accept(S1), { status: "queued" });
+
+  // 客户端断开长轮询，服务端必须经 Request.signal 立即中止等待并下线该登记
+  ac.abort();
+  await polling;
+  for (let i = 0; i < 40 && channel.registrations().length > 0; i++) {
+    await new Promise((r) => setTimeout(r, 10));
+  }
+  assert.equal(channel.registrations().length, 0, "客户端断开后长轮询登记应立即下线");
+  assert.deepEqual(await channel.accept(S1), { status: "rejected", reason: NOT_ENABLED });
+});

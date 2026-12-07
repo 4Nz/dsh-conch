@@ -624,7 +624,11 @@ export function createRelayService({
                 };
               else {
                 try {
-                  const snapshot = await adapter.snapshot(external);
+                  const snapshot = await adapter.snapshot(
+                    external,
+                    null,
+                    args.visible_only === true ? { fresh: true } : undefined,
+                  );
                   if (snapshot.closed) {
                     if (bridge) {
                       await bridge.closeSession(selected, external);
@@ -673,8 +677,18 @@ export function createRelayService({
                           }),
                     });
               if (!transitioned) throw new Error("消息状态更新失败");
-              // 排队的消息尝试立即推送（会话空闲且 channel 在线时）。
-              if (sendResult.status === "queued") await onQueued?.();
+              // 排队的消息尝试立即推送；若目标正忙或队头已有未确认/更早排队消息，则非阻塞唤醒后台调度，避免拖慢发送响应。
+              if (sendResult.status === "queued") {
+                const deferred =
+                  baselineSnapshot?.runtime === "busy" ||
+                  store.messages.inFlight(selected, external).length > 0 ||
+                  store.messages.queued(selected, external)[0]?.id !== message.id;
+                if (deferred) {
+                  void onQueued?.().catch(() => {});
+                } else {
+                  await onQueued?.();
+                }
+              }
               const saved = store.messages.get(message.id)!;
               let createdSubscription = null;
               let subscriptionError: string | null = null;

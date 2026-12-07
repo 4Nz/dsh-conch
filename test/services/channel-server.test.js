@@ -28,7 +28,7 @@ function fixture(t, { token = "secret", responses = {} } = {}) {
   const polls = [];
   const fetchImpl = async (url, init) => {
     const body = JSON.parse(init.body);
-    requests.push({ url, body, auth: init.headers.authorization });
+    requests.push({ url, body, auth: init.headers.authorization, signal: init.signal });
     if (url.endsWith("/poll")) {
       // 每次轮询返回队列中的下一组，队列空时挂起直到中止
       const next = polls.shift();
@@ -62,7 +62,7 @@ function fixture(t, { token = "secret", responses = {} } = {}) {
     }
     throw new Error("等待超时");
   };
-  return { rpc, sent, requests, polls, logs, wait };
+  return { rpc, input, sent, requests, polls, logs, wait };
 }
 
 test("握手声明 channel 能力并拒绝 server/discover", async (t) => {
@@ -118,4 +118,15 @@ test("缺少凭证时不崩溃，记录一次原因并退避", async (t) => {
   await wait(() => logs.length);
   assert.match(logs[0], /channel 凭证/);
   assert.equal(requests.length, 0);
+});
+
+test("父进程关闭 stdin 时立即中止正在挂起的 HTTP 长轮询", async (t) => {
+  const { rpc, input, requests, wait } = fixture(t);
+  rpc({ id: 0, method: "initialize", params: {} });
+  rpc({ method: "notifications/initialized" });
+  const pollReq = await wait(() => requests.find((r) => r.url.endsWith("/poll")));
+  assert.equal(pollReq.signal.aborted, false);
+  input.end();
+  await wait(() => pollReq.signal.aborted === true);
+  assert.equal(pollReq.signal.aborted, true, "stdin 结束必须立即 abort 在途长轮询");
 });

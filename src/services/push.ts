@@ -436,13 +436,28 @@ async function serve(
     const headers = new Headers();
     for (const [key, value] of Object.entries(request.headers))
       if (typeof value === "string") headers.set(key, value);
-    const result = await handler(
-      new Request(`${REQUEST_ORIGIN}${request.url}`, {
-        method: request.method,
-        headers,
-        body: chunks.length ? Buffer.concat(chunks) : undefined,
-      }),
-    );
+    const abortController = new AbortController();
+    const onDisconnect = () => {
+      if (!response.writableEnded) abortController.abort();
+    };
+    response.once("close", onDisconnect);
+    request.socket?.once("close", onDisconnect);
+    if (response.destroyed || request.socket?.destroyed) onDisconnect();
+    let result: Response;
+    try {
+      result = await handler(
+        new Request(`${REQUEST_ORIGIN}${request.url}`, {
+          method: request.method,
+          headers,
+          body: chunks.length ? Buffer.concat(chunks) : undefined,
+          signal: abortController.signal,
+        }),
+      );
+    } finally {
+      response.off("close", onDisconnect);
+      request.socket?.off("close", onDisconnect);
+    }
+    if (abortController.signal.aborted || response.destroyed || response.writableEnded) return;
     writeResponse(
       response,
       result.status,

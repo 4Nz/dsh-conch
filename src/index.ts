@@ -10,7 +10,7 @@ import { registerTools } from "./tools.js";
 import { startHistoryCleanup } from "./services/cleanup.js";
 
 import { createAdapterRegistry } from "./adapters/registry.js";
-import { createClaudeAdapter } from "./adapters/claude/index.js";
+import { createClaudeAdapter, createClaudeSessionWatcher } from "./adapters/claude/index.js";
 import { createCodexAdapter } from "./adapters/codex/index.js";
 import { createAgyAdapter } from "./adapters/agy/index.js";
 import { resolveAgyCommand } from "./adapters/agy/paths.js";
@@ -144,15 +144,25 @@ export function apply(ctx: Context): void {
     return { command: resolved.command, args: resolved.args };
   });
   const listClaudeAgents = createClaudeAgentList(claudeRunner);
+  let claudeAdapter!: ReturnType<typeof createClaudeAdapter>;
   const channel = createClaudeChannelService({
     store,
     listAgents: listClaudeAgents,
+    inspectMessage: (sessionId, message) =>
+      claudeAdapter.messageProgress!(sessionId, {
+        message_id: message.id,
+        content: message.content,
+        external_ref: message.external_ref,
+        created_at: message.created_at,
+      }),
+    watchSession: createClaudeSessionWatcher(),
     onError: (error) =>
       ctx.logger.warn("[agent-relay] claude channel: %s", error),
   });
+  claudeAdapter = createClaudeAdapter({ channel, listAgents: listClaudeAgents });
   const agy = createAgyAdapter({ bridge: agyBridge, runner: agyRunner });
   const adapters = createAdapterRegistry([
-    createClaudeAdapter({ channel }),
+    claudeAdapter,
     codex,
     agy,
   ]);

@@ -3,7 +3,8 @@ import assert from "node:assert/strict";
 import { mkdtempSync, mkdirSync, writeFileSync, appendFileSync, rmSync, chmodSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { createClaudeAdapter } from "../../lib/adapters/claude/index.js";
+import { createClaudeAdapter, createClaudeSessionWatcher } from "../../lib/adapters/claude/index.js";
+import { createClaudeAgentList } from "../../lib/adapters/claude/agents.js";
 import { parseTranscript, finishedTurn } from "../../lib/adapters/claude/transcript.js";
 
 const ID = "11111111-2222-3333-4444-555555555555";
@@ -297,4 +298,173 @@ test("Claude 仅改名也通过增量检测返回最新标题", async t => {
  appendFileSync(file,line({type:"custom-title",customTitle:"新名称"}));
  const page=await a.incremental(ID,base);
  assert.equal(page.title,"新名称");assert.deepEqual(page.events,[]);
+});
+
+test("createClaudeAgentList 支持并发合并、短 TTL 缓存、fresh 绕过且不缓存失败", async () => {
+  let nowMs = 10_000;
+  let calls = 0;
+  let nextResult = { code: 0, stdout: JSON.stringify([{ pid: 1, sessionId: ID, status: "busy" }]), stderr: "", timedOut: false };
+  let release;
+  let gate = null;
+  const run = async () => {
+    calls++;
+    if (gate) await gate;
+    return nextResult;
+  };
+  const listAgents = createClaudeAgentList(run, 5_000, { cacheMs: 1_000, now: () => nowMs });
+
+  // 并发 single-flight 合并为 1 次 CLI 调用。
+  gate = new Promise((r) => (release = r));
+  const [p1, p2] = [listAgents(), listAgents()];
+  release();
+  const [r1, r2] = await Promise.all([p1, p2]);
+  gate = null;
+  assert.equal(calls, 1);
+  assert.deepEqual(r1, r2);
+
+  // 缓存窗口内直接复用，不重复执行 CLI。
+  nowMs += 500;
+  assert.deepEqual(await listAgents(), r1);
+  assert.equal(calls, 1);
+
+  // fresh: true 立即绕过缓存拿到最新状态。
+  nextResult = { code: 0, stdout: JSON.stringify([{ pid: 1, sessionId: ID, status: "idle" }]), stderr: "", timedOut: false };
+  const fresh = await listAgents({ fresh: true });
+  assert.equal(calls, 2);
+  assert.equal(fresh[0].status, "idle");
+
+  // 超过 TTL 后且失败不缓存：下次立即重查。
+  nowMs += 2_000;
+  nextResult = { code: 1, stdout: "", stderr: "transient", timedOut: false };
+  assert.match(await listAgents(), /退出码 1：transient/);
+  assert.equal(calls, 3);
+  nextResult = { code: 0, stdout: JSON.stringify([{ pid: 1, sessionId: ID, status: "idle" }]), stderr: "", timedOut: false };
+  assert.equal((await listAgents())[0].status, "idle");
+  assert.equal(calls, 4);
+});
+
+test("共享 listAgents 时 snapshot 与 channel 发送只查一次进程状态，且 channel 路径不重复扫描历史", async (t) => {
+  const { dir, file } = fixture(t);
+  writeFileSync(file, prompt("任务", 1) + reply("结果", 2));
+  const r = runner({ agents: [{ pid: 7, sessionId: ID, status: "busy" }], onPrint: () => assert.fail("不应执行 -p") });
+  const listAgents = createClaudeAgentList(r.run, 5_000, { cacheMs: 1_000 });
+  const channel = {
+    accept: async (sessionId) => {
+      const agents = await listAgents();
+      return Array.isArray(agents) && agents.some((a) => a.sessionId === sessionId)
+        ? { status: "queued" }
+        : { status: "rejected", reason: "未启用" };
+    },
+  };
+  const a = adapter(dir, r.run, { channel, listAgents });
+  const snap = await a.snapshot(ID);
+  assert.equal(snap.runtime, "busy");
+  // 破坏文件内容验证 channel 发送路径不会二次读取 transcript。
+  writeFileSync(file, "坏行\n" + reply("b", 2));
+  assert.deepEqual(await a.sendMessage(ID, "排队消息"), { status: "queued" });
+  assert.equal(r.calls.length, 1, "snapshot + sendMessage + channel.accept 应复用同一次 claude agents");
+});
+
+test("createClaudeSessionWatcher 监听会话 JSONL 追加并在停止后释放", async (t) => {
+  const { dir, file } = fixture(t);
+  writeFileSync(file, prompt("开始", 1));
+  const watchSession = createClaudeSessionWatcher({ projectsDir: dir, debounceMs: 20 });
+  let hits = 0;
+  let notify;
+  const fired = new Promise((r) => (notify = r));
+  const stop = watchSession(ID, () => {
+    hits++;
+    notify();
+  });
+  t.after(() => stop());
+  // 等待异步定位文件并挂载 watch。
+  await new Promise((r) => setTimeout(r, 60));
+  appendFileSync(file, reply("结束", 2));
+  await Promise.race([
+    fired,
+    new Promise((_, reject) => setTimeout(() => reject(new Error("watcher 超时未触发")), 1000)),
+  ]);
+  assert.ok(hits >= 1);
+  const beforeStop = hits;
+  stop();
+  appendFileSync(file, reply("停止后", 3));
+  await new Promise((r) => setTimeout(r, 80));
+  assert.equal(hits, beforeStop);
+});
+
+test("缓存命中 held=false 但启动 --resume 前会话已被终端持有时，强制刷新后转交 channel 或拒绝，不启动后台进程", async (t) => {
+  const { dir, file } = fixture(t);
+  writeFileSync(file, prompt("任务", 1) + reply("结果", 2));
+  let nowMs = 10_000;
+  let currentAgents = [];
+  let printCalled = 0;
+  const run = async (args) => {
+    if (args[0] === "agents") {
+      return { code: 0, stdout: JSON.stringify(currentAgents), stderr: "", timedOut: false };
+    }
+    printCalled++;
+    return { code: 0, stdout: "{}", stderr: "", timedOut: false };
+  };
+  const listAgents = createClaudeAgentList(run, 5_000, { cacheMs: 1_000, now: () => nowMs });
+  // 先预热缓存为“无进程持有”
+  assert.deepEqual(await listAgents(), []);
+  // 缓存有效期内终端打开并进入 busy
+  currentAgents = [{ pid: 88, sessionId: ID, status: "busy" }];
+
+  // 配置了 channel 时应转交 channel 排队，不启动 -p --resume
+  let acceptedCount = 0;
+  const withChannel = adapter(dir, run, {
+    listAgents,
+    channel: {
+      accept: async (sessionId) => {
+        acceptedCount++;
+        return { status: "queued" };
+      },
+    },
+  });
+  assert.deepEqual(await withChannel.sendMessage(ID, "不该走 resume"), { status: "queued" });
+  assert.equal(acceptedCount, 1);
+  assert.equal(printCalled, 0);
+
+  // 未配置 channel 时应明确拒绝，同样不启动 -p --resume
+  currentAgents = [];
+  await listAgents({ fresh: true });
+  currentAgents = [{ pid: 88, sessionId: ID, status: "busy" }];
+  const withoutChannel = adapter(dir, run, { listAgents });
+  const rejected = await withoutChannel.sendMessage(ID, "无 channel 应拒绝");
+  assert.equal(rejected.status, "rejected");
+  assert.match(rejected.reason, /处理中/);
+  assert.equal(printCalled, 0);
+});
+
+test("可见发送在终端刚退出且 listAgents 缓存未过期时，强制刷新并拒绝而不是返回 queued", async (t) => {
+  const { dir, file } = fixture(t);
+  writeFileSync(file, prompt("任务", 1) + reply("结果", 2));
+  let nowMs = 20_000;
+  let currentAgents = [{ pid: 77, sessionId: ID, status: "idle" }];
+  const run = async (args) => {
+    if (args[0] === "agents") {
+      return { code: 0, stdout: JSON.stringify(currentAgents), stderr: "", timedOut: false };
+    }
+    throw new Error("可见发送不应调用后台 claude -p");
+  };
+  const listAgents = createClaudeAgentList(run, 5_000, { cacheMs: 1_000, now: () => nowMs });
+  // 预热缓存为终端持有
+  assert.equal((await listAgents()).length, 1);
+  // 缓存窗口内终端退出
+  currentAgents = [];
+  let acceptCalls = 0;
+  const a = adapter(dir, run, {
+    listAgents,
+    channel: {
+      accept: async () => {
+        acceptCalls++;
+        return { status: "queued" };
+      },
+    },
+  });
+  const res = await a.sendMessage(ID, "仅可见发送", { visibleOnly: true });
+  assert.equal(res.status, "rejected");
+  assert.match(res.reason, /未在终端中运行/);
+  assert.equal(acceptCalls, 0);
 });

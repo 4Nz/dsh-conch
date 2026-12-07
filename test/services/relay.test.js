@@ -670,6 +670,60 @@ test("Claude 终端持有的会话：消息记为 queued 并触发推送检查�
   assert.equal(triggered, 1);
 });
 
+test("Claude 会话忙碌或队列已有消息时，send 立即返回 queued 不被 onQueued 阻塞", async (t) => {
+  let release;
+  let triggered = 0;
+  const gate = new Promise((r) => (release = r));
+  const { relay, adapters, store, setSendResult } = setup(t, {
+    onQueued: async () => {
+      triggered++;
+      await gate;
+    },
+  });
+  setSendResult({ status: "queued" });
+  adapters.get("claude").snapshot = async () => ({
+    closed: false,
+    cursor: null,
+    title: "忙碌会话",
+    cwd: null,
+    last_activity_at: null,
+    runtime: "busy",
+    held: true,
+    runtime_error: null,
+    check_error: null,
+    finished_turn: null,
+    last_reply: null,
+  });
+  const pendingBusy = relay.call("send", { agent: "claude", external_session_id: "busy-s", content: "忙时消息" });
+  const busyRes = await Promise.race([pendingBusy, new Promise((r) => setTimeout(() => r(null), 100))]);
+  assert.ok(busyRes, "目标会话 busy 时 send 不应等待 onQueued 完成");
+  assert.equal(busyRes.value.message.status, "queued");
+  assert.equal(triggered, 1);
+
+  // 空闲但已有未 ack 的 channel inFlight 消息时也不阻塞发送返回。
+  adapters.get("claude").snapshot = async () => ({
+    closed: false,
+    cursor: null,
+    title: "有队头会话",
+    cwd: null,
+    last_activity_at: null,
+    runtime: "idle",
+    held: true,
+    runtime_error: null,
+    check_error: null,
+    finished_turn: null,
+    last_reply: null,
+  });
+  store.messages.create({ id: "head", agent: "claude", external_session_id: "queue-s", content: "前条", created_at: 1000, status: "queued" });
+  store.messages.transition({ id: "head", expected_status: "queued", status: "sent", sent_at: 1001, external_ref: "channel:head" });
+  const pendingQueued = relay.call("send", { agent: "claude", external_session_id: "queue-s", content: "后条" });
+  const queuedRes = await Promise.race([pendingQueued, new Promise((r) => setTimeout(() => r(null), 100))]);
+  assert.ok(queuedRes, "队头已有未 ack 消息时 send 不应等待 onQueued 完成");
+  assert.equal(queuedRes.value.message.status, "queued");
+  assert.equal(triggered, 2);
+  release();
+});
+
 
 test("手动查阅成功观察标题，关闭或查询异常不触发同步", async t => {
   const observed = [];
@@ -694,4 +748,64 @@ test('导航状态接口只核对指定的原接收会话，不创建或替换�
  }
  assert.equal((await relay.call('dsh_session_status',{})).ok,false);
  assert.equal(store.bridge.routes().length,0);
+});
+
+test("可见转发经 Relay 入口发送时强制刷新 Claude 快照，刚启动终端不因 1 秒旧缓存误拒", async (t) => {
+  const { mkdirSync, writeFileSync } = await import("node:fs");
+  const { createClaudeAdapter } = await import("../../lib/adapters/claude/index.js");
+  const { createClaudeAgentList } = await import("../../lib/adapters/claude/agents.js");
+  const { createClaudeChannelService } = await import("../../lib/services/claude-channel.js");
+  const dir = mkdtempSync(join(tmpdir(), "relay-visible-fresh-"));
+  const projectsDir = join(dir, "projects");
+  const projDir = join(projectsDir, "p1");
+  mkdirSync(projDir, { recursive: true });
+  const SID = "11111111-2222-3333-4444-555555555555";
+  writeFileSync(
+    join(projDir, `${SID}.jsonl`),
+    JSON.stringify({ type: "user", uuid: "u1", timestamp: "2026-04-01T00:00:01Z", cwd: dir, message: { role: "user", content: "hi" } }) + "\n" +
+    JSON.stringify({ type: "assistant", uuid: "a1", timestamp: "2026-04-01T00:00:02Z", message: { role: "assistant", stop_reason: "end_turn", content: [{ type: "text", text: "ok" }] } }) + "\n",
+  );
+  const store = openRelayStore({ dataDir: join(dir, "data") });
+  let nowMs = 100_000;
+  let liveAgents = [];
+  const listAgents = createClaudeAgentList(
+    async () => ({ code: 0, stdout: JSON.stringify(liveAgents), stderr: "", timedOut: false }),
+    5_000,
+    { cacheMs: 1_000, now: () => nowMs },
+  );
+  const channel = createClaudeChannelService({ store, listAgents, now: () => nowMs });
+  const claudeAdapter = createClaudeAdapter({ projectsDir, listAgents, channel });
+  const adapters = createAdapterRegistry([claudeAdapter]);
+  const subscriptions = createSubscriptionService({ store, adapters });
+  const relay = createRelayService({
+    store,
+    adapters,
+    subscriptions,
+    notifications: { drain: async () => {} },
+    checks: { runNow: async () => ({}) },
+    dshSessions: { list: async () => [] },
+    skillInstall: { status: async () => ({}), install: async () => ({}), uninstall: async () => ({}) },
+  });
+  t.after(() => {
+    channel.dispose();
+    store.close();
+    rmSync(dir, { recursive: true, force: true });
+  });
+
+  // 预热缓存为终端离线（held=false）
+  assert.deepEqual(await listAgents(), []);
+  // 1 秒缓存有效期内终端启动并登记 channel
+  liveAgents = [{ pid: 10, sessionId: SID, status: "idle" }];
+  const poll = channel.poll({ pid: 10, session_id: SID, version: "0.3.2" }, 50);
+
+  const res = await relay.call("send", {
+    agent: "claude",
+    external_session_id: SID,
+    content: "刚上线立即转发",
+    request_id: "visible-fresh-1",
+    visible_only: true,
+  });
+  await poll;
+  assert.equal(res.ok, true);
+  assert.equal(res.value.message.status, "queued");
 });

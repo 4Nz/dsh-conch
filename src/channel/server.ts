@@ -59,6 +59,12 @@ export function startChannelServer({
   const sessionId = env.CLAUDE_CODE_SESSION_ID ?? null;
   let initialized = false;
   let stopped = false;
+  const stopController = new AbortController();
+  const stopAll = () => {
+    if (stopped) return;
+    stopped = true;
+    stopController.abort();
+  };
   const send = (message: Record<string, unknown>) => output.write(`${JSON.stringify({ jsonrpc: "2.0", ...message })}\n`);
 
   function token(): string | null {
@@ -85,7 +91,9 @@ export function startChannelServer({
     let failures = 0;
     while (!stopped) {
       try {
-        const result = await relay("poll", { pid, session_id: sessionId, version }, AbortSignal.timeout(60_000));
+        const signal = AbortSignal.any([stopController.signal, AbortSignal.timeout(60_000)]);
+        const result = await relay("poll", { pid, session_id: sessionId, version }, signal);
+        if (stopped) break;
         failures = 0;
         const messages = Array.isArray(result.messages) ? result.messages : [];
         for (const item of messages as { msg_id?: unknown; content?: unknown }[]) {
@@ -99,7 +107,17 @@ export function startChannelServer({
         if (stopped) break;
         // DSH 未启动或凭证缺失时退避重试，不影响 Claude 会话本身。
         if (failures++ === 0) log(error instanceof Error ? error.message : String(error));
-        await new Promise((r) => setTimeout(r, Math.min(30_000, 2_000 * failures)));
+        await new Promise<void>((resolve) => {
+          const timer = setTimeout(() => {
+            stopController.signal.removeEventListener("abort", onAbort);
+            resolve();
+          }, Math.min(30_000, 2_000 * failures));
+          const onAbort = () => {
+            clearTimeout(timer);
+            resolve();
+          };
+          stopController.signal.addEventListener("abort", onAbort, { once: true });
+        });
       }
     }
   }
@@ -180,12 +198,9 @@ export function startChannelServer({
       buffer = "";
     }
   });
-  input.on("end", () => {
-    stopped = true;
-  });
+  input.on("end", stopAll);
+  input.on("close", stopAll);
   return {
-    stop() {
-      stopped = true;
-    },
+    stop: stopAll,
   };
 }
