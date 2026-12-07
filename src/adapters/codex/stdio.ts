@@ -17,7 +17,8 @@ export interface CodexVisibleStarterClient extends CodexClient {
   readonly closed: Promise<void>;
 }
 const METHODS = new Set(['thread/list', 'thread/read', 'thread/turns/list']);
-const VISIBLE_START_METHODS = new Set(['thread/start', 'turn/start', 'thread/name/set', 'thread/read']);
+const VISIBLE_START_METHODS = new Set(['thread/start', 'turn/start', 'thread/name/set', 'thread/read', 'thread/queue/list']);
+const VISIBLE_WAKE_METHODS = new Set(['thread/resume', 'thread/read', 'thread/queue/list']);
 const MAX_MESSAGE = 16 * 1024 * 1024;
 const unavailable = (message: string) => new AdapterError('unavailable', message);
 
@@ -106,10 +107,12 @@ export async function connectCodexStdio(options: CodexStdioOptions = {}): Promis
   };
 }
 
-// 短生命周期桌面可见会话启动器：仅允许 thread/start、turn/start、thread/name/set 与 thread/read 状态探活，不允许 resume 已有会话；
-// 首轮结束后优雅退出进程以立即释放 Codex active writer 锁，避免在 Codex Desktop 中持续显示「已在另一个应用中打开」。
-export async function connectCodexVisibleStarter(
-  options: CodexVisibleStarterOptions = {},
+// 短生命周期官方 stdio app-server：由调用方按用途限定允许的方法集合，
+// 任务完成后优雅退出进程以立即释放 Codex active writer 锁。
+async function connectCodexShortLived(
+  options: CodexVisibleStarterOptions,
+  allowedMethods: ReadonlySet<string>,
+  rejectMessage: string,
 ): Promise<CodexVisibleStarterClient> {
   const timeout = options.timeoutMs ?? 15000;
   if (!Number.isInteger(timeout) || timeout <= 0) throw new AdapterError('invalid_input', 'Codex 启动超时必须为正整数');
@@ -249,10 +252,34 @@ export async function connectCodexVisibleStarter(
     transport: 'stdio',
     closed,
     request(method, params) {
-      if (!VISIBLE_START_METHODS.has(method))
-        return Promise.reject(new AdapterError('invalid_input', 'Codex 桌面可见新建连接仅允许创建会话、设置标题、查询状态与提交首轮'));
+      if (!allowedMethods.has(method))
+        return Promise.reject(new AdapterError('invalid_input', rejectMessage));
       return request(method, params);
     },
     close: () => stop(unavailable('Codex 可见会话启动进程已关闭'), true),
   };
+}
+
+// 短生命周期桌面可见会话启动器：仅允许新建、设标题、提交首轮及只读状态/队列核查，不允许 resume 已有会话；
+// 首轮及可能紧随其后的队列轮次全部排空后再优雅退出释放 active writer 锁，避免在 Codex Desktop 中持续显示「已在另一个应用中打开」。
+export async function connectCodexVisibleStarter(
+  options: CodexVisibleStarterOptions = {},
+): Promise<CodexVisibleStarterClient> {
+  return connectCodexShortLived(
+    options,
+    VISIBLE_START_METHODS,
+    'Codex 桌面可见新建连接仅允许创建会话、设置标题、查询状态/队列与提交首轮',
+  );
+}
+
+// 短生命周期未加载会话队列唤醒器：仅允许 thread/resume 与只读状态/队列核查（绝不主动 turn/start，避免重复发消息）；
+// 目标若已被 Codex Desktop 持有会立刻收到 active writer 拒绝并退出，目标未加载时自动消费官方队列并在排空后退出释放写锁。
+export async function connectCodexVisibleWaker(
+  options: CodexVisibleStarterOptions = {},
+): Promise<CodexVisibleStarterClient> {
+  return connectCodexShortLived(
+    options,
+    VISIBLE_WAKE_METHODS,
+    'Codex 队列唤醒连接仅允许 thread/resume 与只读状态/队列查询',
+  );
 }

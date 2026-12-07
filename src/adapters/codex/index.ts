@@ -25,6 +25,7 @@ import {
 } from "./reader.js";
 import {
   connectCodexVisibleStarter,
+  connectCodexVisibleWaker,
   type CodexVisibleStarterClient,
   type CodexVisibleStarterOptions,
 } from "./stdio.js";
@@ -34,8 +35,16 @@ export interface CodexAdapterOptions extends CodexReaderOptions {
   connectVisibleStarter?: (
     options?: Pick<CodexVisibleStarterOptions, "onNotification" | "onClose">,
   ) => Promise<CodexClient & { closed?: Promise<void> }>;
+  connectVisibleWaker?: (
+    options?: Pick<CodexVisibleStarterOptions, "onNotification" | "onClose">,
+  ) => Promise<CodexClient & { closed?: Promise<void> }>;
   bindings?: CodexBindings;
   bootstrapTimeoutMs?: number;
+  // 未加载会话队列唤醒后等待队列开始消费的宽限期、轮次结束后排空防抖、非空队列重试窗口及长任务定期核查间隔。
+  wakeStartGraceMs?: number;
+  wakeSettleMs?: number;
+  wakeNonEmptyWaitMs?: number;
+  wakeCheckIntervalMs?: number;
   // delivery="auto" 桌面新建的短生命周期 starter 最长存活时间，防止丢失完成事件长期占用 active writer 锁。
   starterMaxLifetimeMs?: number;
 }
@@ -156,6 +165,25 @@ export function createCodexAdapter(
   let disposed = false;
   const sending = new Set<string>();
   const activeStarters = new Set<CodexClient>();
+  interface AutoStarterHandle {
+    readonly closing: boolean;
+    onNewQueued(): void;
+  }
+  const activeAutoStarters = new Map<string, AutoStarterHandle>();
+  interface WakerHandle {
+    closing: boolean;
+    onNewQueued(): void;
+    close(): void;
+  }
+  const activeWakers = new Map<string, WakerHandle>();
+  const rewakeRequested = new Set<string>();
+  const canWakeUnloaded = Boolean(options.connectVisibleWaker) || !options.connect;
+  const wakeStartGraceMs = options.wakeStartGraceMs ?? 3_000;
+  const wakeSettleMs = options.wakeSettleMs ?? 400;
+  // Codex 官方队列失败重试间隔约 10 秒，非空队列空闲等待窗口需覆盖至少一次重试。
+  const wakeNonEmptyWaitMs = options.wakeNonEmptyWaitMs ?? 15_000;
+  const nonEmptyPollMs = Math.max(wakeSettleMs, Math.min(2_000, Math.ceil(wakeNonEmptyWaitMs / 4)));
+  const wakeCheckIntervalMs = options.wakeCheckIntervalMs ?? 5 * 60_000;
   const openVisibleStarter = (
     hooks?: Pick<CodexVisibleStarterOptions, "onNotification" | "onClose">,
   ): Promise<CodexClient & { closed?: Promise<void> }> => {
@@ -163,6 +191,289 @@ export function createCodexAdapter(
     if (options.connect) return options.connect();
     return connectCodexVisibleStarter({ ...options, ...hooks }) as Promise<CodexVisibleStarterClient>;
   };
+  const openVisibleWaker = (
+    hooks?: Pick<CodexVisibleStarterOptions, "onNotification" | "onClose">,
+  ): Promise<CodexClient & { closed?: Promise<void> }> => {
+    if (options.connectVisibleWaker) return options.connectVisibleWaker(hooks);
+    return connectCodexVisibleWaker({ ...options, ...hooks }) as Promise<CodexVisibleStarterClient>;
+  };
+
+  // 向已有非专用会话入队后异步唤醒未加载（notLoaded）的会话：
+  // 通过短生命周期 stdio app-server 调 thread/resume——若桌面已持有则立即收到 active writer 拒绝并退出，
+  // 若无人持有则由 Codex 官方队列机制自动消费队列项，排空回落 idle 后立即退出释放写锁。
+  function wakeUnloadedThread(sessionId: string): void {
+    if (disposed || !canWakeUnloaded) return;
+    const activeStarter = activeAutoStarters.get(sessionId);
+    if (activeStarter) {
+      // 本适配器刚创建的 auto 启动器仍在场：若尚未进入关闭则直接通知其继续消费队列，
+      // 避免首轮完成时提前关闭中断已开始执行的追发轮次；若已进入关闭则待其退出释放锁后补拉起唤醒器。
+      if (activeStarter.closing) rewakeRequested.add(sessionId);
+      else activeStarter.onNewQueued();
+      return;
+    }
+    const existing = activeWakers.get(sessionId);
+    if (existing) {
+      if (existing.closing) rewakeRequested.add(sessionId);
+      else existing.onNewQueued();
+      return;
+    }
+
+    let waker: (CodexClient & { closed?: Promise<void> }) | undefined;
+    let resumed = false;
+    let activeTurn = false;
+    let checking = false;
+    let cleanedUp = false;
+    let hasUnverifiedQueued = false;
+    let generation = 0;
+    let nonEmptySince: number | null = null;
+    let graceTimer: ReturnType<typeof setTimeout> | undefined;
+    let settleTimer: ReturnType<typeof setTimeout> | undefined;
+    let checkTimer: ReturnType<typeof setTimeout> | undefined;
+
+    const clearTimers = () => {
+      if (graceTimer) { clearTimeout(graceTimer); graceTimer = undefined; }
+      if (settleTimer) { clearTimeout(settleTimer); settleTimer = undefined; }
+      if (checkTimer) { clearTimeout(checkTimer); checkTimer = undefined; }
+    };
+    const clearSettleTimer = () => {
+      if (settleTimer) { clearTimeout(settleTimer); settleTimer = undefined; }
+    };
+    const clearGraceTimer = () => {
+      if (graceTimer) { clearTimeout(graceTimer); graceTimer = undefined; }
+    };
+
+    const finalizeCleanup = () => {
+      if (cleanedUp) return;
+      cleanedUp = true;
+      clearTimers();
+      handle.closing = true;
+      const done = waker?.closed ?? Promise.resolve();
+      void done.finally(() => {
+        if (activeWakers.get(sessionId) === handle) activeWakers.delete(sessionId);
+        if (!disposed && rewakeRequested.delete(sessionId)) {
+          wakeUnloadedThread(sessionId);
+        }
+      });
+    };
+
+    const releaseWaker = () => {
+      if (handle.closing) return;
+      handle.closing = true;
+      clearTimers();
+      if (waker) {
+        try {
+          waker.close();
+        } catch {
+          /* 忽略重复关闭 */
+        }
+      }
+      finalizeCleanup();
+    };
+
+    const scheduleSettleCheck = (delayMs = wakeSettleMs) => {
+      if (disposed || handle.closing || !resumed) return;
+      clearSettleTimer();
+      settleTimer = setTimeout(() => {
+        settleTimer = undefined;
+        void checkDrainAndRelease();
+      }, delayMs);
+      settleTimer.unref?.();
+    };
+
+    const schedulePeriodicCheck = () => {
+      if (disposed || handle.closing || !resumed || wakeCheckIntervalMs <= 0) return;
+      if (checkTimer) clearTimeout(checkTimer);
+      checkTimer = setTimeout(() => {
+        checkTimer = undefined;
+        void checkDrainAndRelease(true).finally(() => {
+          if (!disposed && !handle.closing) schedulePeriodicCheck();
+        });
+      }, wakeCheckIntervalMs);
+      checkTimer.unref?.();
+    };
+
+    const checkDrainAndRelease = async (force = false) => {
+      if (disposed || handle.closing || !waker || !resumed || checking || (!force && activeTurn)) return;
+      checking = true;
+      const snapGen = generation;
+      try {
+        const readRes = object(
+          object(await waker.request("thread/read", { threadId: sessionId })).thread,
+        );
+        const statusType = string(object(readRes.status).type);
+        if (statusType === "active") {
+          activeTurn = true;
+          nonEmptySince = null;
+          return;
+        }
+        activeTurn = false;
+        const queueRes = object(
+          await waker.request("thread/queue/list", { threadId: sessionId }),
+        );
+        const queuedItems = Array.isArray(queueRes.data) ? queueRes.data : [];
+        if (generation !== snapGen) {
+          scheduleSettleCheck();
+          return;
+        }
+        if (queuedItems.length > 0) {
+          const at = Date.now();
+          if (nonEmptySince === null) nonEmptySince = at;
+          if (at - nonEmptySince < wakeNonEmptyWaitMs) {
+            scheduleSettleCheck(nonEmptyPollMs);
+            return;
+          }
+        } else {
+          nonEmptySince = null;
+          hasUnverifiedQueued = false;
+        }
+        releaseWaker();
+      } catch (error) {
+        if (error instanceof CodexTransportError && error.connectionAlive) {
+          // 单次探活请求超时但子进程仍存活，不误杀正在消费队列的唤醒器；空闲态顺延复查，执行态交由事件或周期检查跟进。
+          if (!activeTurn) scheduleSettleCheck();
+          return;
+        }
+        releaseWaker();
+      } finally {
+        checking = false;
+      }
+    };
+
+    const handle: WakerHandle = {
+      closing: false,
+      onNewQueued() {
+        hasUnverifiedQueued = true;
+        generation++;
+        nonEmptySince = null;
+        clearSettleTimer();
+        if (resumed && !activeTurn) {
+          clearGraceTimer();
+          graceTimer = setTimeout(() => {
+            graceTimer = undefined;
+            void checkDrainAndRelease();
+          }, wakeStartGraceMs);
+          graceTimer.unref?.();
+        }
+      },
+      close() {
+        rewakeRequested.delete(sessionId);
+        releaseWaker();
+      },
+    };
+    activeWakers.set(sessionId, handle);
+
+    void (async () => {
+      try {
+        waker = await openVisibleWaker({
+          onNotification: (method, params) => {
+            const payload =
+              params && typeof params === "object" && !Array.isArray(params)
+                ? (params as RecordValue)
+                : null;
+            const tid = typeof payload?.threadId === "string" ? payload.threadId : null;
+            if (tid !== sessionId) return;
+            if (method === "turn/started") {
+              activeTurn = true;
+              generation++;
+              nonEmptySince = null;
+              clearSettleTimer();
+              clearGraceTimer();
+              return;
+            }
+            if (method === "thread/queue/changed") {
+              generation++;
+              nonEmptySince = null;
+              clearSettleTimer();
+              if (resumed && !activeTurn) scheduleSettleCheck();
+              return;
+            }
+            if (method === "thread/status/changed") {
+              const statusObj =
+                payload?.status && typeof payload.status === "object" && !Array.isArray(payload.status)
+                  ? (payload.status as RecordValue)
+                  : null;
+              const statusType = typeof statusObj?.type === "string" ? statusObj.type : null;
+              if (statusType === "active") {
+                activeTurn = true;
+                generation++;
+                nonEmptySince = null;
+                clearSettleTimer();
+                clearGraceTimer();
+              } else if (statusType === "idle" || statusType === "systemError") {
+                activeTurn = false;
+                if (resumed) scheduleSettleCheck();
+              }
+              return;
+            }
+            if (method === "turn/completed") {
+              activeTurn = false;
+              if (resumed) scheduleSettleCheck();
+            }
+          },
+          onClose: () => {
+            if (!handle.closing && resumed && hasUnverifiedQueued) {
+              // 唤醒器已恢复会话且存在尚未确认排空的追发消息时发生异常断开：
+              // 登记一次性补唤醒，待旧进程彻底退出释放写锁后拉起新唤醒器继续消费队列。
+              rewakeRequested.add(sessionId);
+            }
+            finalizeCleanup();
+          },
+        });
+      } catch {
+        finalizeCleanup();
+        return;
+      }
+      if (disposed || handle.closing) {
+        try {
+          waker.close();
+        } catch {
+          /* 忽略重复关闭 */
+        }
+        finalizeCleanup();
+        return;
+      }
+      try {
+        const resumeRes = object(await waker.request("thread/resume", { threadId: sessionId }));
+        const threadObj =
+          resumeRes.thread && typeof resumeRes.thread === "object" && !Array.isArray(resumeRes.thread)
+            ? (resumeRes.thread as RecordValue)
+            : null;
+        const statusObj =
+          threadObj?.status && typeof threadObj.status === "object" && !Array.isArray(threadObj.status)
+            ? (threadObj.status as RecordValue)
+            : null;
+        if (statusObj?.type === "active") activeTurn = true;
+        resumed = true;
+        schedulePeriodicCheck();
+        if (!activeTurn) {
+          graceTimer = setTimeout(() => {
+            graceTimer = undefined;
+            void checkDrainAndRelease();
+          }, wakeStartGraceMs);
+          graceTimer.unref?.();
+        }
+      } catch (error) {
+        if (error instanceof CodexTransportError && error.connectionAlive) {
+          // thread/resume 单次请求超时但子进程仍存活：服务端可能已完成恢复并开始消费队列（甚至已发出 turn/started），
+          // 不得直接关闭唤醒器中断执行，转入状态/队列核查流程直至确认空闲且排空后再释放。
+          resumed = true;
+          schedulePeriodicCheck();
+          if (!activeTurn) {
+            graceTimer = setTimeout(() => {
+              graceTimer = undefined;
+              void checkDrainAndRelease();
+            }, wakeStartGraceMs);
+            graceTimer.unref?.();
+          }
+          return;
+        }
+        // 目标若已被桌面持有（already has an active writer），原活跃实例会自动消费队列，无需重试；
+        // 但若此时恰有本适配器的 auto 启动器在场，保留待唤醒标记待其退出后补拉起。
+        if (!activeAutoStarters.has(sessionId)) rewakeRequested.delete(sessionId);
+        releaseWaker();
+      }
+    })();
+  }
   function writer(): Promise<CodexClient> {
     if (disposed) return Promise.reject(new AdapterError("unavailable", "Codex Adapter 已停止"));
     if (!writeConnection) {
@@ -303,6 +614,16 @@ export function createCodexAdapter(
         }
       }
       activeStarters.clear();
+      activeAutoStarters.clear();
+      rewakeRequested.clear();
+      for (const waker of activeWakers.values()) {
+        try {
+          waker.close();
+        } catch {
+          /* 已断开的连接无需重试。 */
+        }
+      }
+      activeWakers.clear();
       const pending = writeConnection;
       writeConnection = undefined;
       if (pending) {
@@ -387,15 +708,55 @@ export function createCodexAdapter(
       let seenActive = false;
       let titleApplied = false;
       let closingStarter = false;
+      let starterActiveTurn = false;
+      let starterFollowUp = false;
+      let starterGeneration = 0;
+      let starterChecking = false;
+      let starterNonEmptySince: number | null = null;
+      let starterSettleTimer: ReturnType<typeof setTimeout> | undefined;
       const completedTurns = new Set<string>();
       const starterMaxLifetimeMs = options.starterMaxLifetimeMs ?? 30 * 60_000;
       let starterLifetimeTimer: ReturnType<typeof setTimeout> | undefined;
       let resolveBootstrap: (() => void) | undefined;
       let starter: (CodexClient & { closed?: Promise<void> }) | undefined;
+      let autoStarterSettled = false;
       function clearStarterTimer() {
         if (starterLifetimeTimer) {
           clearTimeout(starterLifetimeTimer);
           starterLifetimeTimer = undefined;
+        }
+      }
+      function clearStarterSettle() {
+        if (starterSettleTimer) {
+          clearTimeout(starterSettleTimer);
+          starterSettleTimer = undefined;
+        }
+      }
+      const autoStarterHandle: AutoStarterHandle = {
+        get closing() {
+          return closingStarter;
+        },
+        onNewQueued() {
+          starterFollowUp = true;
+          starterGeneration++;
+          starterNonEmptySince = null;
+          clearStarterSettle();
+          if (targetTurnId && !starterActiveTurn) {
+            scheduleStarterDrainCheck(wakeStartGraceMs);
+          }
+        },
+      };
+      function finishAutoStarter() {
+        if (autoStarterSettled) return;
+        autoStarterSettled = true;
+        clearStarterTimer();
+        clearStarterSettle();
+        const tid = targetThreadId;
+        if (tid && activeAutoStarters.get(tid) === autoStarterHandle) {
+          activeAutoStarters.delete(tid);
+        }
+        if (!disposed && tid && rewakeRequested.delete(tid)) {
+          wakeUnloadedThread(tid);
         }
       }
       async function applyTitleOnce(client: CodexClient, tid: string) {
@@ -411,6 +772,7 @@ export function createCodexAdapter(
         clearStarterTimer();
         if (closingStarter || !starter) return;
         closingStarter = true;
+        clearStarterSettle();
         const current = starter;
         void (async () => {
           if (targetThreadId) await applyTitleOnce(current, targetThreadId);
@@ -418,6 +780,67 @@ export function createCodexAdapter(
         })().catch(() => {
           try { current.close(); } catch { /* 忽略重复关闭 */ }
         });
+      }
+      function scheduleStarterDrainCheck(delayMs = wakeSettleMs) {
+        if (delivery !== "auto" || closingStarter || disposed || !starter) return;
+        clearStarterSettle();
+        starterSettleTimer = setTimeout(() => {
+          starterSettleTimer = undefined;
+          void checkStarterBeforeRelease();
+        }, delayMs);
+        starterSettleTimer.unref?.();
+      }
+      async function checkStarterBeforeRelease() {
+        if (delivery !== "auto" || closingStarter || disposed || !starter || !targetThreadId || starterChecking) return;
+        starterChecking = true;
+        const current = starter;
+        const tid = targetThreadId;
+        const snapGen = starterGeneration;
+        let shouldRelease = false;
+        try {
+          const readRes = object(
+            object(await current.request("thread/read", { threadId: tid })).thread,
+          );
+          const statusType = string(object(readRes.status).type);
+          if (statusType === "active") {
+            starterActiveTurn = true;
+            starterFollowUp = true;
+            starterNonEmptySince = null;
+            return;
+          }
+          starterActiveTurn = false;
+          const queueRes = object(
+            await current.request("thread/queue/list", { threadId: tid }),
+          );
+          const queuedItems = Array.isArray(queueRes.data) ? queueRes.data : [];
+          if (starterGeneration !== snapGen) {
+            scheduleStarterDrainCheck(wakeSettleMs);
+            return;
+          }
+          if (queuedItems.length > 0) {
+            starterFollowUp = true;
+            const at = Date.now();
+            if (starterNonEmptySince === null) starterNonEmptySince = at;
+            if (at - starterNonEmptySince < wakeNonEmptyWaitMs) {
+              scheduleStarterDrainCheck(nonEmptyPollMs);
+              return;
+            }
+          } else {
+            starterNonEmptySince = null;
+          }
+          shouldRelease = !starterActiveTurn && starterGeneration === snapGen;
+        } catch (error) {
+          if (error instanceof CodexTransportError && error.connectionAlive) {
+            // 单次探活超时但子进程仍存活，顺延复查而不误杀可能已开始的追发轮次。
+            scheduleStarterDrainCheck(wakeSettleMs);
+            return;
+          }
+          // 轻量 mock 或不支持只读核查的客户端：仅当期间无新事件/新轮次时释放。
+          shouldRelease = !starterActiveTurn && starterGeneration === snapGen;
+        } finally {
+          starterChecking = false;
+        }
+        if (shouldRelease) releaseStarter();
       }
       try {
         starter = await openVisibleStarter({
@@ -427,6 +850,34 @@ export function createCodexAdapter(
                 ? (params as RecordValue)
                 : null;
             const tid = typeof payload?.threadId === "string" ? payload.threadId : null;
+            if (method === "turn/started") {
+              if (!tid || (targetThreadId && tid !== targetThreadId)) return;
+              const turnObj =
+                payload?.turn && typeof payload.turn === "object" && !Array.isArray(payload.turn)
+                  ? (payload.turn as RecordValue)
+                  : null;
+              const startedId = typeof turnObj?.id === "string" ? turnObj.id : null;
+              seenActive = true;
+              starterActiveTurn = true;
+              starterGeneration++;
+              starterNonEmptySince = null;
+              clearStarterSettle();
+              if (targetTurnId && startedId && startedId !== targetTurnId) {
+                starterFollowUp = true;
+              }
+              return;
+            }
+            if (method === "thread/queue/changed") {
+              if (!tid || (targetThreadId && tid !== targetThreadId)) return;
+              starterFollowUp = true;
+              starterGeneration++;
+              starterNonEmptySince = null;
+              clearStarterSettle();
+              if (delivery === "auto" && targetTurnId && !starterActiveTurn) {
+                scheduleStarterDrainCheck(wakeSettleMs);
+              }
+              return;
+            }
             if (method === "turn/completed") {
               if (!tid || (targetThreadId && tid !== targetThreadId)) return;
               const turnObj =
@@ -435,10 +886,16 @@ export function createCodexAdapter(
                   : null;
               const doneId = typeof turnObj?.id === "string" ? turnObj.id : null;
               if (doneId) completedTurns.add(doneId);
+              starterActiveTurn = false;
               if (delivery === "queue") {
                 if (!targetTurnId || !doneId || doneId === targetTurnId) resolveBootstrap?.();
-              } else if (targetTurnId && (!doneId || doneId === targetTurnId)) {
-                releaseStarter();
+              } else if (targetTurnId) {
+                if (starterFollowUp) {
+                  // 已知有追发消息或后续轮次：经短防抖核查状态与队列，避免中断 Codex 已出队并启动的下一轮。
+                  scheduleStarterDrainCheck(wakeSettleMs);
+                } else if (!doneId || doneId === targetTurnId) {
+                  void checkStarterBeforeRelease();
+                }
               }
               return;
             }
@@ -451,15 +908,28 @@ export function createCodexAdapter(
               const statusType = typeof statusObj?.type === "string" ? statusObj.type : null;
               if (statusType === "active") {
                 seenActive = true;
+                starterActiveTurn = true;
+                starterGeneration++;
+                starterNonEmptySince = null;
+                clearStarterSettle();
               } else if (seenActive && targetTurnId && (statusType === "idle" || statusType === "systemError")) {
+                starterActiveTurn = false;
                 if (delivery === "queue") resolveBootstrap?.();
-                else releaseStarter();
+                else if (starterFollowUp) scheduleStarterDrainCheck(wakeSettleMs);
+                else void checkStarterBeforeRelease();
               }
             }
           },
           onClose: () => {
+            if (!closingStarter && delivery === "auto" && targetThreadId && starterFollowUp) {
+              // auto 启动器异常断开前已收到追发消息：登记补唤醒，待进程彻底退出释放写锁后拉起新唤醒器。
+              rewakeRequested.add(targetThreadId);
+            }
+            closingStarter = true;
             clearStarterTimer();
+            clearStarterSettle();
             if (starter) activeStarters.delete(starter);
+            if (delivery === "auto" && !starter?.closed) finishAutoStarter();
             resolveBootstrap?.();
           },
         });
@@ -468,6 +938,14 @@ export function createCodexAdapter(
           status: "rejected",
           reason: "无法启动本机 Codex CLI，无法创建桌面可见会话",
         };
+      }
+      if (disposed) {
+        try {
+          starter.close();
+        } catch {
+          /* 忽略重复关闭 */
+        }
+        return { status: "rejected", reason: "Codex Adapter 已停止" };
       }
       activeStarters.add(starter);
 
@@ -480,9 +958,16 @@ export function createCodexAdapter(
         id = string(object(created).id);
         checkId(id);
         targetThreadId = id;
+        if (delivery === "auto") {
+          activeAutoStarters.set(id, autoStarterHandle);
+          if (starter.closed) {
+            void starter.closed.finally(finishAutoStarter);
+          }
+        }
       } catch (error) {
         starter.close();
         activeStarters.delete(starter);
+        if (!starter.closed) finishAutoStarter();
         if (error instanceof CodexTransportError && !error.dispatched) {
           return {
             status: "rejected",
@@ -599,6 +1084,7 @@ export function createCodexAdapter(
         const turnId = string(object(result.turn).id);
         if (!turnId.trim()) bad();
         targetTurnId = turnId;
+        starterActiveTurn = !completedTurns.has(turnId);
         await applyTitleOnce(starter, id);
         const scheduleStarterCheck = () => {
           if (closingStarter || disposed || !starter || starterMaxLifetimeMs <= 0) return;
@@ -614,13 +1100,20 @@ export function createCodexAdapter(
                 );
                 const statusType = string(object(thread.status).type);
                 if (statusType === "active") {
-                  // 首轮仍在执行中，不强制终止启动器进程，顺延复查直至空闲。
+                  // 首轮或后续轮次仍在执行中，不强制终止启动器进程，顺延复查直至空闲。
+                  starterActiveTurn = true;
                   scheduleStarterCheck();
+                  return;
+                }
+                starterActiveTurn = false;
+                if (starterFollowUp) {
+                  await checkStarterBeforeRelease();
+                  if (!closingStarter && !disposed && starter) scheduleStarterCheck();
                   return;
                 }
               } catch (error) {
                 if (error instanceof CodexTransportError && error.connectionAlive) {
-                  // 单次状态探活超时但子进程仍存活，顺延复查而不误杀正在执行的首轮任务。
+                  // 单次状态探活超时但子进程仍存活，顺延复查而不误杀正在执行的任务。
                   scheduleStarterCheck();
                   return;
                 }
@@ -632,7 +1125,12 @@ export function createCodexAdapter(
           starterLifetimeTimer.unref?.();
         };
         if (completedTurns.has(turnId)) {
-          releaseStarter();
+          if (starterFollowUp) {
+            scheduleStarterDrainCheck(wakeSettleMs);
+            scheduleStarterCheck();
+          } else {
+            void checkStarterBeforeRelease();
+          }
         } else {
           scheduleStarterCheck();
         }
@@ -648,6 +1146,7 @@ export function createCodexAdapter(
         clearStarterTimer();
         starter.close();
         activeStarters.delete(starter);
+        if (!starter.closed) finishAutoStarter();
         const rejected =
           error instanceof CodexRpcError &&
           [-32600, -32601, -32602, -32001].includes(error.code);
@@ -705,6 +1204,8 @@ export function createCodexAdapter(
         );
         const queueId = string(object(result.queuedSubmission).id);
         if (!queueId.trim()) bad();
+        // 若目标会话当前未被桌面加载（notLoaded），后台经短生命周期 thread/resume 唤醒消费并在排空后自动释放写锁。
+        wakeUnloadedThread(sessionId);
         return { status: "sent", external_ref: queueId };
       } catch (error) {
         if (error instanceof CodexTransportError && !error.connectionAlive) {

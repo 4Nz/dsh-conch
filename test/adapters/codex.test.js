@@ -333,3 +333,682 @@ test("Codex 仅改名也通过增量检测返回最新标题", async () => {
  const page=await adapter.incremental(ID,baseline);
  assert.equal(page.title,"新名称");assert.deepEqual(page.events,[]);
 });
+
+test('Codex 已有未加载会话入队后自动通过短生命周期 thread/resume 唤醒消费，排空即释放锁；被桌面持有时立刻退出不冲突', async t => {
+  const { createCodexAdapter } = await import('../../lib/adapters/codex/index.js');
+  const { CodexRpcError } = await import('../../lib/adapters/codex/rpc.js');
+  const { openRelayStore } = await import('../../lib/storage/index.js');
+  const { mkdtempSync, rmSync } = await import('node:fs');
+  const { tmpdir } = await import('node:os');
+  const { join } = await import('node:path');
+  const dataDir = mkdtempSync(join(tmpdir(), 'relay-codex-wake-'));
+  const store = openRelayStore({ dataDir });
+  t.after(() => {
+    store.close();
+    rmSync(dataDir, { recursive: true, force: true });
+  });
+
+  // 场景 1：会话未加载（notLoaded），入队后自动唤醒消费，多条连续入队复用同一唤醒器，排空后自动释放。
+  const daemonQueue = [];
+  const wakers = [];
+  let threadStatus = 'idle';
+  const adapter = createCodexAdapter({
+    bindings: store.codexSessions,
+    wakeStartGraceMs: 40,
+    wakeSettleMs: 25,
+    wakeCheckIntervalMs: 5000,
+    connect: async () => ({
+      transport: 'daemon',
+      close() {},
+      async request(method, params) {
+        if (method === 'thread/queue/add') {
+          const qid = `q-${daemonQueue.length + 1}`;
+          daemonQueue.push({ id: qid, text: params.input[0].text });
+          return { queuedSubmission: { id: qid } };
+        }
+        throw new Error(`unexpected daemon method: ${method}`);
+      },
+    }),
+    connectVisibleWaker: async (hooks) => {
+      let resolveClosed;
+      const closed = new Promise((r) => (resolveClosed = r));
+      const record = { id: wakers.length + 1, resumed: 0, closedCount: 0, hooks };
+      wakers.push(record);
+      return {
+        transport: 'stdio',
+        closed,
+        async request(method, params) {
+          if (method === 'thread/resume') {
+            record.resumed++;
+            assert.equal(params.threadId, ID);
+            // 模拟 resume 后 Codex 自动拉起队列消费第一条
+            setTimeout(() => {
+              daemonQueue.shift();
+              threadStatus = 'active';
+              hooks?.onNotification?.('thread/queue/changed', { threadId: ID });
+              hooks?.onNotification?.('turn/started', { threadId: ID, turn: { id: 't-1' } });
+            }, 10);
+            return { thread: { id: ID, status: { type: 'idle' } } };
+          }
+          if (method === 'thread/read') return { thread: { id: ID, status: { type: threadStatus } } };
+          if (method === 'thread/queue/list') return { data: [...daemonQueue], nextCursor: null };
+          throw new Error(`unexpected waker method: ${method}`);
+        },
+        close() {
+          record.closedCount++;
+          hooks?.onClose?.();
+          setTimeout(() => resolveClosed(), 10);
+        },
+      };
+    },
+  });
+  t.after(() => adapter.dispose());
+
+  assert.equal((await adapter.sendMessage(ID, '第一条')).status, 'sent');
+  await new Promise((r) => setTimeout(r, 25));
+  assert.equal(wakers.length, 1);
+  assert.equal(wakers[0].resumed, 1);
+  // 第一轮执行中再发第二条：复用同一个唤醒器，不重复拉起进程
+  assert.equal((await adapter.sendMessage(ID, '第二条')).status, 'sent');
+  assert.equal(wakers.length, 1);
+  // 第一轮结束时队列仍有第二条，唤醒器不能提前退出
+  threadStatus = 'idle';
+  wakers[0].hooks.onNotification('turn/completed', { threadId: ID, turn: { id: 't-1', status: 'completed' } });
+  await new Promise((r) => setTimeout(r, 40));
+  assert.equal(wakers[0].closedCount, 0, '队列尚有第二条消息时不应提前关闭唤醒器');
+  // 第二条开始并结束，队列清空后唤醒器自动释放写锁
+  daemonQueue.shift();
+  threadStatus = 'active';
+  wakers[0].hooks.onNotification('turn/started', { threadId: ID, turn: { id: 't-2' } });
+  threadStatus = 'idle';
+  wakers[0].hooks.onNotification('turn/completed', { threadId: ID, turn: { id: 't-2', status: 'completed' } });
+  await new Promise((r) => setTimeout(r, 80));
+  assert.equal(wakers[0].closedCount, 1, '队列排空且回到 idle 后应立即退出释放写锁');
+
+  // 场景 2：会话已被 Codex Desktop 持有（already has an active writer）时，唤醒器立刻退出且 sendMessage 仍正常返回 sent。
+  let heldWakerClosed = 0;
+  const heldAdapter = createCodexAdapter({
+    bindings: store.codexSessions,
+    connect: async () => ({
+      transport: 'daemon',
+      close() {},
+      async request(method) {
+        if (method === 'thread/queue/add') return { queuedSubmission: { id: 'q-held' } };
+        throw new Error(`unexpected: ${method}`);
+      },
+    }),
+    connectVisibleWaker: async (hooks) => ({
+      transport: 'stdio',
+      closed: Promise.resolve(),
+      async request(method) {
+        if (method === 'thread/resume') {
+          throw new CodexRpcError(-32600, `thread ${ID} already has an active writer`);
+        }
+        throw new Error(`unexpected: ${method}`);
+      },
+      close() {
+        heldWakerClosed++;
+        hooks?.onClose?.();
+      },
+    }),
+  });
+  t.after(() => heldAdapter.dispose());
+  assert.deepEqual(await heldAdapter.sendMessage(ID, '发给桌面已打开会话'), { status: 'sent', external_ref: 'q-held' });
+  await new Promise((r) => setTimeout(r, 30));
+  assert.equal(heldWakerClosed, 1, '命中 active writer 冲突时应立即安静退出让桌面原实例消费');
+
+  // 场景 3：旧唤醒器正在关闭（等待进程退出释放写锁）期间收到新消息，须等 closed 后再拉起新唤醒器；
+  // 且漏掉 turn/completed 时定期核查（force=true）在 active 时不杀进程、转 idle 后释放。
+  const rewakeLog = [];
+  let wakerSeq = 0;
+  let releaseOldExit;
+  const oldExitGate = new Promise((r) => (releaseOldExit = r));
+  let rewakeStatus = 'active';
+  const rewakeAdapter = createCodexAdapter({
+    bindings: store.codexSessions,
+    wakeStartGraceMs: 25,
+    wakeSettleMs: 15,
+    wakeCheckIntervalMs: 35,
+    connect: async () => ({
+      transport: 'daemon',
+      close() {},
+      async request() {
+        return { queuedSubmission: { id: `q-r-${wakerSeq + 1}` } };
+      },
+    }),
+    connectVisibleWaker: async (hooks) => {
+      const idx = ++wakerSeq;
+      rewakeLog.push(`open:${idx}`);
+      const closed = idx === 1 ? oldExitGate : Promise.resolve();
+      return {
+        transport: 'stdio',
+        closed,
+        async request(method) {
+          if (method === 'thread/resume') {
+            if (idx === 2) {
+              // 模拟第二轮 turn/started 后丢失 turn/completed，靠定期核查发现状态变化
+              hooks?.onNotification?.('turn/started', { threadId: ID, turn: { id: 't-missed' } });
+            }
+            return { thread: { id: ID, status: { type: 'idle' } } };
+          }
+          if (method === 'thread/read') return { thread: { id: ID, status: { type: idx === 1 ? 'idle' : rewakeStatus } } };
+          if (method === 'thread/queue/list') return { data: [], nextCursor: null };
+          throw new Error(`unexpected: ${method}`);
+        },
+        close() {
+          rewakeLog.push(`close:${idx}`);
+          hooks?.onClose?.();
+        },
+      };
+    },
+  });
+  t.after(() => rewakeAdapter.dispose());
+  assert.equal((await rewakeAdapter.sendMessage(ID, '首条')).status, 'sent');
+  await new Promise((r) => setTimeout(r, 55));
+  assert.ok(rewakeLog.includes('close:1'), '第一代唤醒器应已进入关闭中');
+  // 此时旧进程尚未彻底退出（oldExitGate 未放行），立刻再发新消息
+  assert.equal((await rewakeAdapter.sendMessage(ID, '关闭间隙新消息')).status, 'sent');
+  await new Promise((r) => setTimeout(r, 25));
+  assert.equal(rewakeLog.includes('open:2'), false, '旧唤醒器进程彻底退出释放锁前不应提前启动新唤醒器');
+  releaseOldExit();
+  await new Promise((r) => setTimeout(r, 70));
+  assert.equal(rewakeLog.includes('open:2'), true, '旧唤醒器退出后应自动补拉起新唤醒器');
+  assert.equal(rewakeLog.includes('close:2'), false, '定期核查读到 active 时不得误杀正在执行的唤醒器');
+  rewakeStatus = 'idle';
+  await new Promise((r) => setTimeout(r, 80));
+  assert.equal(rewakeLog.includes('close:2'), true, '丢失完成事件时定期核查读到 idle 且队列空应自动释放');
+
+  // 场景 4：单次 thread/read 超时（connectionAlive=true）不得误杀正在消费队列的活跃唤醒器。
+  let transientReadCount = 0;
+  let transientClosed = 0;
+  let transientStatus = 'active';
+  const { CodexTransportError } = await import('../../lib/adapters/codex/rpc.js');
+  const transientAdapter = createCodexAdapter({
+    bindings: store.codexSessions,
+    wakeStartGraceMs: 20,
+    wakeSettleMs: 15,
+    wakeCheckIntervalMs: 30,
+    connect: async () => ({
+      transport: 'daemon',
+      close() {},
+      async request() {
+        return { queuedSubmission: { id: 'q-transient' } };
+      },
+    }),
+    connectVisibleWaker: async (hooks) => ({
+      transport: 'stdio',
+      closed: Promise.resolve(),
+      async request(method) {
+        if (method === 'thread/resume') {
+          return { thread: { id: ID, status: { type: 'active' } } };
+        }
+        if (method === 'thread/read') {
+          transientReadCount++;
+          if (transientReadCount === 1) {
+            throw new CodexTransportError('Codex 请求超时', true, true);
+          }
+          return { thread: { id: ID, status: { type: transientStatus } } };
+        }
+        if (method === 'thread/queue/list') return { data: [], nextCursor: null };
+        throw new Error(`unexpected: ${method}`);
+      },
+      close() {
+        transientClosed++;
+        hooks?.onClose?.();
+      },
+    }),
+  });
+  t.after(() => transientAdapter.dispose());
+  assert.equal((await transientAdapter.sendMessage(ID, '慢任务消息')).status, 'sent');
+  await new Promise((r) => setTimeout(r, 90));
+  assert.ok(transientReadCount >= 2, '单次超时后应继续定期核查');
+  assert.equal(transientClosed, 0, '单次 thread/read 超时且子进程存活时不得误杀活跃唤醒器');
+  transientStatus = 'idle';
+  await new Promise((r) => setTimeout(r, 70));
+  assert.equal(transientClosed, 1, '后续读到 idle 且队列空后应正常释放唤醒器');
+
+  // 场景 5：openVisibleWaker 初始化尚未返回时调用 dispose()，resolve 后必须立即关闭子进程不泄漏。
+  let releasePendingWaker;
+  const pendingWakerGate = new Promise((r) => (releasePendingWaker = r));
+  let leakedClosed = 0;
+  let leakedResumed = 0;
+  const disposeRaceAdapter = createCodexAdapter({
+    bindings: store.codexSessions,
+    connect: async () => ({
+      transport: 'daemon',
+      close() {},
+      async request() {
+        return { queuedSubmission: { id: 'q-dispose-race' } };
+      },
+    }),
+    connectVisibleWaker: async (hooks) => {
+      await pendingWakerGate;
+      return {
+        transport: 'stdio',
+        closed: Promise.resolve(),
+        async request(method) {
+          if (method === 'thread/resume') leakedResumed++;
+          return {};
+        },
+        close() {
+          leakedClosed++;
+          hooks?.onClose?.();
+        },
+      };
+    },
+  });
+  assert.equal((await disposeRaceAdapter.sendMessage(ID, '退出前消息')).status, 'sent');
+  await disposeRaceAdapter.dispose();
+  releasePendingWaker();
+  await new Promise((r) => setTimeout(r, 40));
+  assert.equal(leakedClosed, 1, 'dispose 期间完成初始化的 waker 必须立即关闭，不能泄漏子进程');
+  assert.equal(leakedResumed, 0, '已 dispose 的 waker 不得再发起 thread/resume');
+
+  // 场景 6：delivery="auto" 启动器仍在退出释放写锁期间收到后续 sendMessage，须待其 closed 后自动补拉起唤醒器。
+  const workDir = mkdtempSync(join(tmpdir(), 'relay-codex-auto-handoff-'));
+  t.after(() => rmSync(workDir, { recursive: true, force: true }));
+  let releaseStarterExit;
+  const starterExitGate = new Promise((r) => (releaseStarterExit = r));
+  let starterHooks;
+  let handoffWakerOpens = 0;
+  let handoffWakerResumes = 0;
+  const handoffAdapter = createCodexAdapter({
+    bindings: store.codexSessions,
+    wakeStartGraceMs: 25,
+    wakeSettleMs: 15,
+    connect: async () => ({
+      transport: 'daemon',
+      close() {},
+      async request(method) {
+        if (method === 'thread/queue/add') return { queuedSubmission: { id: 'q-after-auto' } };
+        throw new Error(`unexpected: ${method}`);
+      },
+    }),
+    connectVisibleStarter: async (hooks) => {
+      starterHooks = hooks;
+      return {
+        transport: 'stdio',
+        closed: starterExitGate,
+        async request(method) {
+          if (method === 'thread/start') return { thread: { id: ID, status: { type: 'idle' } } };
+          if (method === 'turn/start') return { turn: { id: 'turn-auto-1' } };
+          if (method === 'thread/name/set') return { ok: true };
+          return {};
+        },
+        close() {
+          hooks?.onClose?.();
+        },
+      };
+    },
+    connectVisibleWaker: async (hooks) => {
+      handoffWakerOpens++;
+      return {
+        transport: 'stdio',
+        closed: Promise.resolve(),
+        async request(method) {
+          if (method === 'thread/resume') {
+            handoffWakerResumes++;
+            return { thread: { id: ID, status: { type: 'idle' } } };
+          }
+          if (method === 'thread/read') return { thread: { id: ID, status: { type: 'idle' } } };
+          if (method === 'thread/queue/list') return { data: [], nextCursor: null };
+          return {};
+        },
+        close() {
+          hooks?.onClose?.();
+        },
+      };
+    },
+  });
+  t.after(() => handoffAdapter.dispose());
+  const autoStarted = await handoffAdapter.startVisibleSession({ cwd: workDir, content: '首轮任务', delivery: 'auto' });
+  assert.equal(autoStarted.status, 'started');
+  // 触发首轮完成，starter 进入优雅退出但尚未释放底层进程锁（starterExitGate 未放行）
+  starterHooks.onNotification('turn/completed', { threadId: ID, turn: { id: 'turn-auto-1', status: 'completed' } });
+  await new Promise((r) => setTimeout(r, 15));
+  // 此时追发第二条消息
+  assert.equal((await handoffAdapter.sendMessage(ID, '首轮退出间隙追发')).status, 'sent');
+  await new Promise((r) => setTimeout(r, 30));
+  assert.equal(handoffWakerOpens, 0, 'auto starter 彻底退出释放锁前不应抢先拉起 waker');
+  // starter 彻底退出后，应自动补拉起 waker 消费追发消息
+  releaseStarterExit();
+  await new Promise((r) => setTimeout(r, 60));
+  assert.equal(handoffWakerOpens, 1, 'auto starter 退出后应自动补拉起 waker');
+  assert.equal(handoffWakerResumes, 1, '补拉起的 waker 应执行 thread/resume 消费队列');
+
+  // 场景 7：thread/resume 单次请求超时（connectionAlive=true）且已发出 turn/started 时，不得误杀正在执行的唤醒器。
+  let resumeTimeoutClosed = 0;
+  let resumeTimeoutHooks;
+  let resumeTimeoutStatus = 'active';
+  const resumeTimeoutAdapter = createCodexAdapter({
+    bindings: store.codexSessions,
+    wakeStartGraceMs: 20,
+    wakeSettleMs: 15,
+    wakeCheckIntervalMs: 30,
+    connect: async () => ({
+      transport: 'daemon',
+      close() {},
+      async request() {
+        return { queuedSubmission: { id: 'q-resume-timeout' } };
+      },
+    }),
+    connectVisibleWaker: async (hooks) => {
+      resumeTimeoutHooks = hooks;
+      return {
+        transport: 'stdio',
+        closed: Promise.resolve(),
+        async request(method) {
+          if (method === 'thread/resume') {
+            hooks?.onNotification?.('turn/started', { threadId: ID, turn: { id: 't-resume-timeout' } });
+            throw new CodexTransportError('Codex 请求超时', true, true);
+          }
+          if (method === 'thread/read') return { thread: { id: ID, status: { type: resumeTimeoutStatus } } };
+          if (method === 'thread/queue/list') return { data: [], nextCursor: null };
+          throw new Error(`unexpected: ${method}`);
+        },
+        close() {
+          resumeTimeoutClosed++;
+          hooks?.onClose?.();
+        },
+      };
+    },
+  });
+  t.after(() => resumeTimeoutAdapter.dispose());
+  assert.equal((await resumeTimeoutAdapter.sendMessage(ID, 'resume 超时任务')).status, 'sent');
+  await new Promise((r) => setTimeout(r, 80));
+  assert.equal(resumeTimeoutClosed, 0, 'thread/resume 单次超时但子进程存活且已开始轮次时，不得关闭唤醒器');
+  resumeTimeoutStatus = 'idle';
+  resumeTimeoutHooks.onNotification('turn/completed', { threadId: ID, turn: { id: 't-resume-timeout', status: 'completed' } });
+  await new Promise((r) => setTimeout(r, 60));
+  assert.equal(resumeTimeoutClosed, 1, '轮次完成且队列空后应正常关闭唤醒器');
+
+  // 场景 8：队列非空且处于重试退避间隙时，唤醒器在 wakeNonEmptyWaitMs 窗口内不提前退出，待重试轮次完成后再释放。
+  let retryClosed = 0;
+  let retryHooks;
+  let retryQueue = [{ id: 'q-retry-1' }];
+  let retryStatus = 'idle';
+  const retryAdapter = createCodexAdapter({
+    bindings: store.codexSessions,
+    wakeStartGraceMs: 15,
+    wakeSettleMs: 10,
+    wakeNonEmptyWaitMs: 160,
+    connect: async () => ({
+      transport: 'daemon',
+      close() {},
+      async request() {
+        return { queuedSubmission: { id: 'q-retry-1' } };
+      },
+    }),
+    connectVisibleWaker: async (hooks) => {
+      retryHooks = hooks;
+      return {
+        transport: 'stdio',
+        closed: Promise.resolve(),
+        async request(method) {
+          if (method === 'thread/resume') return { thread: { id: ID, status: { type: 'idle' } } };
+          if (method === 'thread/read') return { thread: { id: ID, status: { type: retryStatus } } };
+          if (method === 'thread/queue/list') return { data: [...retryQueue], nextCursor: null };
+          throw new Error(`unexpected: ${method}`);
+        },
+        close() {
+          retryClosed++;
+          hooks?.onClose?.();
+        },
+      };
+    },
+  });
+  t.after(() => retryAdapter.dispose());
+  assert.equal((await retryAdapter.sendMessage(ID, '需要重试的消息')).status, 'sent');
+  await new Promise((r) => setTimeout(r, 90));
+  assert.equal(retryClosed, 0, '非空队列在等待窗口内不得提前关闭唤醒器');
+  // 模拟 Codex 退避后重试出队并开始执行
+  retryQueue = [];
+  retryStatus = 'active';
+  retryHooks.onNotification('turn/started', { threadId: ID, turn: { id: 't-retry-1' } });
+  await new Promise((r) => setTimeout(r, 30));
+  assert.equal(retryClosed, 0);
+  retryStatus = 'idle';
+  retryHooks.onNotification('turn/completed', { threadId: ID, turn: { id: 't-retry-1', status: 'completed' } });
+  await new Promise((r) => setTimeout(r, 50));
+  assert.equal(retryClosed, 1, '重试轮次完成且队列清空后应关闭唤醒器');
+
+  // 场景 9：auto 启动器首轮执行中追发消息，Codex 在首轮完成时立即出队启动第二轮，启动器不得中断第二轮。
+  let activeFollowUpStarterClosed = 0;
+  let activeFollowUpWakerOpens = 0;
+  let activeFollowUpHooks;
+  let activeFollowUpStatus = 'active';
+  const activeFollowUpQueue = [];
+  const activeFollowUpAdapter = createCodexAdapter({
+    bindings: store.codexSessions,
+    wakeStartGraceMs: 25,
+    wakeSettleMs: 20,
+    connect: async () => ({
+      transport: 'daemon',
+      close() {},
+      async request(method) {
+        if (method === 'thread/queue/add') {
+          activeFollowUpQueue.push({ id: 'q-followup-2' });
+          return { queuedSubmission: { id: 'q-followup-2' } };
+        }
+        throw new Error(`unexpected: ${method}`);
+      },
+    }),
+    connectVisibleStarter: async (hooks) => {
+      activeFollowUpHooks = hooks;
+      let resolveClosed;
+      const closed = new Promise((r) => (resolveClosed = r));
+      return {
+        transport: 'stdio',
+        closed,
+        async request(method) {
+          if (method === 'thread/start') return { thread: { id: ID, status: { type: 'idle' } } };
+          if (method === 'turn/start') return { turn: { id: 'turn-auto-1' } };
+          if (method === 'thread/name/set') return { ok: true };
+          if (method === 'thread/read') return { thread: { id: ID, status: { type: activeFollowUpStatus } } };
+          if (method === 'thread/queue/list') return { data: [...activeFollowUpQueue], nextCursor: null };
+          throw new Error(`unexpected: ${method}`);
+        },
+        close() {
+          activeFollowUpStarterClosed++;
+          hooks?.onClose?.();
+          resolveClosed();
+        },
+      };
+    },
+    connectVisibleWaker: async () => {
+      activeFollowUpWakerOpens++;
+      throw new Error('不应在旧启动器直接消费追发轮次时拉起额外唤醒器');
+    },
+  });
+  t.after(() => activeFollowUpAdapter.dispose());
+  const startedFollowUp = await activeFollowUpAdapter.startVisibleSession({ cwd: workDir, content: '首轮任务', delivery: 'auto' });
+  assert.equal(startedFollowUp.status, 'started');
+  // 首轮仍在进行中追发第二条消息
+  assert.equal((await activeFollowUpAdapter.sendMessage(ID, '首轮中追发的第二条')).status, 'sent');
+  // 模拟首轮完成，同时 Codex 立即将第二条移出队列并启动 turn-auto-2
+  activeFollowUpQueue.length = 0;
+  activeFollowUpStatus = 'active';
+  activeFollowUpHooks.onNotification('turn/completed', { threadId: ID, turn: { id: 'turn-auto-1', status: 'completed' } });
+  activeFollowUpHooks.onNotification('turn/started', { threadId: ID, turn: { id: 'turn-auto-2' } });
+  await new Promise((r) => setTimeout(r, 70));
+  assert.equal(activeFollowUpStarterClosed, 0, '追发第二轮已开始时，首轮完成事件绝不得关闭旧启动器');
+  assert.equal(activeFollowUpWakerOpens, 0);
+  // 第二轮完成且队列已空，旧启动器正常释放写锁
+  activeFollowUpStatus = 'idle';
+  activeFollowUpHooks.onNotification('turn/completed', { threadId: ID, turn: { id: 'turn-auto-2', status: 'completed' } });
+  await new Promise((r) => setTimeout(r, 60));
+  assert.equal(activeFollowUpStarterClosed, 1, '追发轮次完成且队列清空后应自动关闭旧启动器释放写锁');
+  assert.equal(activeFollowUpWakerOpens, 0);
+
+  // 场景 10：空闲态收到 thread/queue/changed（例如队列被清空且后续无新轮次）时，
+  // 必须重新安排排空核查并在确认队列为空后释放 auto 启动器写锁，不得永久挂起。
+  let queueChangedStarterClosed = 0;
+  let queueChangedHooks;
+  const queueChangedAdapter = createCodexAdapter({
+    bindings: store.codexSessions,
+    wakeStartGraceMs: 25,
+    wakeSettleMs: 20,
+    connect: async () => ({
+      transport: 'daemon',
+      close() {},
+      async request() {
+        return { queuedSubmission: { id: 'q-cancelled' } };
+      },
+    }),
+    connectVisibleStarter: async (hooks) => {
+      queueChangedHooks = hooks;
+      let resolveClosed;
+      const closed = new Promise((r) => (resolveClosed = r));
+      return {
+        transport: 'stdio',
+        closed,
+        async request(method) {
+          if (method === 'thread/start') return { thread: { id: ID, status: { type: 'idle' } } };
+          if (method === 'turn/start') return { turn: { id: 'turn-qc-1' } };
+          if (method === 'thread/name/set') return { ok: true };
+          if (method === 'thread/read') return { thread: { id: ID, status: { type: 'idle' } } };
+          if (method === 'thread/queue/list') return { data: [], nextCursor: null };
+          throw new Error(`unexpected: ${method}`);
+        },
+        close() {
+          queueChangedStarterClosed++;
+          hooks?.onClose?.();
+          resolveClosed();
+        },
+      };
+    },
+    connectVisibleWaker: async () => {
+      throw new Error('不应拉起额外 waker');
+    },
+  });
+  t.after(() => queueChangedAdapter.dispose());
+  assert.equal((await queueChangedAdapter.startVisibleSession({ cwd: workDir, content: '首轮', delivery: 'auto' })).status, 'started');
+  assert.equal((await queueChangedAdapter.sendMessage(ID, '会被取消的追发')).status, 'sent');
+  // 首轮完成进入空闲 settle 等待，期间收到 thread/queue/changed（队列已空且无新轮次启动）
+  queueChangedHooks.onNotification('turn/completed', { threadId: ID, turn: { id: 'turn-qc-1', status: 'completed' } });
+  await new Promise((r) => setTimeout(r, 5));
+  queueChangedHooks.onNotification('thread/queue/changed', { threadId: ID });
+  await new Promise((r) => setTimeout(r, 80));
+  assert.equal(queueChangedStarterClosed, 1, '空闲态收到 thread/queue/changed 后应重新安排排空核查并释放写锁');
+
+  // 场景 11：auto 启动器异常断开（onClose 先触发，底层进程 closed 延迟完成）期间追发消息，
+  // 必须立即标记 closing 并在进程彻底退出后补拉起 waker，防止消息滞留队列。
+  let crashStarterHooks;
+  let releaseCrashExit;
+  const crashExitGate = new Promise((r) => (releaseCrashExit = r));
+  let crashWakerOpens = 0;
+  let crashWakerResumes = 0;
+  const crashAdapter = createCodexAdapter({
+    bindings: store.codexSessions,
+    wakeStartGraceMs: 20,
+    wakeSettleMs: 15,
+    connect: async () => ({
+      transport: 'daemon',
+      close() {},
+      async request(method) {
+        if (method === 'thread/queue/add') return { queuedSubmission: { id: 'q-after-crash' } };
+        throw new Error(`unexpected: ${method}`);
+      },
+    }),
+    connectVisibleStarter: async (hooks) => {
+      crashStarterHooks = hooks;
+      return {
+        transport: 'stdio',
+        closed: crashExitGate,
+        async request(method) {
+          if (method === 'thread/start') return { thread: { id: ID, status: { type: 'idle' } } };
+          if (method === 'turn/start') return { turn: { id: 'turn-crash-1' } };
+          if (method === 'thread/name/set') return { ok: true };
+          return {};
+        },
+        close() {},
+      };
+    },
+    connectVisibleWaker: async (hooks) => {
+      crashWakerOpens++;
+      return {
+        transport: 'stdio',
+        closed: Promise.resolve(),
+        async request(method) {
+          if (method === 'thread/resume') {
+            crashWakerResumes++;
+            return { thread: { id: ID, status: { type: 'idle' } } };
+          }
+          if (method === 'thread/read') return { thread: { id: ID, status: { type: 'idle' } } };
+          if (method === 'thread/queue/list') return { data: [], nextCursor: null };
+          return {};
+        },
+        close() {
+          hooks?.onClose?.();
+        },
+      };
+    },
+  });
+  t.after(() => crashAdapter.dispose());
+  assert.equal((await crashAdapter.startVisibleSession({ cwd: workDir, content: '异常断开首轮', delivery: 'auto' })).status, 'started');
+  // 模拟启动器管道异常断开触发 onClose，但底层进程尚未退出（crashExitGate 未 resolve）
+  crashStarterHooks.onClose();
+  assert.equal((await crashAdapter.sendMessage(ID, '异常断开后退出前追发')).status, 'sent');
+  await new Promise((r) => setTimeout(r, 25));
+  assert.equal(crashWakerOpens, 0, '进程彻底退出释放锁前不应提前拉起 waker');
+  releaseCrashExit();
+  await new Promise((r) => setTimeout(r, 60));
+  assert.equal(crashWakerOpens, 1, '异常断开的启动器退出后必须补拉起 waker 消费追发消息');
+  assert.equal(crashWakerResumes, 1);
+
+  // 场景 12：普通 waker 已恢复会话、追发消息已入队并返回 sent，随后 waker 异常断开（onClose），
+  // 旧进程退出后必须补拉起新 waker 消费滞留队列（且若新 waker 也异常退出不会无限重试）。
+  let wakerCrashSeq = 0;
+  let wakerCrashHooks;
+  let releaseWaker1Exit;
+  const waker1ExitGate = new Promise((r) => (releaseWaker1Exit = r));
+  let waker2Resumed = 0;
+  const wakerCrashAdapter = createCodexAdapter({
+    bindings: store.codexSessions,
+    wakeStartGraceMs: 20,
+    wakeSettleMs: 15,
+    connect: async () => ({
+      transport: 'daemon',
+      close() {},
+      async request(method) {
+        if (method === 'thread/queue/add') return { queuedSubmission: { id: `q-wc-${wakerCrashSeq + 1}` } };
+        throw new Error(`unexpected: ${method}`);
+      },
+    }),
+    connectVisibleWaker: async (hooks) => {
+      const idx = ++wakerCrashSeq;
+      if (idx === 1) wakerCrashHooks = hooks;
+      return {
+        transport: 'stdio',
+        closed: idx === 1 ? waker1ExitGate : Promise.resolve(),
+        async request(method) {
+          if (method === 'thread/resume') {
+            if (idx === 1) return { thread: { id: ID, status: { type: 'active' } } };
+            waker2Resumed++;
+            return { thread: { id: ID, status: { type: 'idle' } } };
+          }
+          if (method === 'thread/read') return { thread: { id: ID, status: { type: 'idle' } } };
+          if (method === 'thread/queue/list') return { data: [], nextCursor: null };
+          return {};
+        },
+        close() {
+          hooks?.onClose?.();
+        },
+      };
+    },
+  });
+  t.after(() => wakerCrashAdapter.dispose());
+  assert.equal((await wakerCrashAdapter.sendMessage(ID, '第一条由 waker1 消费')).status, 'sent');
+  await new Promise((r) => setTimeout(r, 20));
+  assert.equal(wakerCrashSeq, 1);
+  // waker1 正在执行时追发第二条消息
+  assert.equal((await wakerCrashAdapter.sendMessage(ID, 'waker1 异常断开前的追发')).status, 'sent');
+  // 模拟 waker1 异常断开触发 onClose（非 releaseWaker）
+  wakerCrashHooks.onClose();
+  await new Promise((r) => setTimeout(r, 25));
+  assert.equal(wakerCrashSeq, 1, '旧 waker 进程彻底退出前不应提前拉起新 waker');
+  releaseWaker1Exit();
+  await new Promise((r) => setTimeout(r, 60));
+  assert.equal(wakerCrashSeq, 2, 'waker 异常断开且退出后必须补拉起新 waker 消费追发消息');
+  assert.equal(waker2Resumed, 1);
+});

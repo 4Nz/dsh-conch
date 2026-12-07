@@ -28,7 +28,7 @@ export class CodexTransportError extends AdapterError {
   constructor(
     message: string,
     readonly dispatched: boolean,
-    // 单请求超时但底层 WebSocket 仍存活时为 true；调用方不应丢弃共享连接导致句柄泄漏。
+    // 单请求超时但底层 WebSocket 或 stdio 进程仍存活时为 true；调用方不应丢弃共享连接或误杀子进程。
     readonly connectionAlive = false,
   ) {
     super('unavailable', message);
