@@ -482,3 +482,30 @@ test("原登记从未按精确 PID 观测且轮询已正常结束时，新打开
   state.agents = [{ pid: 11, sessionId: S1, status: "idle" }];
   assert.deepEqual(await channel.accept(S1), { status: "rejected", reason: NOT_ENABLED });
 });
+
+test("listAgents 缓存中残留旧 PID 时，有队列投递直接拉取实时列表，不污染 fallback_pid 或误拒新有效 PID", async (t) => {
+  const { createClaudeAgentList } = await import("../../lib/adapters/claude/agents.js");
+  const dataDir = mkdtempSync(join(tmpdir(), "relay-channel-stale-fallback-"));
+  const store = openRelayStore({ dataDir });
+  const clock = { now: 1_000_000 };
+  let liveAgents = [{ pid: 99, sessionId: S1, status: "idle" }];
+  const listAgents = createClaudeAgentList(
+    async () => ({ code: 0, stdout: JSON.stringify(liveAgents), stderr: "", timedOut: false }),
+    5_000,
+    { cacheMs: 1_000, now: () => clock.now },
+  );
+  // 预热 1 秒缓存：缓存里仍是旧 PID 99
+  assert.equal((await listAgents())[0].pid, 99);
+  // 缓存窗口内真实进程已切换为有效的新 PID 100（与登记 PID 10 不同，走兜底匹配）
+  liveAgents = [{ pid: 100, sessionId: S1, status: "idle" }];
+  const channel = createClaudeChannelService({ store, listAgents, now: () => clock.now });
+  t.after(() => {
+    channel.dispose();
+    store.close();
+    rmSync(dataDir, { recursive: true, force: true });
+  });
+  store.messages.create({ id: "m-fresh", agent: "claude", external_session_id: S1, content: "给新 PID", created_at: clock.now, status: "queued" });
+  const pushed = await channel.poll({ pid: 10, session_id: S1, version: null }, 500);
+  assert.deepEqual(pushed.map((m) => m.msg_id), ["m-fresh"]);
+  assert.equal(store.messages.get("m-fresh").status, "sent");
+});

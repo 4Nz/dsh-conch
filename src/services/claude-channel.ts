@@ -240,7 +240,11 @@ export function createClaudeChannelService({
     }
   }
   // Claude 进程与在线登记的对应：先按 pid；仅当登记 PID 从未按精确 PID 命中过且未在实时列表被占用时，再按启动会话 ID 兜底并绑定该兜底 PID。
-  function entryOf(agent: ClaudeAgentEntry, allAgents: readonly ClaudeAgentEntry[]): Entry | null {
+  function entryOf(
+    agent: ClaudeAgentEntry,
+    allAgents: readonly ClaudeAgentEntry[],
+    bindFallback = false,
+  ): Entry | null {
     const byPid = agent.pid !== null ? entries.get(agent.pid) : undefined;
     if (byPid && online(byPid)) return byPid;
     for (const entry of entries.values()) {
@@ -259,7 +263,7 @@ export function createClaudeChannelService({
         (other) => other.pid === entry.pid && (agent.pid !== null || other.sessionId !== agent.sessionId),
       );
       if (pidInUseElsewhere) continue;
-      if (agent.pid !== null && entry.fallback_pid === null) {
+      if (bindFallback && agent.pid !== null && entry.fallback_pid === null) {
         entry.fallback_pid = agent.pid;
       }
       return entry;
@@ -364,17 +368,18 @@ export function createClaudeChannelService({
       syncFastPoll(queuedIds);
       return;
     }
-    const currentAgents = await listAgents(fresh ? { fresh: true } : undefined);
+    // 有排队消息且存在在线长轮询时，直接拉取实时进程视图，避免用过期缓存里的旧 PID 污染兜底绑定或误拒新进程。
+    const currentAgents = await listAgents({ fresh: true });
     if (typeof currentAgents === "string") {
       onError(new Error(`无法查询 Claude 会话状态：${currentAgents}`));
       syncFastPoll(queuedIds);
       return;
     }
     syncObservedSessions(currentAgents);
-    let verifiedAgents: ClaudeAgentEntry[] | null = fresh ? currentAgents : null;
+    let verifiedAgents: ClaudeAgentEntry[] | null = currentAgents;
     for (const agent of currentAgents) {
       if (agent.status !== "idle") continue;
-      const entry = entryOf(agent, currentAgents);
+      const entry = entryOf(agent, currentAgents, false);
       if (!entry || !entry.waiters.length) continue;
       const next = store.messages.queued("claude", agent.sessionId)[0];
       if (!next) continue;
@@ -387,7 +392,7 @@ export function createClaudeChannelService({
         verifiedAgents = null;
         if (!cleared || !entry.waiters.length) continue;
       }
-      // 投递前必须使用最新进程视图核验：避免命中短缓存或异步核查期间发生 /clear 切换会话/转忙导致错投。
+      // 异步进度核查后必须重新拉取实时进程视图：避免期间发生 /clear 切换会话/转忙导致错投。
       if (!verifiedAgents) {
         const verified = await listAgents({ fresh: true });
         if (typeof verified === "string") {
@@ -402,7 +407,7 @@ export function createClaudeChannelService({
           (a) => a.sessionId === agent.sessionId && (agent.pid === null || a.pid === agent.pid),
         ) ?? verifiedAgents.find((a) => a.sessionId === agent.sessionId);
       if (!liveAgent || liveAgent.status !== "idle") continue;
-      const liveEntry = entryOf(liveAgent, verifiedAgents);
+      const liveEntry = entryOf(liveAgent, verifiedAgents, true);
       if (!liveEntry || liveEntry.pid !== entry.pid || !liveEntry.waiters.length) continue;
       const ok = store.messages.transition({
         id: next.id,
@@ -527,7 +532,7 @@ export function createClaudeChannelService({
         return { status: "rejected", reason: `无法确认会话状态：${agents}` };
       syncObservedSessions(agents);
       const matched = agents.filter((a) => a.sessionId === sessionId);
-      if (matched.length === 0 || !matched.some((a) => entryOf(a, agents)))
+      if (matched.length === 0 || !matched.some((a) => entryOf(a, agents, true)))
         return { status: "rejected", reason: NOT_ENABLED };
       return { status: "queued" };
     },
