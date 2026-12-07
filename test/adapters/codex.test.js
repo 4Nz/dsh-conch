@@ -955,4 +955,60 @@ test('Codex 已有未加载会话入队后自动通过短生命周期 thread/res
   await new Promise((r) => setTimeout(r, 60));
   assert.equal(crashWakerOpens, 1, '异常断开的启动器退出后必须补拉起 waker 消费追发消息');
   assert.equal(crashWakerResumes, 1);
+
+  // 场景 12：普通 waker 已恢复会话、追发消息已入队并返回 sent，随后 waker 异常断开（onClose），
+  // 旧进程退出后必须补拉起新 waker 消费滞留队列（且若新 waker 也异常退出不会无限重试）。
+  let wakerCrashSeq = 0;
+  let wakerCrashHooks;
+  let releaseWaker1Exit;
+  const waker1ExitGate = new Promise((r) => (releaseWaker1Exit = r));
+  let waker2Resumed = 0;
+  const wakerCrashAdapter = createCodexAdapter({
+    bindings: store.codexSessions,
+    wakeStartGraceMs: 20,
+    wakeSettleMs: 15,
+    connect: async () => ({
+      transport: 'daemon',
+      close() {},
+      async request(method) {
+        if (method === 'thread/queue/add') return { queuedSubmission: { id: `q-wc-${wakerCrashSeq + 1}` } };
+        throw new Error(`unexpected: ${method}`);
+      },
+    }),
+    connectVisibleWaker: async (hooks) => {
+      const idx = ++wakerCrashSeq;
+      if (idx === 1) wakerCrashHooks = hooks;
+      return {
+        transport: 'stdio',
+        closed: idx === 1 ? waker1ExitGate : Promise.resolve(),
+        async request(method) {
+          if (method === 'thread/resume') {
+            if (idx === 1) return { thread: { id: ID, status: { type: 'active' } } };
+            waker2Resumed++;
+            return { thread: { id: ID, status: { type: 'idle' } } };
+          }
+          if (method === 'thread/read') return { thread: { id: ID, status: { type: 'idle' } } };
+          if (method === 'thread/queue/list') return { data: [], nextCursor: null };
+          return {};
+        },
+        close() {
+          hooks?.onClose?.();
+        },
+      };
+    },
+  });
+  t.after(() => wakerCrashAdapter.dispose());
+  assert.equal((await wakerCrashAdapter.sendMessage(ID, '第一条由 waker1 消费')).status, 'sent');
+  await new Promise((r) => setTimeout(r, 20));
+  assert.equal(wakerCrashSeq, 1);
+  // waker1 正在执行时追发第二条消息
+  assert.equal((await wakerCrashAdapter.sendMessage(ID, 'waker1 异常断开前的追发')).status, 'sent');
+  // 模拟 waker1 异常断开触发 onClose（非 releaseWaker）
+  wakerCrashHooks.onClose();
+  await new Promise((r) => setTimeout(r, 25));
+  assert.equal(wakerCrashSeq, 1, '旧 waker 进程彻底退出前不应提前拉起新 waker');
+  releaseWaker1Exit();
+  await new Promise((r) => setTimeout(r, 60));
+  assert.equal(wakerCrashSeq, 2, 'waker 异常断开且退出后必须补拉起新 waker 消费追发消息');
+  assert.equal(waker2Resumed, 1);
 });

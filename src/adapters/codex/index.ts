@@ -223,6 +223,7 @@ export function createCodexAdapter(
     let activeTurn = false;
     let checking = false;
     let cleanedUp = false;
+    let hasUnverifiedQueued = false;
     let generation = 0;
     let nonEmptySince: number | null = null;
     let graceTimer: ReturnType<typeof setTimeout> | undefined;
@@ -323,6 +324,7 @@ export function createCodexAdapter(
           }
         } else {
           nonEmptySince = null;
+          hasUnverifiedQueued = false;
         }
         releaseWaker();
       } catch (error) {
@@ -340,6 +342,7 @@ export function createCodexAdapter(
     const handle: WakerHandle = {
       closing: false,
       onNewQueued() {
+        hasUnverifiedQueued = true;
         generation++;
         nonEmptySince = null;
         clearSettleTimer();
@@ -408,6 +411,11 @@ export function createCodexAdapter(
             }
           },
           onClose: () => {
+            if (!handle.closing && resumed && hasUnverifiedQueued) {
+              // 唤醒器已恢复会话且存在尚未确认排空的追发消息时发生异常断开：
+              // 登记一次性补唤醒，待旧进程彻底退出释放写锁后拉起新唤醒器继续消费队列。
+              rewakeRequested.add(sessionId);
+            }
             finalizeCleanup();
           },
         });
