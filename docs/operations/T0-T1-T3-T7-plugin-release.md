@@ -51,7 +51,9 @@ Codex 正常 unknown 的说明移至 runtime_note，runtime_error 为 null；新
 
 从 0.3.1 起，预编译的插件通过 npm 包 `@nz_in_dva/dsh-conch` 和 GitHub Release `.tgz` 分发。安装时无需编译，Skill 由用户按需安装。运行要求 Node.js >=24；服务端 ESM、浏览器入口为 DSH loader factory，不能用普通 ESM 文件替代。
 
-包声明 DSH 范围 `>=0.2.0 <0.3.0`；官方依赖固定 `0.2.1-rc.2`，Cordis `^4.0.4`。历史接入调研环境为 DSH `0.2.1-rc.2`；该预发布版本是否被宿主兼容检查接受应以实际安装结果为准，不自动豁免。后续 DSH 版本必须先在专用 profile 验证。Claude、Codex 的可执行文件、socket 和用户授权由本机提供，不随包分发。
+包声明 DSH 范围 `>=0.2.0 <0.3.0`，Cordis `^4.0.4`；`@deepseek-ai/dsh-tools` 与 `@deepseek-ai/dsh-home-paths` 统一声明在 `peerDependencies`（`>=0.2.0 <0.3.0 || ^0.2.0-rc.1 || ^0.2.1-rc.1 || ^0.2.2-rc.1`），不再放入 `dependencies`，以兼容 DSH Web（`0.2.1-rc.2`）与 DSH Desktop（`0.2.2-rc.5+`）及其插件市场（官方插件管理与 `dshmarket`）的兼容性校验，避免 pnpm 额外安装旧版宿主包造成遮蔽。包内随附 256 KiB 以内的 `assets/plugin-icon.png` 图标以及 `locale/en.json`、`locale/zh.json` 多语言元数据，供桌面版内置插件管理与发现页展示。Claude、Codex、Antigravity 的可执行文件、socket 和用户授权由本机提供，不随包分发。
+
+在 DSH 桌面版（Electron `ELECTRON_RUN_AS_NODE=1`）运行时，前置安装接入与外部 CLI 命令解析会自动优先定位桌面版内置独立 Node（`$DSH_PRIMARY_RUNTIME/dependencies/node/...`）或 PATH 中的真实 `node`（跳过依赖宿主变量的 `runtime/bin/node` 包装脚本），不会把 Electron 主程序路径写入 Claude MCP 或 Antigravity Sidecar 配置，并在拉起外部 CLI / 浏览器子进程时剥离 `ELECTRON_RUN_AS_NODE` 标记。
 
 ## 开发迭代与发布准备
 
@@ -87,7 +89,19 @@ rtk proxy dsh plugin --profile web add --save-exact /绝对路径/nz_in_dva-dsh-
 
 通过宿主插件管理启用 bundle，并确认 profile 的 `dsh.profile.bundles` 包含 `@nz_in_dva/dsh-conch`。如果手动配置，只添加一次 bundle 名称，不将插件的 insert 段复制到用户 patch。必要覆盖写为 `- id: agent-relay`，避免重复 entry。退出并重启目标 DSH，刷新浏览器，核对日志版本、看板、设置入口和 push 监听日志。
 
-命令依据本机 DSH `dsh plugin` 转发 pnpm 的接口；上述完整安装/启用/重启流程仍需在目标宿主验收。Desktop 应使用其安装自带的插件管理入口，npm 安装的 CLI 不能直接管理保留的 desktop profile。不要安装到当前运行的业务 profile 来做交付测试。
+命令依据本机 DSH `dsh plugin` 转发 pnpm 的接口；上述完整安装/启用/重启流程仍需在目标宿主验收。不要安装到当前运行的业务 profile 来做交付测试。
+
+### DSH 桌面版（Desktop）安装
+
+DSH 桌面版使用独立的 `desktop` profile（默认 `~/.dsh/profiles/desktop`），数据目录仍共享 `$DSH_HOME/agent-relay`（默认 `~/.dsh/agent-relay`，多实例通过运行锁互斥，请勿与 `dsh web` 同时开启同一 `$DSH_HOME` 下的 Relay）。桌面版支持以下三种安装途径：
+
+1. **桌面版 `dshmarket` 社区市场**：直接搜索 `@nz_in_dva/dsh-conch` 或「海螺」一键安装/升级（市场通过桌面内置插件管理器执行，不再调用外部 `dsh plugin --profile desktop`）。
+2. **桌面版内置「插件管理 / 发现」**：在桌面应用内「插件 → 安装 / 发现」输入 npm 包名 `@nz_in_dva/dsh-conch` 或本地/Release `.tgz` 路径安装并启用。
+3. **桌面版自带 CLI**（需先完全退出正在运行的桌面应用）：
+   - macOS：`"/Applications/DeepSeek Harness.app/Contents/Resources/runtime/cli/bin/dsh" plugin --profile desktop add --save-exact @nz_in_dva/dsh-conch`（或传入本地 `.tgz` 绝对路径）。
+   - 注意：npm 全局安装的普通 `dsh` CLI 不能直接管理保留的 `desktop` profile，须使用桌面应用自带的插件管理界面或桌面版内置 CLI。
+
+安装后重启桌面应用，如此前曾用旧版桌面宿主执行过前置安装接入，请打开「任务跟踪 → 前置安装接入」重新点击「安装 / 修复」，将 Claude MCP / Antigravity Sidecar 刷新为独立 Node 路径。
 
 ### Windows 安装
 

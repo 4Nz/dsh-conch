@@ -20,6 +20,7 @@ import {
   resolveGeminiDir,
 } from "../adapters/agy/paths.js";
 import { CHANNEL_NAME, INSTRUCTIONS } from "../channel/server.js";
+import { needsElectronRunAsNode, resolveNodeExecutable } from "./node-runtime.js";
 
 export const NOTIFICATION_SKILL = "dsh-notify";
 
@@ -96,10 +97,12 @@ export function agySidecarConfigText({
   nodePath,
   sidecarEntry,
   port,
+  electronRunAsNode = false,
 }: {
   nodePath: string;
   sidecarEntry: string;
   port: number;
+  electronRunAsNode?: boolean;
 }): string {
   return (
     JSON.stringify(
@@ -111,6 +114,7 @@ export function agySidecarConfigText({
         description: "连接本机 DSH Agent Relay，支持 Antigravity 会话状态同步与外部 Agent 消息投递。",
         env: {
           DSH_AGENT_RELAY_PORT: String(port),
+          ...(electronRunAsNode ? { ELECTRON_RUN_AS_NODE: "1" } : {}),
         },
       },
       null,
@@ -135,7 +139,7 @@ export function createSetupService({
   env = process.env,
   platform = process.platform,
   existsFile,
-  nodePath = process.execPath,
+  nodePath,
   channelEntry = fileURLToPath(new URL("../channel/main.js", import.meta.url)),
   agySidecarEntry = fileURLToPath(new URL("../agy-bridge/main.js", import.meta.url)),
   skillsDir = fileURLToPath(new URL("../../skills", import.meta.url)),
@@ -165,6 +169,8 @@ export function createSetupService({
   // 检测命令、退出码和原始输出写入插件日志；不记录凭证与会话正文。
   log?: (text: string) => void;
 }) {
+  const resolvedNodePath = nodePath ?? resolveNodeExecutable({ env, platform, existsFile });
+  const electronRunAsNode = needsElectronRunAsNode(resolvedNodePath, { env, platform });
   const claudeDir = env.CLAUDE_CONFIG_DIR ?? join(homeDir, ".claude");
   const claudeJson = env.CLAUDE_CONFIG_DIR ? join(env.CLAUDE_CONFIG_DIR, ".claude.json") : join(homeDir, ".claude.json");
   const ruleFile = join(claudeDir, "agent-relay.md");
@@ -179,7 +185,7 @@ export function createSetupService({
   const resolvedAgyRunner =
     agyRunner ??
     createResolvedRunner((args) => {
-      const cmd = resolveAgyCommand({ cliArgs: args, env, homeDir, platform, nodePath, existsFile });
+      const cmd = resolveAgyCommand({ cliArgs: args, env, homeDir, platform, nodePath: resolvedNodePath, existsFile });
       return { command: cmd.command, args: cmd.args };
     });
 
@@ -311,7 +317,12 @@ export function createSetupService({
     } catch {
       return { key: "agy_sidecar", status: "conflict", message: `${agySidecarFile} 无法解析，请人工核对后重试` };
     }
-    const expected = agySidecarConfigText({ nodePath, sidecarEntry: agySidecarEntry, port: relayPort });
+    const expected = agySidecarConfigText({
+      nodePath: resolvedNodePath,
+      sidecarEntry: agySidecarEntry,
+      port: relayPort,
+      electronRunAsNode,
+    });
     if (text === expected) {
       return { key: "agy_sidecar", status: "ok", message: "Antigravity 桌面桥接 Sidecar 配置已就绪" };
     }
@@ -349,8 +360,10 @@ export function createSetupService({
       ? { key: "channel_server", status: "ok", message: "channel server 已随插件安装" }
       : { key: "channel_server", status: "unavailable", message: "插件安装包缺少 channel server，请重新安装插件" };
   }
-  function mcpConfig(): { command: string; args: string[] } {
-    return { command: nodePath, args: [channelEntry] };
+  function mcpConfig(): { command: string; args: string[]; env?: Record<string, string> } {
+    return electronRunAsNode
+      ? { command: resolvedNodePath, args: [channelEntry], env: { ELECTRON_RUN_AS_NODE: "1" } }
+      : { command: resolvedNodePath, args: [channelEntry] };
   }
   function mcpItem(): SetupItem {
     let config: Record<string, unknown> | null = null;
@@ -360,12 +373,14 @@ export function createSetupService({
     } catch {
       return { key: "mcp", status: "conflict", message: `${claudeJson} 无法解析，请检查后重试` };
     }
-    const servers = (config?.mcpServers ?? {}) as Record<string, { command?: unknown; args?: unknown }>;
+    const servers = (config?.mcpServers ?? {}) as Record<string, { command?: unknown; args?: unknown; env?: Record<string, unknown> }>;
     const current = servers[CHANNEL_NAME];
     if (!current) return { key: "mcp", status: "missing", message: "未登记 agent-relay MCP server" };
     const expected = mcpConfig();
     const args = Array.isArray(current.args) ? current.args : [];
-    if (current.command === expected.command && args.length === 1 && args[0] === expected.args[0])
+    const currentElectronEnv = current.env?.ELECTRON_RUN_AS_NODE;
+    const envMatches = electronRunAsNode ? currentElectronEnv === "1" : currentElectronEnv === undefined;
+    if (current.command === expected.command && args.length === 1 && args[0] === expected.args[0] && envMatches)
       return { key: "mcp", status: "ok", message: "agent-relay MCP server 已登记" };
     if (typeof args[0] === "string" && /[\\/]lib[\\/]channel[\\/]main\.js$/.test(args[0]))
       return { key: "mcp", status: "outdated", message: "agent-relay MCP server 指向旧的插件路径" };
@@ -567,7 +582,15 @@ export function createSetupService({
   }
   function fixAgySidecar(item: SetupItem): SetupItem {
     const backupPath = backup(agySidecarFile);
-    write(agySidecarFile, agySidecarConfigText({ nodePath, sidecarEntry: agySidecarEntry, port: relayPort }));
+    write(
+      agySidecarFile,
+      agySidecarConfigText({
+        nodePath: resolvedNodePath,
+        sidecarEntry: agySidecarEntry,
+        port: relayPort,
+        electronRunAsNode,
+      }),
+    );
     return { ...agySidecarItem(), action: item.status === "missing" ? "installed" : "updated", backup: backupPath };
   }
   function fixAgyToken(item: SetupItem): SetupItem {

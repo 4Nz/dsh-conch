@@ -1,0 +1,7 @@
+{
+  "meta": {
+    "title": "Conch (DSH Agent Relay)",
+    "description": "Connect DSH with local Claude Code, Codex, and Antigravity sessions — track progress, relay messages, and hand off tasks across agents.",
+    "detail": "README.en.md"
+  }
+}

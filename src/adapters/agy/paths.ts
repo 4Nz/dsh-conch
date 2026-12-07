@@ -2,6 +2,7 @@ import { statSync } from "node:fs";
 import { homedir } from "node:os";
 import { posix, win32 } from "node:path";
 import { fileURLToPath } from "node:url";
+import { resolveNodeExecutable } from "../../services/node-runtime.js";
 
 export const AGY_SIDECAR_ID = "dsh-agent-relay";
 export const AGY_SIDECAR_DISPLAY_NAME = "DSH Agent Relay Bridge";
@@ -97,13 +98,14 @@ export function resolveAgyCommand({
   cliArgs = [],
   env = process.env,
   platform = process.platform,
-  nodePath = process.execPath,
+  nodePath,
   homeDir = homedir(),
   existsFile = defaultExistsFile,
 }: AgyPathOptions = {}): { command: string; args: string[]; found: boolean } {
+  const resolvedNode = nodePath ?? resolveNodeExecutable({ env, platform, existsFile });
   const paths = platform === "win32" ? win32 : posix;
   const wrap = (command: string, found: boolean) => {
-    if (/\.[cm]?js$/i.test(command)) return { command: nodePath, args: [command, ...cliArgs], found };
+    if (/\.[cm]?js$/i.test(command)) return { command: resolvedNode, args: [command, ...cliArgs], found };
     // Windows 下 Node >=20.12 禁止不经 shell 直接 spawn .cmd/.bat（会抛出 EINVAL）；优先寻找同目录 agy.exe。
     if (platform === "win32" && /\.(cmd|bat)$/i.test(command)) {
       const siblingExe = paths.join(paths.dirname(command), "agy.exe");
