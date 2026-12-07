@@ -4,7 +4,7 @@ import { chmodSync, copyFileSync, existsSync, mkdirSync, readFileSync, renameSyn
 import { homedir } from "node:os";
 import { basename, dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { createHash } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import type { Agent } from "../storage/types.js";
 import { createResolvedRunner, type ClaudeRunner } from "../adapters/claude/runner.js";
 import type { ChannelCredentialService, NotificationCredentialService } from "./credentials.js";
@@ -790,7 +790,7 @@ export function createSetupService({
   function writeState(state: SetupVersionState): void {
     if (!stateFile) return;
     mkdirSync(dirname(stateFile), { recursive: true, mode: 0o700 });
-    const temp = `${stateFile}.${now()}.tmp`;
+    const temp = `${stateFile}.${randomUUID()}.tmp`;
     writeFileSync(temp, JSON.stringify(state, null, 2) + "\n", { mode: 0o600 });
     if (platform !== "win32") chmodSync(temp, 0o600);
     renameSync(temp, stateFile);
@@ -855,15 +855,19 @@ export function createSetupService({
     const updated: string[] = [];
     for (const item of outdatedItems) {
       let fixed: SetupItem | null = null;
-      if (item.key === "skill") fixed = fixSkill(agent, item);
-      else if (item.key === CREATOR_SKILL) fixed = fixCreator(agent, item);
-      else if (selected.includes(item.key)) fixed = fixRegistered(agent, item, item.key);
-      else if (agent === "agy" && item.key === "agy_sidecar") fixed = fixAgySidecar(item);
-      else if (agent === "agy" && item.key === "agy_credential") fixed = fixAgyToken(item);
-      else if (agent === "claude" && item.key === "mcp") fixed = await fixMcp(item);
-      else if (agent === "claude" && item.key === "credential") fixed = fixToken(item);
-      else if (agent === "claude" && item.key === "rule") fixed = fixRule(item);
-      else if (agent === "claude" && item.key === "shell") fixed = fixShell(item);
+      try {
+        if (item.key === "skill") fixed = fixSkill(agent, item);
+        else if (item.key === CREATOR_SKILL) fixed = fixCreator(agent, item);
+        else if (selected.includes(item.key)) fixed = fixRegistered(agent, item, item.key);
+        else if (agent === "agy" && item.key === "agy_sidecar") fixed = fixAgySidecar(item);
+        else if (agent === "agy" && item.key === "agy_credential") fixed = fixAgyToken(item);
+        else if (agent === "claude" && item.key === "mcp") fixed = await fixMcp(item);
+        else if (agent === "claude" && item.key === "credential") fixed = fixToken(item);
+        else if (agent === "claude" && item.key === "rule") fixed = fixRule(item);
+        else if (agent === "claude" && item.key === "shell") fixed = fixShell(item);
+      } catch (error) {
+        log(`启动自动同步 ${agent}/${item.key} 失败：${error instanceof Error ? error.message : String(error)}`);
+      }
       if (fixed && (fixed.action === "updated" || fixed.action === "installed") && fixed.status === "ok") {
         updated.push(item.key);
       }
@@ -887,7 +891,7 @@ export function createSetupService({
 
   function syncOnStartup(): Promise<SetupOverview> {
     if (startupSyncPromise) return startupSyncPromise;
-    startupSyncPromise = (async () => {
+    const run = (async () => {
       const prev = readState();
       const nextState: SetupVersionState = {
         ...prev,
@@ -925,10 +929,16 @@ export function createSetupService({
       cachedOverview = overview;
       return overview;
     })();
-    return startupSyncPromise;
+    startupSyncPromise = run;
+    void run.catch(() => {
+      if (startupSyncPromise === run) startupSyncPromise = null;
+    });
+    return run;
   }
 
   async function syncConfigured(): Promise<SetupOverview> {
+    // 避免与刚启动时仍在进行的自动同步并发写入同一批配置文件。
+    if (startupSyncPromise) await startupSyncPromise.catch(() => {});
     const state = readState();
     const agents: SetupAgentOverview[] = [];
     for (const agent of ALL_AGENTS) {
