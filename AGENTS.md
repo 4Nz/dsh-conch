@@ -13,8 +13,9 @@ DSH Agent Relay 是 DSH 的本机单用户插件。已合入的能力分为三�
 - 使用 Node.js >=24、TypeScript ESM 和 Cordis。运行依赖限 DSH 官方包与 Node 内置模块。服务端入口为 `lib/index.js`，浏览器入口为 `lib/client.js`，TeamRelay 预设由 `cordis.patch.yml` 注册并加载 `lib/team-mode.js`。
 - 首次安装运行 `rtk npm ci --cache ./.npm-cache`。类型检查运行 `rtk npm run typecheck`，全量测试运行 `rtk npm test`。
 - 交付运行 `rtk npm run release:prepare`，覆盖类型检查、单测、干净构建、包清单和隔离 tarball 安装冒烟，输出 `dist/<版本>/`。普通 `npm pack` 经 prepack 构建。默认分支的交付检查覆盖 Linux、macOS 和 Windows。
+- 正式发版按四步执行：同步更新 `package.json`、`package-lock.json` 与 `CHANGELOG.md` 版本并合入 `main` → 发布 npm 包 `@nz_in_dva/dsh-conch`（`npm publish`）→ 推送 `v<版本>` 标签生成草稿 Release → 在 GitHub Release 页面手动 Publish 并设为 Latest。本插件已上架 `awesome-dsh-plugin/awesome-dsh-plugin`（条目 `data/plugins/4Nz__dsh-conch.yml`），市场每日定时同步 npm `dist-tags.latest`、Latest Release 说明及固定别名包 `4nz-dsh-conch.tgz`，日常发版**无需**向市场提 PR；仅修改仓库地址、简介、分类、图标或 `4nz-dsh-conch.tgz` 文件名时才需向市场提 PR。发版时须保持 `package.json` 的 `repository` 指向 `4Nz/dsh-conch` 及发布工作流中的固定别名资产名不变。
 - 插件数据位于 `$DSH_HOME/agent-relay/`，用 `node:sqlite` 管理事务和迁移。定向通知队列使用 v9 迁移，TeamRelay 运行及子任务使用 v10 追加迁移，v11 增加 agy 路由支持。已有迁移须保持兼容，升级需保留会话及队列状态。
-- 设计、实施范围与验收先查 `docs/roadmap/goals.md` 和 `docs/roadmap/tasks.md` 对应任务。宿主扩展点见 `docs/research/dsh-plugin-development.md`，安装、Skill 更新与回滚见 `docs/operations/T0-T1-T3-T7-plugin-release.md`。可行性报告中的候选方案须与实际代码和验收记录核对。
+- 设计、实施范围与验收先查 `docs/roadmap/goals.md` 和 `docs/roadmap/tasks.md` 对应任务。宿主扩展点见 `docs/research/dsh-plugin-development.md`，发布、安装、Skill 更新与回滚见 `docs/operations/T0-T1-T3-T7-plugin-release.md`。可行性报告中的候选方案须与实际代码和验收记录核对。
 
 ## 仓库协作约定
 

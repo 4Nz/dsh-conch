@@ -87,6 +87,7 @@ rl.on('line', line => {
   if (m.id && m.result !== undefined) { approvals.push(m); return; }
   if (m.method === 'thread/start') return send({ id: m.id, result: { thread: { id: '11111111-1111-4111-8111-111111111111', status: { type: 'idle' } } } });
   if (m.method === 'thread/read') return send({ id: m.id, result: { thread: { id: m.params.threadId, status: { type: 'active' } } } });
+  if (m.method === 'thread/queue/list') return send({ id: m.id, result: { data: [], nextCursor: null } });
   if (m.method === 'thread/name/set') return send({ id: m.id, result: { ok: true, approvalsCount: approvals.length } });
   if (m.method === 'turn/start') {
     send({ id: 9001, method: 'item/commandExecution/requestApproval', params: {} });
@@ -118,6 +119,7 @@ rl.on('close', () => process.exit(0));
   assert.equal(started.thread.id, '11111111-1111-4111-8111-111111111111');
   const read = await client.request('thread/read', { threadId: started.thread.id });
   assert.equal(read.thread.status.type, 'active');
+  assert.deepEqual((await client.request('thread/queue/list', { threadId: started.thread.id })).data, []);
   const turn = await client.request('turn/start', { threadId: started.thread.id, input: [{ type: 'text', text: 'hi' }] });
   assert.equal(turn.turn.id, 'turn-starter-1');
 
@@ -127,6 +129,49 @@ rl.on('close', () => process.exit(0));
   assert.equal(notifications.some((n) => n.method === 'turn/completed'), true);
   const named = await client.request('thread/name/set', { threadId: started.thread.id, name: '测试标题' });
   assert.equal(named.approvalsCount, 3, '三类审批请求均应被保守拒绝回执');
+
+  client.close();
+  await client.closed;
+});
+
+test('Codex visible waker：仅允许 thread/resume 与只读状态/队列查询，拒绝 turn/start 或 thread/start', async (t) => {
+  const dir = await mkdtemp(join(tmpdir(), 'relay-codex-waker-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const script = join(dir, 'fake-waker.mjs');
+  await writeFile(script, `
+import readline from 'node:readline';
+const send = (x) => process.stdout.write(JSON.stringify(x) + '\\n');
+const rl = readline.createInterface({ input: process.stdin });
+rl.on('line', (line) => {
+  const m = JSON.parse(line);
+  if (m.method === 'initialize') return send({ id: m.id, result: { server: 'fake-waker' } });
+  if (m.method === 'initialized') return;
+  if (m.method === 'thread/resume') {
+    send({ id: m.id, result: { thread: { id: m.params.threadId, status: { type: 'idle' } } } });
+    return;
+  }
+  if (m.method === 'thread/read') return send({ id: m.id, result: { thread: { id: m.params.threadId, status: { type: 'idle' } } } });
+  if (m.method === 'thread/queue/list') return send({ id: m.id, result: { data: [], nextCursor: null } });
+});
+rl.on('close', () => process.exit(0));
+`);
+  const { connectCodexVisibleWaker } = await import('../../lib/adapters/codex/stdio.js');
+  const client = await connectCodexVisibleWaker({
+    cliPath: process.execPath,
+    cliArgs: [script],
+    timeoutMs: 2000,
+  });
+  t.after(() => client.close());
+
+  for (const disallowed of ['thread/start', 'turn/start', 'thread/name/set', 'thread/queue/add']) {
+    await assert.rejects(client.request(disallowed, {}), /仅允许/);
+  }
+  const resumed = await client.request('thread/resume', { threadId: '11111111-1111-4111-8111-111111111111' });
+  assert.equal(resumed.thread.status.type, 'idle');
+  const read = await client.request('thread/read', { threadId: '11111111-1111-4111-8111-111111111111' });
+  assert.equal(read.thread.status.type, 'idle');
+  const q = await client.request('thread/queue/list', { threadId: '11111111-1111-4111-8111-111111111111' });
+  assert.deepEqual(q.data, []);
 
   client.close();
   await client.closed;

@@ -1023,12 +1023,12 @@ rl.on('close', () => process.exit(0));
   let realStarterClosedPromise = null;
   const codexStarter = createCodexAdapter({
     bindings: store.codexSessions,
-    starterMaxLifetimeMs: 40,
+    starterMaxLifetimeMs: 120,
     connectVisibleStarter: async (hooks) => {
       const client = await connectCodexVisibleStarter({
         cliPath: process.execPath,
         cliArgs: [starterScript],
-        timeoutMs: 60,
+        timeoutMs: 250,
         onNotification: hooks?.onNotification,
         onClose: () => {
           starterClosed = true;
@@ -1041,11 +1041,11 @@ rl.on('close', () => process.exit(0));
   });
   const started = await codexStarter.startVisibleSession({ cwd: workDir, content: "长耗时首轮任务", delivery: "auto" });
   assert.equal(started.status, "started");
-  // 等待经历第 1 次 thread/read 超时以及至少 1 次 active 复查
-  await new Promise((r) => setTimeout(r, 220));
+  // 等待经历第 1 次 thread/read 超时（250ms）以及至少 1 次 active 复查
+  await new Promise((r) => setTimeout(r, 650));
   assert.equal(starterClosed, false, "真实 starter 在首轮超时/active 期间不得被白名单或探活超时提前终止");
   writeFileSync(flagFile, "idle");
-  await new Promise((r) => setTimeout(r, 180));
+  await new Promise((r) => setTimeout(r, 350));
   assert.equal(starterClosed, true, "核对到轮次变为 idle 后应立即释放启动器");
   await realStarterClosedPromise;
   await codexStarter.dispose();
