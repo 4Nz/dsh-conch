@@ -120,10 +120,13 @@ test("buildChildEnv 为外部 CLI 剥离 ELECTRON_RUN_AS_NODE，仅在直接执�
 test("setup 在 DSH 桌面版 Electron 环境下写入独立 Node 到 Antigravity Sidecar 与 Claude MCP 并修复旧 Electron 路径", async () => {
   const root = mkdtempSync(join(tmpdir(), "relay-desktop-setup-"));
   try {
+    const isWin = process.platform === "win32";
     const primary = join(root, "runtime", "primary-runtime");
-    const bundledNode = join(primary, "dependencies", "node", "bin", "node");
-    mkdirSync(join(primary, "dependencies", "node", "bin"), { recursive: true });
-    writeFileSync(bundledNode, "#!/bin/sh\n");
+    const bundledNode = isWin
+      ? join(primary, "dependencies", "node", "node.exe")
+      : join(primary, "dependencies", "node", "bin", "node");
+    mkdirSync(isWin ? join(primary, "dependencies", "node") : join(primary, "dependencies", "node", "bin"), { recursive: true });
+    writeFileSync(bundledNode, isWin ? "exe" : "#!/bin/sh\n");
     const channelEntry = join(root, "lib", "channel", "main.js");
     const sidecarEntry = join(root, "lib", "agy-bridge", "main.js");
     mkdirSync(join(root, "lib", "channel"), { recursive: true });
@@ -177,7 +180,7 @@ test("setup 在 DSH 桌面版 Electron 环境下写入独立 Node 到 Antigravit
       notificationCredentials: { ensure: () => ({ created: false, file: join(root, "notif.json") }), status: () => ({ exists: true, file: join(root, "notif.json") }) },
       homeDir,
       env,
-      platform: "darwin",
+      platform: process.platform,
       channelEntry,
       agySidecarEntry: sidecarEntry,
     });
