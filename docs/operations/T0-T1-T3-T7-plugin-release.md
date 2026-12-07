@@ -215,6 +215,24 @@ Claude Code 升级后若自检提示“当前版本 Claude 不支持 channel”�
 
 ## 上传与草稿 Release
 
-CI 在 main push 和 PR 上生成、验证并保存安装包 artifact。推送 `v<package.json版本>` 标签后，发布工作流再次验证，使用同一批 tgz、SHA256SUMS、release.json 创建草稿 Release，附带变更记录；不会自动公开发布或上传 npm registry。重复运行遇到已有 Release 时失败，不覆盖已有版本。
+CI 在 main push 和 PR 上生成、验证并保存安装包 artifact。推送 `v<package.json版本>` 标签后，`.github/workflows/release.yml` 会再次运行 `npm run release:prepare` 验证，并将版本化 `.tgz`、固定别名 `4nz-dsh-conch.tgz`、`SHA256SUMS` 与 `release.json` 上传为草稿 Release（`--draft --latest=false`），附带 `CHANGELOG.md`；工作流不会自动公开发布，也不会自动上传 npm registry。重复运行遇到已有 Release 时失败，不覆盖已有版本。
 
-正式发布前人工核对 T7 记录与升级说明，再发布草稿。工作流依赖 GitHub Actions、仓库 contents 写权限和 GitHub CLI；本轮只新增配置，尚未在远端执行。命令行为参考 [npm 生命周期](https://docs.npmjs.com/cli/v11/using-npm/scripts/) 和 [gh release create](https://cli.github.com/manual/gh_release_create)。
+正式发布前应先人工核对 T7 记录与升级说明，再完成下文正式发布步骤。命令行为参考 [npm 生命周期](https://docs.npmjs.com/cli/v11/using-npm/scripts/) 和 [gh release create](https://cli.github.com/manual/gh_release_create)。
+
+## 正式发布与插件市场同步
+
+本插件已收录于社区市场仓库 `awesome-dsh-plugin/awesome-dsh-plugin`（条目文件：`data/plugins/4Nz__dsh-conch.yml`）。日常代码更新与新版本发布按以下四步执行，**不需要向市场仓库提 PR**：
+
+1. **升级版本并合入 `main`**：同步更新 `package.json`、`package-lock.json` 与 `CHANGELOG.md` 中的版本号和变更记录，通过 PR 及 CI 检查后合入 `main`。
+2. **发布 npm 包**：从已验证的 `main` 版本执行 `npm publish` 发布新版 `@nz_in_dva/dsh-conch`（市场以 npm `dist-tags.latest` 作为新版本检测依据，并以此生成 DSH 原生 Discover 索引 `index.json` 与 `plugins.json`）。
+3. **推送版本标签**：推送对应的 `v<版本>` 标签（如 `v0.3.3`），等待 `.github/workflows/release.yml` 完成验证并生成草稿 Release。
+4. **发布正式 Release 为 Latest**：在 GitHub Release 页面手动将草稿点击 **Publish release** 并设为 **Latest**。草稿不会被 `releases/latest` 或市场抓取；正式发布为 Latest 后，固定别名 `4nz-dsh-conch.tgz` 和 Release 更新日志才会对外生效。
+
+### 市场自动同步与更新提醒边界
+
+- **自动同步时延**：`awesome-dsh-plugin` 每日定时全量巡检一次（UTC `02:23`，约北京时间 `10:23`），自动从默认分支 `package.json` 关联 npm 最新版本，并抓取 Latest GitHub Release 与近期提交更新 `index.json`、`plugins.json` 和 `updates.json`。
+- **用户端更新提示**：市场同步完成后，通过 DSH 原生插件发现页（Discover，默认缓存 10 分钟）或 `dsh-market` 等市场安装的用户会看到可更新提示与更新日志；离线下载 `.tgz` 手动安装且未配置市场源的用户不会收到自动提醒。升级插件并重启 DSH 后，若随包 Skill 或 MCP 有变化，用户还需在「任务跟踪 → 前置安装接入」执行一次「安装 / 修复」。
+- **必须保持不变的关联约束**：
+  - `package.json` 中的 `repository` 必须持续指向 `4Nz/dsh-conch`，否则市场探测脚本会断开与 npm 包 `@nz_in_dva/dsh-conch` 的绑定。
+  - `.github/workflows/release.yml` 必须持续上传无版本号固定别名 `4nz-dsh-conch.tgz`，否则市场条目的 `tarball` 链接（`releases/latest/download/4nz-dsh-conch.tgz`）会失效。
+- **何时仍需向 `awesome-dsh-plugin` 提 PR**：仅当修改仓库地址、中英文简介、分类、图标路径，或更改 `4nz-dsh-conch.tgz` 文件名时，才需要提 PR 更新 `data/plugins/4Nz__dsh-conch.yml`。
