@@ -66,14 +66,6 @@ export function resolveNpmInvocation({
   const resolvedNode = nodePath ?? resolveNodeExecutable({ env, platform, existsFile });
   const paths = platform === "win32" ? win32 : posix;
 
-  const nodeNpmCli =
-    platform === "win32"
-      ? win32.join(win32.dirname(resolvedNode), "node_modules", "npm", "bin", "npm-cli.js")
-      : posix.join(posix.dirname(resolvedNode), "..", "lib", "node_modules", "npm", "bin", "npm-cli.js");
-  if (existsFile(nodeNpmCli)) {
-    return { command: resolvedNode, prefixArgs: [nodeNpmCli] };
-  }
-
   const dirs = [...splitPathDirs(env, platform)];
   if (includeStandardFallbacks) {
     if (platform === "win32") {
@@ -84,6 +76,7 @@ export function resolveNpmInvocation({
     }
   }
 
+  // 优先查找用户 PATH（及标准系统目录）中的 npm，避免 DSH 桌面版内置 Node 存在自带 npm 时安装到宿主私有目录。
   for (const dir of [...new Set(dirs)]) {
     if (platform === "win32") {
       const npmCmd = win32.join(dir, "npm.cmd");
@@ -100,9 +93,21 @@ export function resolveNpmInvocation({
     if (!existsFile(npmBin)) continue;
     const cliJs = posix.join(paths.dirname(npmBin), "..", "lib", "node_modules", "npm", "bin", "npm-cli.js");
     if (existsFile(cliJs)) {
-      return { command: resolvedNode, prefixArgs: [cliJs] };
+      const siblingNode = posix.join(dir, "node");
+      return {
+        command: existsFile(siblingNode) ? siblingNode : resolvedNode,
+        prefixArgs: [cliJs],
+      };
     }
     return { command: npmBin, prefixArgs: [] };
+  }
+
+  const nodeNpmCli =
+    platform === "win32"
+      ? win32.join(win32.dirname(resolvedNode), "node_modules", "npm", "bin", "npm-cli.js")
+      : posix.join(posix.dirname(resolvedNode), "..", "lib", "node_modules", "npm", "bin", "npm-cli.js");
+  if (existsFile(nodeNpmCli)) {
+    return { command: resolvedNode, prefixArgs: [nodeNpmCli] };
   }
   return null;
 }
@@ -124,6 +129,12 @@ function execCommand(
 ): Promise<Ps1ProbeResult> {
   return new Promise((resolve) => {
     const baseEnv = buildChildEnv(command, { env, platform }) ?? { ...env };
+    if (platform !== "win32" && command.includes("/")) {
+      const binDir = posix.dirname(command);
+      const currentPath = baseEnv.PATH ?? "";
+      const parts = currentPath.split(":").filter(Boolean);
+      if (!parts.includes(binDir)) baseEnv.PATH = [binDir, ...parts].join(":");
+    }
     const child = spawn(command, args, {
       env: baseEnv,
       stdio: ["ignore", "pipe", "pipe"],
@@ -171,16 +182,20 @@ export function createNpmCodexInstaller({
   includeStandardFallbacks?: boolean;
   log?: (text: string) => void;
 } = {}): CodexInstaller {
-  const invocation = resolveNpmInvocation({
-    env,
-    platform,
-    nodePath,
-    existsFile,
-    includeStandardFallbacks,
-  });
+  const resolveCurrent = () =>
+    resolveNpmInvocation({
+      env,
+      platform,
+      nodePath,
+      existsFile,
+      includeStandardFallbacks,
+    });
   return {
-    available: Boolean(invocation),
+    get available() {
+      return Boolean(resolveCurrent());
+    },
     async install() {
+      const invocation = resolveCurrent();
       if (!invocation) {
         return {
           ok: false,
@@ -334,7 +349,16 @@ export function fixWindowsCodexPsShim({
     };
   }
   const backup = `${ps1Path}.agent-relay-${now()}.bak`;
-  renameSync(ps1Path, backup);
+  try {
+    renameSync(ps1Path, backup);
+  } catch {
+    return {
+      key: "codex_ps_shim",
+      status: "conflict",
+      action: "none",
+      message: `无法备份移除 ${ps1Path}（权限不足或文件被占用），请手动移除或在终端显式运行 codex.cmd`,
+    };
+  }
   return {
     key: "codex_ps_shim",
     status: "ok",

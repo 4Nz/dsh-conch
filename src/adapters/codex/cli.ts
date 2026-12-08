@@ -109,10 +109,10 @@ export function resolveCodexNpmShimPaths({
     const jsPath = win32.join(dir, 'node_modules', '@openai', 'codex', 'bin', 'codex.js');
     const hasCmd = existsFile(cmdPath);
     const hasPs1 = existsFile(ps1Path);
-    if (hasCmd || hasPs1) {
+    if (hasCmd) {
       return {
         dir,
-        cmdPath: hasCmd ? cmdPath : null,
+        cmdPath,
         ps1Path: hasPs1 ? ps1Path : null,
         jsPath: existsFile(jsPath) ? jsPath : null,
       };

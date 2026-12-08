@@ -788,7 +788,7 @@ test("resolveNpmInvocation 在 Windows 上解析 npm-cli.js 由 Node 直接启�
       platform: "win32",
       nodePath: "D:\\dsh-runtime\\node.exe",
       env: { Path: nodeDir },
-      existsFile: (p) => [nodeExe, npmCmd, npmCli].includes(p),
+      existsFile: (p) => [nodeExe, npmCmd, npmCli, "D:\\dsh-runtime\\node_modules\\npm\\bin\\npm-cli.js"].includes(p),
     }),
     { command: nodeExe, prefixArgs: [npmCli] },
   );
