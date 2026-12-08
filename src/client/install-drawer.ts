@@ -1,4 +1,5 @@
 import { createElement as h } from "react";
+import { AGY_AUTOMATIONS_GUIDE_IMAGE } from "./agy-automations-image.js";
 import { Drawer, fieldSelect } from "./drawer.js";
 import { SETUP_ITEM, SETUP_LABEL, SETUP_OVERALL } from "./format.js";
 
@@ -91,6 +92,76 @@ export function renderInstallDrawer(ctx: InstallDrawerContext) {
           `${SETUP_OVERALL[setupReport.overall] ?? setupReport.overall}${setupReport.version ? ` · ${installAgent === "claude" ? "Claude Code" : installAgent === "agy" ? "Antigravity" : "Codex"} ${setupReport.version}` : ""}`,
         ),
       ),
+    installAgent === "agy" &&
+      h(
+        "div",
+        { className: "notice small setup-guide", "data-dsh-part": "agy-automations-guide" },
+        h(
+          "strong",
+          null,
+          (setupReport?.sessions?.online ?? 0) > 0
+            ? `Antigravity Automations 插件已开启（在线 Sidecar：${setupReport.sessions.online} 个）`
+            : "安装后请在 Antigravity 的 Automations 中开启插件",
+        ),
+        h(
+          "p",
+          { className: "muted small" },
+          "完成本页「安装 / 修复」后，请打开 Antigravity 桌面端的 Automations（或 Settings → Customizations → Sidecars）面板，找到「DSH Agent Relay Bridge」并打开右侧开关（如下示意图）。",
+        ),
+        h(
+          "p",
+          { className: "muted small" },
+          "仅使用主动通知（dsh-notify）或历史订阅时可不开启；向桌面/IDE 已有会话发消息或创建桌面可见会话时必须开启。",
+        ),
+        h("img", {
+          src: AGY_AUTOMATIONS_GUIDE_IMAGE,
+          alt: "在 Antigravity 的 Automations 面板开启 DSH Agent Relay Bridge 开关示意图",
+          className: "setup-guide-img",
+        }),
+      ),
+    installAgent === "codex" &&
+      (() => {
+        const codexItem = setupReport?.items?.find((i: any) => i.key === "codex");
+        const psShim = setupReport?.items?.find((i: any) => i.key === "codex_ps_shim");
+        if (codexItem?.status === "missing") {
+          return h(
+            "div",
+            { className: "notice small setup-guide", "data-dsh-part": "codex-cli-guide" },
+            h("strong", null, "未检测到 Codex CLI，首次安装将默认安装"),
+            h(
+              "p",
+              { className: "muted small" },
+              "仅安装了 Codex Desktop 时通常没有独立命令行工具。点击「安装 / 修复」将默认执行 npm install -g @openai/codex 安装 CLI，并同步配置通知 Skill。",
+            ),
+            h(
+              "p",
+              { className: "muted small" },
+              "Windows 下如遇 PowerShell 执行策略拦截 npm 生成的 codex.ps1，安装时会自动备份移除 .ps1 并切换为同目录 codex.cmd（不修改系统执行策略）。",
+            ),
+          );
+        }
+        if (psShim && (psShim.status === "outdated" || psShim.status === "conflict")) {
+          return h(
+            "div",
+            { className: "notice small setup-guide", "data-dsh-part": "codex-ps-shim-guide" },
+            h(
+              "strong",
+              null,
+              psShim.status === "outdated"
+                ? "检测到 Windows PowerShell 拦截 codex.ps1"
+                : "Windows PowerShell 脚本策略提示",
+            ),
+            h("p", { className: "muted small" }, psShim.message),
+            psShim.status === "outdated" &&
+              h(
+                "p",
+                { className: "muted small" },
+                "点击「安装 / 修复」将备份移除该 .ps1，使 PowerShell 直接调用同目录 codex.cmd（不修改系统执行策略）。",
+              ),
+          );
+        }
+        return null;
+      })(),
     h("details", { key: installAgent, className: "setup-details" },
       h("summary", null, h("span", { className: "collapsed" }, "展开安装详情"), h("span", { className: "expanded" }, "收起安装详情")),
       h(
@@ -100,7 +171,7 @@ export function renderInstallDrawer(ctx: InstallDrawerContext) {
           ? "为 Claude 一次配好接入：通知 Skill 与 create-agent-notify（创建和安装 Agent 接力 Skill）默认必装；另含 channel（把消息送进开在终端里的会话）。已正常的项不会改动，修改前自动备份。"
           : installAgent === "agy"
             ? "为 Antigravity 一次配好接入（兼容 macOS 与 Windows）：通知 Skill 与 create-agent-notify 默认必装，写入 ~/.gemini/config/skills；同时写入桌面桥接 Sidecar 配置。已正常的项不会改动，修改前自动备份。"
-            : "为 Codex 一次配好接入：通知 Skill 与 create-agent-notify（创建和安装 Agent 接力 Skill）默认必装。订阅可选择已有桌面或 CLI 会话，不需要 channel。已正常的项不会改动，修改前自动备份。",
+            : "为 Codex 一次配好接入：通知 Skill 与 create-agent-notify（创建和安装 Agent 接力 Skill）默认必装；若仅装了 Codex Desktop、缺少独立 CLI，首次安装默认执行 npm install -g @openai/codex；Windows 上若 PowerShell 策略拦截 codex.ps1，会自动备份移除 .ps1 以解析到 codex.cmd。订阅可选择已有桌面或 CLI 会话，不需要 channel。已正常的项不会改动，修改前自动备份。",
       ),
       h(
         "p",

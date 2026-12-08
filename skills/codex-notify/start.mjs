@@ -356,16 +356,26 @@ export function resolveCliSpawn(agent, env = process.env, home = homedir(), plat
     }
     const fallbacks = agent === 'agy'
       ? [...(env.LOCALAPPDATA ? [join(env.LOCALAPPDATA, 'agy', 'bin', 'agy.exe')] : []), join(home, 'AppData', 'Local', 'agy', 'bin', 'agy.exe')]
-      : [];
-    for (const candidate of fallbacks) if (existsSync(candidate)) return { command: candidate, prefixArgs: [] };
+      : agent === 'codex'
+        ? [join(env.APPDATA || join(home, 'AppData', 'Roaming'), 'npm', 'codex.cmd')]
+        : [];
+    for (const candidate of fallbacks) {
+      if (existsSync(candidate)) {
+        const resolved = toSpec(candidate);
+        if (resolved) return resolved;
+      }
+    }
     return { command: `${agent}.exe`, prefixArgs: [] };
   }
-  if (agent === 'agy') {
+  if (agent === 'agy' || agent === 'codex') {
     for (const dir of pathDirs) {
-      const candidate = join(dir, 'agy');
+      const candidate = join(dir, agent);
       if (existsSync(candidate)) return { command: candidate, prefixArgs: [] };
     }
-    for (const candidate of [join(home, '.local', 'bin', 'agy'), '/opt/homebrew/bin/agy', '/usr/local/bin/agy']) {
+    const posixFallbacks = agent === 'agy'
+      ? [join(home, '.local', 'bin', 'agy'), '/opt/homebrew/bin/agy', '/usr/local/bin/agy']
+      : [join(home, '.local', 'bin', 'codex'), join(home, '.npm-global', 'bin', 'codex'), '/opt/homebrew/bin/codex', '/usr/local/bin/codex'];
+    for (const candidate of posixFallbacks) {
       if (existsSync(candidate)) return { command: candidate, prefixArgs: [] };
     }
   }

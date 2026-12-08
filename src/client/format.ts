@@ -259,6 +259,7 @@ export const SETUP_OVERALL: Record<string, string> = {
 export const SETUP_ITEM: Record<string, string> = {
   claude: "Claude 命令",
   codex: "Codex 命令",
+  codex_ps_shim: "PowerShell 脚本兼容",
   agy: "Antigravity 环境",
   agy_sidecar_server: "桥接 Sidecar 程序",
   agy_sidecar: "桥接 Sidecar 配置",
