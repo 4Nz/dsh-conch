@@ -438,3 +438,77 @@ test('后台沙箱默认不勾选，仅安装提交勾选值和自检版本', as
   assert.equal(installs[1].enable_agy_sandbox, true);
   assert.equal(installs[1].agy_sandbox_revision, 'latest');
 });
+
+test('前置安装抽屉：Antigravity 直接展示 Automations 开启提示与示意图，Codex 展示 CLI 默认安装与 PowerShell 提示', async () => {
+  let mode = 'agy_offline';
+  const rpc = {
+    async call(_channel, method, args) {
+      const endpoint = method.split('/').at(-1);
+      if (endpoint === 'list') return { ok: true, value: { items: [] } };
+      if (endpoint === 'agents') return { ok: true, value: [] };
+      if (endpoint === 'setup_check') {
+        if (args.agent === 'agy') {
+          return {
+            ok: true,
+            value: {
+              overall: 'ok',
+              items: [],
+              sessions: { online: mode === 'agy_online' ? 1 : 0, need_restart: [] },
+              next_steps: [],
+            },
+          };
+        }
+        if (args.agent === 'codex') {
+          return {
+            ok: true,
+            value: mode === 'codex_missing'
+              ? { overall: 'needs_action', items: [{ key: 'codex', status: 'missing', message: '未检测到可用的 codex 命令' }], next_steps: [] }
+              : { overall: 'needs_action', items: [{ key: 'codex', status: 'ok', message: 'Codex 0.174.0' }, { key: 'codex_ps_shim', status: 'outdated', message: 'PowerShell 拦截了 codex.ps1' }], next_steps: [] },
+          };
+        }
+      }
+      return { ok: true, value: { overall: 'ok', items: [], next_steps: [] } };
+    },
+  };
+  const ui = clientHarness(rpc);
+  let tree = ui.render();
+  await ui.flush();
+  tree = ui.render();
+  ui.nodes(tree).find(n => n.type === 'button' && n.children.includes('前置安装接入')).props.onClick();
+  tree = ui.render();
+  await ui.flush();
+  tree = ui.render();
+
+  const agentSelect = () => ui.nodes(ui.nodes(tree).find(n => n.type === 'label' && n.children.includes('Agent'))).find(n => n.type === 'select');
+
+  // 切换到 Antigravity，直接可见 Automations 提示卡片与内联 PNG 示意图
+  agentSelect().props.onChange({ target: { value: 'agy' } });
+  tree = ui.render();
+  await ui.flush();
+  tree = ui.render();
+  const agyGuide = ui.nodes(tree).find(n => n.props?.['data-dsh-part'] === 'agy-automations-guide');
+  assert.ok(agyGuide, '应展示 Antigravity Automations 提示');
+  const agyText = ui.nodes(agyGuide).flatMap(n => n.children.filter(c => typeof c === 'string')).join(' ');
+  assert.match(agyText, /Automations.*DSH Agent Relay Bridge/);
+  const img = ui.nodes(agyGuide).find(n => n.type === 'img');
+  assert.ok(img && typeof img.props.src === 'string' && img.props.src.startsWith('data:image/png;base64,'), '应附带内联 PNG 示意图');
+
+  // 切换到 Codex（CLI 缺失）：展示默认安装 CLI 提示，且主按钮可用
+  mode = 'codex_missing';
+  agentSelect().props.onChange({ target: { value: 'codex' } });
+  tree = ui.render();
+  await ui.flush();
+  tree = ui.render();
+  const codexGuide = ui.nodes(tree).find(n => n.props?.['data-dsh-part'] === 'codex-cli-guide');
+  assert.ok(codexGuide, 'Codex CLI 缺失时应展示默认安装提示');
+  const installBtn = ui.nodes(tree).find(n => n.type === 'button' && n.children.includes('安装 / 修复'));
+  assert.ok(installBtn && !installBtn.props.disabled, 'Codex CLI 缺失且可自动安装时「安装 / 修复」按钮应可点击');
+
+  // 切换到 Windows PowerShell 拦截态：展示 codex.ps1 拦截提示
+  mode = 'codex_ps_shim';
+  ui.nodes(tree).find(n => n.type === 'button' && n.children.includes('检查安装状态')).props.onClick();
+  await ui.flush();
+  tree = ui.render();
+  const psGuide = ui.nodes(tree).find(n => n.props?.['data-dsh-part'] === 'codex-ps-shim-guide');
+  assert.ok(psGuide, 'Windows PowerShell 拦截 codex.ps1 时应展示修复提示');
+});

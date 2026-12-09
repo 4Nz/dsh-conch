@@ -1,5 +1,13 @@
 import { agySandboxItem, type AgySandboxItem } from "./agy-sandbox.js";
 import { discoverNotifySkills, safeSkillFile, type NotifySkillEntry } from "./notify-skill-registry.js";
+import {
+  checkWindowsCodexPsShim,
+  createNpmCodexInstaller,
+  fixWindowsCodexPsShim,
+  type CodexInstaller,
+  type CodexPsShimItem,
+  type Ps1Probe,
+} from "./codex-cli-setup.js";
 import { chmodSync, copyFileSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { basename, dirname, join } from "node:path";
@@ -10,6 +18,9 @@ import { createResolvedRunner, type ClaudeRunner } from "../adapters/claude/runn
 import type { ChannelCredentialService, NotificationCredentialService } from "./credentials.js";
 import type { ClaudeChannelService, ListClaudeAgents } from "./claude-channel.js";
 import type { AgyBridgeService } from "./agy-bridge.js";
+import {
+  detectCodexDesktop,
+} from "../adapters/codex/cli.js";
 import {
   AGY_SIDECAR_DISPLAY_NAME,
   detectAgyDesktopBinary,
@@ -175,6 +186,10 @@ export function createSetupService({
   channelCredentials,
   notificationCredentials,
   codexRunner,
+  codexInstaller,
+  allowStandardNpmFallback = false,
+  onCodexPrefix,
+  probePowerShell,
   agyRunner,
   agyBridge,
   agyBridgeCredentials,
@@ -199,6 +214,10 @@ export function createSetupService({
   channelCredentials: Pick<ChannelCredentialService, "reset" | "verify">;
   notificationCredentials: Pick<NotificationCredentialService, "ensure" | "status">;
   codexRunner: ClaudeRunner;
+  codexInstaller?: CodexInstaller;
+  allowStandardNpmFallback?: boolean;
+  onCodexPrefix?: (prefix: string) => void;
+  probePowerShell?: Ps1Probe;
   agyRunner?: ClaudeRunner;
   agyBridge?: Pick<AgyBridgeService, "registrations">;
   agyBridgeCredentials?: Pick<ChannelCredentialService, "reset" | "verify">;
@@ -220,6 +239,17 @@ export function createSetupService({
 }) {
   const resolvedNodePath = nodePath ?? resolveNodeExecutable({ env, platform, existsFile });
   const electronRunAsNode = needsElectronRunAsNode(resolvedNodePath, { env, platform });
+  const resolvedCodexInstaller =
+    codexInstaller ??
+    createNpmCodexInstaller({
+      env,
+      platform,
+      nodePath: resolvedNodePath,
+      existsFile,
+      includeStandardFallbacks: allowStandardNpmFallback,
+      log,
+    });
+  let lastCodexNpmPrefix: string | null = null;
   const claudeDir = env.CLAUDE_CONFIG_DIR ?? join(homeDir, ".claude");
   const claudeJson = env.CLAUDE_CONFIG_DIR ? join(env.CLAUDE_CONFIG_DIR, ".claude.json") : join(homeDir, ".claude.json");
   const ruleFile = join(claudeDir, "agent-relay.md");
@@ -317,8 +347,37 @@ export function createSetupService({
   async function codexVersion(): Promise<{ item: SetupItem; version: string | null }> {
     const result = await codexExec(["--version"], 10_000);
     const version = result?.code === 0 ? (result.stdout.match(/\d+\.\d+\.\d+/)?.[0] ?? null) : null;
-    if (!version) return { version: null, item: { key: "codex", status: "unavailable", message: "未找到可用的 codex 命令，请先安装 Codex CLI" } };
-    return { version, item: { key: "codex", status: "ok", message: `Codex ${version}` } };
+    if (version) return { version, item: { key: "codex", status: "ok", message: `Codex ${version}` } };
+    if (resolvedCodexInstaller.available) {
+      const hasDesktop = detectCodexDesktop({ env, platform, homeDir, existsFile });
+      return {
+        version: null,
+        item: {
+          key: "codex",
+          status: "missing",
+          message: hasDesktop
+            ? "已检测到 Codex 桌面端，但未安装独立 codex CLI；点击「安装 / 修复」将默认全局安装 @openai/codex"
+            : "未检测到可用的 codex 命令；点击「安装 / 修复」将默认执行 npm install -g @openai/codex 安装",
+        },
+      };
+    }
+    return { version: null, item: { key: "codex", status: "unavailable", message: "未找到可用的 codex 命令，请先安装 Codex CLI" } };
+  }
+  async function codexPsShimCheck(): Promise<CodexPsShimItem | null> {
+    return checkWindowsCodexPsShim({
+      env,
+      platform,
+      homeDir,
+      npmPrefix: lastCodexNpmPrefix,
+      existsFile,
+      readFile: read,
+      probePs1: probePowerShell,
+    });
+  }
+  function fixCodexPsShim(item: CodexPsShimItem): SetupItem {
+    if (!item.ps1Path || !item.cmdPath) return { key: item.key, status: item.status, action: "none", message: item.message };
+    const result = fixWindowsCodexPsShim({ ps1Path: item.ps1Path, cmdPath: item.cmdPath, now });
+    return { key: result.key, status: result.status, action: result.action, message: result.message, ...(result.backup ? { backup: result.backup } : {}) };
   }
   async function agyVersion(): Promise<{ item: SetupItem; version: string | null }> {
     const result = await agyExec(["--version"], 10_000);
@@ -685,6 +744,10 @@ export function createSetupService({
     const { item: codex, version } = await codexVersion();
     const items: SetupItem[] = [codex];
     const blocking = codex.status === "unavailable";
+    if (codex.status === "ok" && platform === "win32") {
+      const psShim = await codexPsShimCheck();
+      if (psShim) items.push({ key: psShim.key, status: psShim.status, message: psShim.message });
+    }
     const server = pushServerItem();
     if (server) items.push(server);
     // 通知 Skill 与通知凭证都是文件级检查，不依赖 codex 命令，始终展示。
@@ -730,7 +793,12 @@ export function createSetupService({
     if (report.agent === "claude" && !blocking && changed) steps.push("建议运行一次连通测试，确认消息能送进会话");
     if (report.agent === "agy" && !blocking && (report.sessions?.online ?? 0) === 0) {
       steps.push(
-        `如需从外部 Agent 或 DSH 向 Antigravity 桌面已有会话发送消息，请在 Antigravity 的 Automations（Sidecars）面板中启用「${AGY_SIDECAR_DISPLAY_NAME}」（主动通知与历史订阅无需启用即可使用）`,
+        `如需从外部 Agent 或 DSH 向 Antigravity 桌面已有会话发送消息或创建桌面可见会话，请在 Antigravity 的 Automations（Sidecars）面板中打开「${AGY_SIDECAR_DISPLAY_NAME}」开关（主动通知与历史订阅无需开启即可使用）`,
+      );
+    }
+    if (report.agent === "codex" && !blocking && platform === "win32" && report.items.some((i) => i.key === "codex_ps_shim")) {
+      steps.push(
+        "Windows PowerShell 下若后续通过 npm 升级 Codex CLI 重新生成了 codex.ps1 导致拦截报错（PSSecurityException），可再次点击「安装 / 修复」备份移除 .ps1，或在终端显式运行 codex.cmd",
       );
     }
     report.next_steps = steps;
@@ -861,6 +929,10 @@ export function createSetupService({
         else if (selected.includes(item.key)) fixed = fixRegistered(agent, item, item.key);
         else if (agent === "agy" && item.key === "agy_sidecar") fixed = fixAgySidecar(item);
         else if (agent === "agy" && item.key === "agy_credential") fixed = fixAgyToken(item);
+        else if (agent === "codex" && item.key === "codex_ps_shim") {
+          const liveShim = await codexPsShimCheck();
+          if (liveShim && liveShim.status === "outdated") fixed = fixCodexPsShim(liveShim);
+        }
         else if (agent === "claude" && item.key === "mcp") fixed = await fixMcp(item);
         else if (agent === "claude" && item.key === "credential") fixed = fixToken(item);
         else if (agent === "claude" && item.key === "rule") fixed = fixRule(item);
@@ -1014,14 +1086,46 @@ export function createSetupService({
 
   async function installBase(agent: Agent, selected: string[]): Promise<SetupReport> {
     if (agent === "codex") {
-      const { item: codex, version } = await codexVersion();
+      let { item: codex, version } = await codexVersion();
+      let codexAction: SetupItem["action"] = "skipped";
+      if (codex.status === "missing" && resolvedCodexInstaller.available) {
+        const installed = await resolvedCodexInstaller.install();
+        if (installed.ok) {
+          if (installed.prefix) {
+            lastCodexNpmPrefix = installed.prefix;
+            onCodexPrefix?.(installed.prefix);
+          }
+          const verified = await codexVersion();
+          if (verified.item.status === "ok") {
+            codex = { ...verified.item, message: `已自动安装 Codex CLI（${verified.version ?? "已就绪"}）` };
+            version = verified.version;
+            codexAction = "installed";
+          } else {
+            codex = {
+              key: "codex",
+              status: "unavailable",
+              message: "已执行 npm install -g @openai/codex，但仍未检测到可用的 codex 命令；请重启 DSH 或将 npm 全局目录加入 PATH 后重试",
+            };
+            codexAction = "none";
+          }
+        } else {
+          codex = { key: "codex", status: "unavailable", message: installed.message };
+          codexAction = "none";
+        }
+      } else if (codex.status !== "ok") {
+        codexAction = "none";
+      }
       const skill = skillItem("codex");
       const notification = notificationItem();
       const blocking = codex.status === "unavailable";
-      // Codex 命令是环境探测，不可安装；通知 Skill 缺失或需更新时直接写文件，blocking 时不做改动。
-      const items: SetupItem[] = [
-        codex.status === "ok" ? { ...codex, action: "skipped" as const } : { ...codex, action: "none" as const },
-      ];
+      const items: SetupItem[] = [{ ...codex, action: codexAction }];
+      if (!blocking && platform === "win32") {
+        const psShim = await codexPsShimCheck();
+        if (psShim) {
+          if (psShim.status === "outdated") items.push(fixCodexPsShim(psShim));
+          else items.push({ key: psShim.key, status: psShim.status, action: psShim.status === "ok" ? "skipped" : "none", message: psShim.message });
+        }
+      }
       const server = pushServerItem();
       if (server) items.push({ ...server, action: server.status === "ok" ? "skipped" : "none" });
       // 通知凭证是纯文件操作，与命令是否可用无关，始终确保生成。
