@@ -256,6 +256,7 @@ claude agents --json
 claude mcp list
 claude --version
 claude -p '带 空格的提示词'
+DSH_AGENT_RELAY_DISABLE_CHANNEL=1 claude --resume bypass-session
 `, "relay-test", rc], { env: { ...process.env, PATH: root }, encoding: "utf8" });
     assert.equal(result.status, 0, result.stderr);
     const channel = ["--dangerously-load-development-channels", "server:agent-relay"];
@@ -266,6 +267,7 @@ claude -p '带 空格的提示词'
       [...channel, "--continue"],
       [...channel, "带 空格的提示词", "--model", "sonnet"],
       ["agents", "--json"], ["mcp", "list"], ["--version"], ["-p", "带 空格的提示词"],
+      ["--resume", "bypass-session"],
     ]);
   });
 }
@@ -286,7 +288,7 @@ test("旧版本内容识别为 outdated 并备份后更新", async (t) => {
   const { service, files } = fixture(t);
   await service.install("claude");
   writeFileSync(files.rule, "<!-- agent-relay-rule v0 -->\n旧规则\n");
-  writeFileSync(files.zshrc, "alias ll=ls\n" + shellBlock().replace("agent-relay v1", "agent-relay v0").replace("claude()", "claude ()"));
+  writeFileSync(files.zshrc, "alias ll=ls\n" + shellBlock().replace(/agent-relay v\d+/, "agent-relay v0").replace("claude()", "claude ()"));
   const check = byKey(await service.check("claude"));
   assert.equal(check.rule.status, "outdated");
   assert.equal(check.shell.status, "outdated");
@@ -321,7 +323,8 @@ test("不支持 channel 时只提示版本，不做改动，原始输出写日�
   assert.equal(report.overall, "unavailable");
   const flag = byKey(report).channel_flag;
   assert.equal(flag.status, "unavailable");
-  assert.equal(flag.message, "当前版本 Claude（2.1.311）不支持 channel");
+  assert.match(flag.message, /当前版本 Claude（2\.1\.311）不支持/);
+  assert.match(flag.message, /DSH_AGENT_RELAY_DISABLE_CHANNEL=1/);
   assert.equal(existsSync(files.rule), false);
   assert.equal(existsSync(files.zshrc), false);
   assert.ok(logs.some((x) => /unknown option/.test(x)));

@@ -1,0 +1,266 @@
+import type {
+  AdapterCapabilities,
+  SessionInfo,
+  Snapshot,
+} from "../adapters/types.js";
+import type {
+  Agent,
+  Notification,
+  PageCursor,
+  Subscription,
+} from "../storage/types.js";
+
+export type {
+  AdapterCapabilities,
+  Agent,
+  PageCursor,
+  SessionInfo,
+  Snapshot,
+};
+
+export interface BridgeBatch {
+  watch_context: string | null;
+  recovery_schedule_id: string | null;
+  suspended_state: string | null;
+  dsh_session_id: string | null;
+  id: string;
+  bridge_id: string;
+  subscription_id: string | null;
+  version: number;
+  state: string;
+  attempts: number;
+  retry_at: number | null;
+  created_at: number;
+  error: string | null;
+}
+
+export interface NotifySkillEntry {
+  name: string;
+  label: string;
+  target_agent: string;
+  files: string[];
+  available: boolean;
+  reason: string | null;
+}
+
+export type SetupItemStatus =
+  | "ok"
+  | "missing"
+  | "outdated"
+  | "conflict"
+  | "unavailable";
+
+export interface SetupItem {
+  key: string;
+  status: SetupItemStatus;
+  action?: "skipped" | "installed" | "updated" | "removed" | "none";
+  message: string;
+  backup?: string;
+}
+
+export interface AgySandboxItem extends SetupItem {
+  path: string;
+  revision?: string;
+}
+
+export interface SetupReport {
+  agent: Agent;
+  overall: "ok" | "changed" | "needs_action" | "unavailable";
+  version: string | null;
+  items: SetupItem[];
+  agy_sandbox?: AgySandboxItem;
+  optional_skills?: NotifySkillEntry[];
+  installed_optional_skills?: string[];
+  sessions?: { online: number; need_restart: string[] };
+  next_steps: string[];
+}
+
+export interface SetupAgentOverview {
+  agent: Agent;
+  configured: boolean;
+  overall: SetupReport["overall"];
+  version: string | null;
+  installed_optional_skills: string[];
+  outdated: SetupItem[];
+  missing: SetupItem[];
+  conflict: SetupItem[];
+  updated_items: string[];
+  next_steps: string[];
+}
+
+export interface SetupOverview {
+  plugin_version: string;
+  previous_version: string | null;
+  upgraded: boolean;
+  dismissed: boolean;
+  first_time: boolean;
+  auto_synced_count: number;
+  needs_attention: boolean;
+  show_banner: boolean;
+  checked_at: number;
+  agents: SetupAgentOverview[];
+}
+
+export type ProbeState =
+  | { status: "idle" }
+  | { status: "waiting"; started_at: number; instructions: string[] }
+  | { status: "acked"; started_at: number; finished_at: number; message: string }
+  | { status: "failed"; started_at: number; finished_at: number; message: string };
+
+export type RelayCall = <T = any>(
+  endpoint: string,
+  payload?: unknown,
+) => Promise<T>;
+
+export interface AgentCapabilityItem {
+  agent: string;
+  capabilities: Partial<AdapterCapabilities>;
+}
+
+export interface DshSessionOption {
+  id: string;
+  title: string;
+}
+
+export interface SubscriptionView extends Subscription {
+  kind?: "subscription";
+  muted: boolean;
+  pending_events: number;
+  decision_batch: BridgeBatch | null;
+  notification?: Notification | null;
+}
+
+export interface RouteView {
+  id: string;
+  kind: "route";
+  agent: string;
+  external_session_id: string;
+  dsh_session_id: string | null;
+  muted: boolean;
+  subscription: SubscriptionView | null;
+  pending_events: number;
+  decision_batch: BridgeBatch | null;
+}
+
+export type PanelTarget = SubscriptionView | RouteView;
+
+export interface SnapshotState {
+  agent: string;
+  external_session_id: string;
+  value: Snapshot;
+}
+
+export interface SubscribePayload {
+  type?: "poll" | "push";
+  agent: string;
+  external_session_id: string;
+  dsh_session_id?: string;
+  topic?: string;
+  max_consecutive_failures?: number;
+}
+
+export interface ConflictState {
+  current: SubscriptionView;
+  payload: SubscribePayload;
+  paused?: boolean;
+}
+
+export interface BridgeEventItem {
+  id: string;
+  seq?: number;
+  sequence?: number;
+  kind: string;
+  body: string;
+  created_at?: number;
+}
+
+export interface RecoveredBatch {
+  status: string;
+  batch_id?: string;
+  decision_version?: number;
+  events?: BridgeEventItem[];
+  topic?: string | null;
+  [key: string]: unknown;
+}
+
+export function isLockConflictError(error: unknown): boolean {
+  return (
+    typeof error === "object" &&
+    error !== null &&
+    (error as { code?: unknown }).code === "runtime_lock_conflict"
+  );
+}
+
+export function hasCapability(
+  capabilities: readonly AgentCapabilityItem[],
+  agent: string,
+  key: keyof AdapterCapabilities,
+): boolean {
+  return (
+    capabilities.find((item) => item.agent === agent)?.capabilities?.[key] ===
+    true
+  );
+}
+
+export function canSendToTarget(
+  capabilities: readonly AgentCapabilityItem[],
+  snapshot: SnapshotState | null,
+  sub: Pick<PanelTarget, "agent" | "external_session_id">,
+): boolean {
+  if (!hasCapability(capabilities, sub.agent, "sendMessage")) return false;
+  if (sub.agent !== "codex" && sub.agent !== "agy") return true;
+  return (
+    snapshot?.agent === sub.agent &&
+    snapshot?.external_session_id === sub.external_session_id &&
+    snapshot.value.send_allowed === true
+  );
+}
+
+export function sendDisabledReason(
+  snapshot: SnapshotState | null,
+  sub: Pick<PanelTarget, "agent" | "external_session_id">,
+): string {
+  if (sub.agent !== "codex" && sub.agent !== "agy")
+    return "该 Agent 不支持发送消息或能力尚未加载";
+  return snapshot?.external_session_id === sub.external_session_id
+    ? snapshot.value.send_reason || "请查阅最新状态后发送"
+    : "请先查阅会话，核对是否支持发送";
+}
+
+export function pickPreferredInstallAgent(
+  overview: SetupOverview | null,
+  preferred?: string,
+): string {
+  if (preferred) return preferred;
+  return (
+    overview?.agents?.find(
+      (a) =>
+        a.configured &&
+        (a.outdated.length > 0 ||
+          a.missing.length > 0 ||
+          a.conflict.length > 0 ||
+          a.overall === "unavailable"),
+    )?.agent ?? "claude"
+  );
+}
+
+export function summarizeSetupAgent(a: SetupAgentOverview): {
+  parts: string[];
+  tone: "error" | "warn" | "muted";
+} {
+  const parts: string[] = [];
+  if (a.updated_items?.length) parts.push(`已自动更新 ${a.updated_items.length} 项`);
+  if (a.outdated?.length) parts.push(`${a.outdated.length} 项待更新`);
+  if (a.missing?.length) parts.push(`${a.missing.length} 项待补齐`);
+  if (a.conflict?.length)
+    parts.push(`${a.conflict.length} 项有人工改动冲突（未自动覆盖）`);
+  if (!parts.length)
+    parts.push(a.overall === "unavailable" ? "环境不可用" : "全部就绪");
+  const tone =
+    a.conflict?.length || a.overall === "unavailable"
+      ? "error"
+      : a.outdated?.length || a.missing?.length
+        ? "warn"
+        : "muted";
+  return { parts, tone };
+}

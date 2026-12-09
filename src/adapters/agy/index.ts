@@ -251,9 +251,16 @@ export function createAgyAdapter(options: AgyAdapterOptions = {}): AgentAdapter 
       }
       return records;
     } catch (error) {
+      const detail = error instanceof Error ? error.message : String(error);
+      if (/no such (table|column)/i.test(detail)) {
+        throw new AdapterError(
+          "schema_incompatible",
+          `检测到本机 Antigravity 会话索引表结构已变更，请升级插件后重试（${detail}）`,
+        );
+      }
       throw new AdapterError(
         "unavailable",
-        `无法读取 Antigravity 会话索引：${error instanceof Error ? error.message : String(error)}`,
+        `无法读取 Antigravity 会话索引：${detail}`,
       );
     } finally {
       db?.close();

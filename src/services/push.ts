@@ -59,9 +59,12 @@ export interface PushHandlerOptions {
   createSession: (subscription: Subscription) => Promise<string>;
   drain: () => Promise<unknown>;
   requireReady: (agent: Agent) => Promise<void>;
+  isSupportedAgent?: (agent: string) => boolean;
   now?: () => number;
   newId?: () => string;
 }
+
+const DEFAULT_SUPPORTED_AGENTS = new Set<string>(["claude", "codex", "agy"]);
 
 export function createPushHandler({
   credentials,
@@ -71,6 +74,7 @@ export function createPushHandler({
   createSubscription,
   drain,
   requireReady,
+  isSupportedAgent = (agent: string) => DEFAULT_SUPPORTED_AGENTS.has(agent),
   now = Date.now,
   newId = randomUUID,
 }: PushHandlerOptions) {
@@ -157,7 +161,8 @@ export function createPushHandler({
       (typeof input.request_id !== "string" ||
         !input.request_id.trim() ||
         input.request_id.length > 500 ||
-        (input.agent !== "claude" && input.agent !== "codex" && input.agent !== "agy") ||
+        typeof input.agent !== "string" ||
+        !isSupportedAgent(input.agent) ||
         typeof input.external_session_id !== "string" ||
         !input.external_session_id.trim())
     )
@@ -223,6 +228,14 @@ export function createPushHandler({
         );
       }
     }
+    return handleLegacyPush(input, direct);
+  };
+
+  // 兼容无 bridge 的旧测试模式；生产环境始终经 bridge 处理，不写入旧通知表。
+  async function handleLegacyPush(
+    input: Record<string, unknown>,
+    direct: boolean,
+  ): Promise<Response> {
     const subscriptionId = direct
       ? `push:${input.request_id as string}`
       : (input.subscription_id as string);
@@ -290,7 +303,7 @@ export function createPushHandler({
         subscription_id: subscription.id,
         source: "push",
         result: input.result as Result,
-        summary: input.summary,
+        summary: input.summary as string,
         external_ref: (input.external_ref as string | null | undefined) ?? null,
       },
       now: now(),
@@ -305,7 +318,7 @@ export function createPushHandler({
       },
       { status: 202 },
     );
-  };
+  }
 }
 
 export const NOTIFICATION_PATH = "/api/agent-relay/notifications";

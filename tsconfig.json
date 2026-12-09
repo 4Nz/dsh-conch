@@ -18,6 +18,9 @@
     "src/client/drawer.ts",
     "src/client/notifications.ts",
     "src/client/install-drawer.ts",
-    "src/client/panel-drawers.ts"
+    "src/client/panel-drawers.ts",
+    "src/client/use-create-drawer.ts",
+    "src/client/use-detail-drawer.ts",
+    "src/client/use-setup-drawer.ts"
   ]
 }

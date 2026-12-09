@@ -4,6 +4,8 @@ import type { AdapterCapabilities, AgentAdapter } from "./types.js";
 
 export interface AdapterRegistry {
   get(agent: Agent): AgentAdapter;
+  has(agent: string): agent is Agent;
+  ids(): Agent[];
   list(): { agent: Agent; capabilities: AdapterCapabilities }[];
 }
 
@@ -22,6 +24,10 @@ export function createAdapterRegistry(adapters: AgentAdapter[]): AdapterRegistry
         throw new AdapterError("invalid_input", `暂不支持 Agent：${agent}`);
       return adapter;
     },
+    has(agent): agent is Agent {
+      return map.has(agent as Agent);
+    },
+    ids: () => [...map.keys()],
     list: () =>
       [...map.values()].map((a) => ({
         agent: a.agent,

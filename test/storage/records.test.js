@@ -27,7 +27,8 @@ test("订阅默认值、非法输入及 SQL 约束", (t) => {
     null,
   );
   for (const sql of [
-    "UPDATE relay_subscription SET agent='bad'",
+    "UPDATE relay_subscription SET agent=''",
+    "UPDATE relay_subscription SET agent='BAD AGENT'",
     "UPDATE relay_subscription SET status='ended'",
     "UPDATE relay_subscription SET check_interval_seconds=NULL WHERE type='poll'",
     "UPDATE relay_subscription SET check_interval_seconds=60 WHERE type='push'",

@@ -44,19 +44,8 @@ import {
 } from "./services/credentials.js";
 import { createPushHandler, createPushServer } from "./services/push.js";
 import { createClaudeChannelService } from "./services/claude-channel.js";
-import { createProviderRegistry } from "./providers/registry.js";
-import { createDoubaoProvider } from "./providers/doubao/index.js";
-import { createDoubaoHttpTransport, probeDoubaoAccount } from "./providers/doubao/transport.js";
-import { createDoubaoCredentialStore } from "./providers/doubao/credentials.js";
-import { createDoubaoBrowserLogin } from "./providers/doubao/browser-login.js";
-import { createDoubaoAccess } from "./providers/doubao/access.js";
-import { createTeamRelayService } from "./services/team-relay/index.js";
-import { createTeamSettingsStore } from "./services/team-relay/settings.js";
-import { createTeamAgentInspector } from "./services/team-relay/agents.js";
-import { createTeamDispatcher } from "./services/team-relay/dispatch.js";
-import { createTeamExecutor } from "./services/team-relay/execute.js";
+import { createTeamRelayBootstrap } from "./services/team-relay/bootstrap.js";
 import type {} from "./team-mode.js";
-import { connectCodexDaemon } from "./adapters/codex/reader.js";
 import { createChannelRoutes } from "./services/channel-http.js";
 import { createMessageRoutes } from "./services/message-http.js";
 import { createClaudeAgentList } from "./adapters/claude/agents.js";
@@ -294,34 +283,15 @@ function startFullRuntime(
     codex,
     agy,
   ]);
-  const doubaoDirectory = join(dataDir, "doubao");
-  const doubaoCredentials = createDoubaoCredentialStore(doubaoDirectory);
-  const doubaoAccess = createDoubaoAccess({
-    store: doubaoCredentials,
-    login: createDoubaoBrowserLogin(doubaoDirectory),
-    probe: probeDoubaoAccount,
+  const teamBootstrap = createTeamRelayBootstrap({
+    dataDir,
+    store: store.teamRelay,
+    adapters,
+    codex,
+    claudeRunner,
   });
-  const providers = createProviderRegistry([createDoubaoProvider({
-      transport: createDoubaoHttpTransport({ credentials: doubaoCredentials }),
-    })]);
-  const teamRelay = createTeamRelayService({
-    providers,
-    doubao: doubaoAccess,
-    sessionTargets: adapters
-      .list()
-      .map((item) => item.agent)
-      .filter((id) => id === "claude" || id === "codex"),
-    settingsStore: createTeamSettingsStore(join(dataDir, "team-relay-settings.json")),
-    inspectAgents: createTeamAgentInspector({
-      doubaoStatus: doubaoAccess.status,
-      runClaude: claudeRunner,
-      connectCodex: () => connectCodexDaemon({ timeoutMs: 5000 }),
-    }),
-  });
-  const teamExecutor = createTeamExecutor({ providers, codex, runClaude: claudeRunner });
-  const teamDispatcher = createTeamDispatcher({store:store.teamRelay,preset:teamRelay.preset,
-    available:teamRelay.availableTargetIds,execute:teamExecutor.execute});
-  ctx.provide('teamRelayRuntime', {config:teamRelay,dispatcher:teamDispatcher});
+  const { teamRelay, dispatcher: teamDispatcher } = teamBootstrap;
+  ctx.provide("teamRelayRuntime", { config: teamRelay, dispatcher: teamDispatcher });
   const scheduler = createDshScheduler(host.schedule);
   const subscriptions = createSubscriptionService({
     store,
@@ -376,9 +346,18 @@ function startFullRuntime(
     transport: createDshDelivery(host, store.unread),
     createSession: createReceiveSession,
   });
+  // 生产环境全部通知经 bridge 投递；旧表排空后短路，避免每 30 秒空轮询旧表。
+  let legacyNotificationsDrained = false;
   const combinedNotifications = {
     drain: async () => {
-      await notifications.drain();
+      if (!legacyNotificationsDrained) {
+        if (notifications.hasPending()) {
+          await notifications.drain();
+        }
+        if (!notifications.hasPending()) {
+          legacyNotificationsDrained = true;
+        }
+      }
       await bridge.drain();
     },
   };
@@ -408,8 +387,7 @@ function startFullRuntime(
     onError: (error) =>
       ctx.logger.warn("[agent-relay] reconciliation failed: %s", error),
     beforeClose: async () => {
-      teamDispatcher.stop();
-      teamExecutor.stop();
+      teamBootstrap.stop();
       await Promise.allSettled([...operations]);
       await titleSync.drain();
 
@@ -449,6 +427,7 @@ function startFullRuntime(
       }),
     drain: () => notifications.drain(),
     requireReady: (agent) => setup.requireReady(agent),
+    isSupportedAgent: (agent) => adapters.has(agent),
   });
   const pushServer = createPushServer({
     handler: pushHandler,
@@ -462,13 +441,11 @@ function startFullRuntime(
   getPushStatus = () => pushServer.status();
   const stopChannel = channel.start();
   const stop = async () => {
-    teamDispatcher.stop();
-    teamExecutor.stop();
+    teamBootstrap.stop();
     stopCleanup();
     stopChannel();
     channel.dispose();
     agyBridge.dispose();
-    doubaoAccess.dispose();
     try {
       await pushServer.stop().catch(() => {});
       await runtime.stop();
@@ -477,7 +454,7 @@ function startFullRuntime(
     }
   };
   try {
-    registerTools(ctx, store, relay, teamRelay, agentAliases);
+    registerTools(ctx, store, relay, teamRelay, agentAliases, adapters);
     stopCleanup = startHistoryCleanup({
       store,
       dataDir,
