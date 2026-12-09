@@ -62,6 +62,7 @@ export const endpoints = [
   "setup_overview",
   "setup_sync",
   "setup_dismiss_notice",
+  "runtime_retry",
   "list",
   "notify_poll",
   "unread",
@@ -376,6 +377,10 @@ export function createRelayService({
             else if (endpoint === "setup_sync")
               value = await setup.syncConfigured();
             else value = await setup.dismissNotice();
+            break;
+          }
+          case "runtime_retry": {
+            value = { active: true };
             break;
           }
           case "create_session": {

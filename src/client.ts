@@ -83,6 +83,8 @@ export function AgentRelayPanel({ rpc, openSession }: PanelProps) {
   const [setupReport, setSetupReport] = useState<any>(null);
   const [setupOverview, setSetupOverview] = useState<any>(null);
   const [setupSyncBusy, setSetupSyncBusy] = useState(false);
+  const [lockConflict, setLockConflict] = useState(false);
+  const [retryingLock, setRetryingLock] = useState(false);
   const [probe, setProbe] = useState<any>(null);
   const [installError, setInstallError] = useState("");
   const [setupMessage, setSetupMessage] = useState("");
@@ -103,6 +105,11 @@ export function AgentRelayPanel({ rpc, openSession }: PanelProps) {
     setInspecting(false);
     setDrawer("");
   };
+
+  const isLockConflictError = (e: unknown) =>
+    typeof e === "object" &&
+    e !== null &&
+    (e as { code?: unknown }).code === "runtime_lock_conflict";
 
   async function call(endpoint: string, payload: unknown = {}) {
     const response = await rpc.call("/api", `agent-relay/${endpoint}`, payload);
@@ -146,10 +153,14 @@ export function AgentRelayPanel({ rpc, openSession }: PanelProps) {
       if (version === revision.current) {
         setItems(result.items);
         setNext(result.next_cursor);
+        setLockConflict(false);
         setError("");
       }
     } catch (e) {
-      if (version === revision.current) setError((e as Error).message);
+      if (version === revision.current) {
+        if (isLockConflictError(e)) setLockConflict(true);
+        setError((e as Error).message);
+      }
     } finally {
       if (version === revision.current) setLoading(false);
     }
@@ -225,9 +236,38 @@ export function AgentRelayPanel({ rpc, openSession }: PanelProps) {
   }, [creating, agent, candidateRevision]);
 
   useEffect(() => {
-    void call("agents").then(setCapabilities).catch((e) => setError(e.message));
+    void call("agents")
+      .then((value) => {
+        setLockConflict(false);
+        setCapabilities(value);
+      })
+      .catch((e) => {
+        if (isLockConflictError(e)) setLockConflict(true);
+        setError(e.message);
+      });
     void call("setup_overview", {}).then(setSetupOverview).catch(() => {});
   }, []);
+
+  async function retryRuntime() {
+    setRetryingLock(true);
+    setError("");
+    setNotice("");
+    try {
+      await call("runtime_retry", {});
+      setLockConflict(false);
+      setNotice("已连接当前 DSH 实例。");
+      void call("agents")
+        .then(setCapabilities)
+        .catch((e) => setError((e as Error).message));
+      void refreshSetupOverview(true);
+      setRefreshVersion((v) => v + 1);
+    } catch (e) {
+      if (isLockConflictError(e)) setLockConflict(true);
+      setError((e as Error).message);
+    } finally {
+      setRetryingLock(false);
+    }
+  }
 
   function emitSetupUpdated() {
     if (typeof window !== "undefined" && typeof window.dispatchEvent === "function" && typeof Event === "function") {
@@ -939,6 +979,7 @@ export function AgentRelayPanel({ rpc, openSession }: PanelProps) {
         h(
           "button",
           {
+            disabled: lockConflict || retryingLock,
             onClick: () => openInstallDrawer(),
           },
           setupOverview?.needs_attention ? "前置安装接入（需处理）" : "前置安装接入",
@@ -947,6 +988,7 @@ export function AgentRelayPanel({ rpc, openSession }: PanelProps) {
           "button",
           {
             className: "primary",
+            disabled: lockConflict || retryingLock,
             onClick: () => {
               setTopic("");
               setFailures("3");
@@ -962,7 +1004,35 @@ export function AgentRelayPanel({ rpc, openSession }: PanelProps) {
     h(
       "div",
       { className: "body" },
-      error && h("div", { className: "error", role: "alert" }, error),
+      lockConflict
+        ? h(
+            "section",
+            {
+              className: "setup-banner attention",
+              role: "alert",
+              "data-dsh-part": "lock-conflict-banner",
+            },
+            h("strong", null, error || "检测到另一个 DSH 实例正在运行，请先关闭后重试"),
+            h(
+              "p",
+              { className: "muted small" },
+              "同一数据目录同一时间仅支持运行一个海螺实例（例如 Web 版 dsh web 与桌面端不可同时启用）。关闭另一个实例后点击下方「重试」即可恢复，无需重装插件。",
+            ),
+            h(
+              "div",
+              { className: "row" },
+              h(
+                "button",
+                {
+                  className: "primary",
+                  disabled: retryingLock,
+                  onClick: () => void retryRuntime(),
+                },
+                retryingLock ? "正在重试…" : "重试",
+              ),
+            ),
+          )
+        : error && h("div", { className: "error", role: "alert" }, error),
       notice && h("div", { className: "notice", role: "status" }, notice),
       setupOverview?.show_banner && (() => {
         const configured = (setupOverview.agents ?? []).filter((a: any) => a.configured);
@@ -1108,8 +1178,11 @@ export function AgentRelayPanel({ rpc, openSession }: PanelProps) {
           ),
         h(
           "button",
-          { onClick: () => void refresh(), disabled: loading || busy },
-          loading ? "加载中…" : "刷新",
+          {
+            onClick: () => void (lockConflict ? retryRuntime() : refresh()),
+            disabled: loading || busy || retryingLock,
+          },
+          retryingLock ? "正在重试…" : loading ? "加载中…" : "刷新",
         ),
         h(
           "button",

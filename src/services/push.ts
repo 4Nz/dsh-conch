@@ -342,11 +342,26 @@ export function createPushServer({
     port,
     error: null,
   };
+  let stopped = false;
+  let starting: Promise<unknown> | null = null;
+  const closeServer = () =>
+    new Promise<void>((resolve, reject) => {
+      state = { ...state, listening: false };
+      if (!server.listening) {
+        resolve();
+        return;
+      }
+      server.close((error) => (error ? reject(error) : resolve()));
+      server.closeAllConnections?.();
+    });
   return {
     server,
     status: () => ({ ...state }),
-    start: () =>
-      new Promise<{ host: string; port: number }>((resolve, reject) => {
+    start: () => {
+      if (stopped) {
+        return Promise.reject(new Error("本机通知服务已停止"));
+      }
+      const pending = new Promise<{ host: string; port: number }>((resolve, reject) => {
         const onError = (error: Error) => {
           state = {
             listening: false,
@@ -359,23 +374,29 @@ export function createPushServer({
         server.once("error", onError);
         server.listen(port, host, () => {
           server.removeListener("error", onError);
+          if (stopped) {
+            void closeServer().catch(() => {});
+            reject(new Error("本机通知服务已停止"));
+            return;
+          }
           const address = server.address();
           const boundPort =
             typeof address === "object" && address ? address.port : port;
           state = { listening: true, host, port: boundPort, error: null };
           resolve({ host, port: boundPort });
         });
-      }),
-    stop: () =>
-      new Promise<void>((resolve, reject) => {
-        state = { ...state, listening: false };
-        if (!server.listening) {
-          resolve();
-          return;
-        }
-        server.close((error) => (error ? reject(error) : resolve()));
-        server.closeAllConnections?.();
-      }),
+      });
+      starting = pending.catch(() => {});
+      return pending;
+    },
+    stop: async () => {
+      stopped = true;
+      state = { ...state, listening: false };
+      if (starting) {
+        await starting;
+      }
+      await closeServer();
+    },
   };
 }
 
