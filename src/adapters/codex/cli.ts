@@ -104,9 +104,10 @@ export function resolveCodexNpmShimPaths({
   if (platform !== 'win32') return null;
   const dirs = [...splitPathDirs(env, platform), ...codexFallbackDirs({ env, platform, homeDir, npmPrefix })];
   for (const dir of [...new Set(dirs)]) {
-    const cmdPath = win32.join(dir, 'codex.cmd');
-    const ps1Path = win32.join(dir, 'codex.ps1');
-    const jsPath = win32.join(dir, 'node_modules', '@openai', 'codex', 'bin', 'codex.js');
+    const joinDir = dir.startsWith('/') && !dir.includes('\\') ? posix.join : win32.join;
+    const cmdPath = joinDir(dir, 'codex.cmd');
+    const ps1Path = joinDir(dir, 'codex.ps1');
+    const jsPath = joinDir(dir, 'node_modules', '@openai', 'codex', 'bin', 'codex.js');
     const hasCmd = existsFile(cmdPath);
     const hasPs1 = existsFile(ps1Path);
     if (hasCmd) {

@@ -391,7 +391,13 @@ test("Codex 检查命令与通知 Skill，安装时直接写入 SKILL.md", async
 });
 
 test("Codex 未安装时标记 unavailable，通知 Skill 不覆盖安装", async (t) => {
-  const { service, home } = fixture(t, { codexVersion: null });
+  const { service, home } = fixture(t, {
+    codexVersion: null,
+    codexInstaller: {
+      available: false,
+      install: async () => ({ ok: false, message: "未检测到 npm" }),
+    },
+  });
   const report = await service.check("codex");
   assert.equal(report.overall, "unavailable");
   assert.equal(byKey(report).codex.status, "unavailable");
