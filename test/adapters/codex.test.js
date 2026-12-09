@@ -380,7 +380,7 @@ test('Codex 已有未加载会话入队后自动通过短生命周期 thread/res
         async request(method, params) {
           if (method === 'thread/resume') {
             record.resumed++;
-            assert.equal(params.threadId, ID);
+            assert.deepEqual(params, { threadId: ID, excludeTurns: true });
             // 模拟 resume 后 Codex 自动拉起队列消费第一条
             setTimeout(() => {
               daemonQueue.shift();
@@ -390,7 +390,10 @@ test('Codex 已有未加载会话入队后自动通过短生命周期 thread/res
             }, 10);
             return { thread: { id: ID, status: { type: 'idle' } } };
           }
-          if (method === 'thread/read') return { thread: { id: ID, status: { type: threadStatus } } };
+          if (method === 'thread/read') {
+            assert.deepEqual(params, { threadId: ID, includeTurns: false });
+            return { thread: { id: ID, status: { type: threadStatus } } };
+          }
           if (method === 'thread/queue/list') return { data: [...daemonQueue], nextCursor: null };
           throw new Error(`unexpected waker method: ${method}`);
         },
