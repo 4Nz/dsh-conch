@@ -2,7 +2,7 @@ import { createElement as h, useEffect, useRef, useState } from "react";
 import type { TeamRelayPreset, TeamRelayRoute, TeamSettingsSnapshot, TeamAgentView, DoubaoAccessView, DoubaoAccessAction } from "../services/team-relay/types.js";
 
 interface Rpc {
-  call(channel: string, method: string, payload: unknown): Promise<{ ok: boolean; value?: unknown; error?: { message: string } }>;
+  call(channel: string, method: string, payload: unknown): Promise<{ ok: boolean; value?: unknown; error?: { code?: string; message: string } }>;
 }
 const names: Record<string, string> = { dsh: "DSH", codex: "Codex", claude: "Claude", doubao: "豆包", workbuddy: "WorkBuddy" };
 export const TEAM_RELAY_SETTINGS_TITLE = "TeamRelay（实验）";
@@ -31,6 +31,7 @@ export function TeamRelaySettings({ rpc }: { rpc: Rpc }) {
   const [checking, setChecking] = useState(false);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState("");
+  const [lockConflict, setLockConflict] = useState(false);
   const [agentError, setAgentError] = useState("");
   const [doubaoBusy, setDoubaoBusy] = useState(false);
   const agentRequest = useRef(0);
@@ -41,7 +42,7 @@ export function TeamRelaySettings({ rpc }: { rpc: Rpc }) {
 
   async function call<T>(endpoint: string, payload: unknown = {}): Promise<T> {
     const result = await rpc.call("/api", `agent-relay/${endpoint}`, payload);
-    if (!result.ok) throw new Error(result.error?.message ?? "操作失败");
+    if (!result.ok) throw Object.assign(new Error(result.error?.message ?? "操作失败"), result.error);
     return result.value as T;
   }
   function requestSettings(endpoint: string, payload: unknown = {}) {
@@ -61,19 +62,41 @@ export function TeamRelaySettings({ rpc }: { rpc: Rpc }) {
   async function receiveSettings(request: Promise<TeamSettingsSnapshot>, message = "") {
     try {
       const value = await request;
-      if (alive.current) { setSaved(value); setDraft(structuredClone(value.preset)); setEditor(null); setNotice(message); }
-    } catch (e) { if (alive.current) setError((e as Error).message); }
+      if (alive.current) { setSaved(value); setDraft(structuredClone(value.preset)); setEditor(null); setLockConflict(false); setNotice(message); }
+    } catch (e) {
+      if (alive.current) {
+        if ((e as { code?: unknown })?.code === "runtime_lock_conflict") setLockConflict(true);
+        setError((e as Error).message);
+      }
+    }
     finally { if (alive.current) { setLoading(false); setSaving(false); } }
   }
   async function load() {
     setLoading(true); setError("");
+    if (lockConflict) {
+      try {
+        await call("runtime_retry", {});
+        if (alive.current) setLockConflict(false);
+        if (typeof window !== "undefined" && typeof window.dispatchEvent === "function" && typeof Event === "function") {
+          window.dispatchEvent(new Event("dsh-agent-relay:setup-updated"));
+        }
+        void inspect();
+      } catch (e) {
+        if (alive.current) {
+          if ((e as { code?: unknown })?.code === "runtime_lock_conflict") setLockConflict(true);
+          setError((e as Error).message);
+          setLoading(false);
+        }
+        return;
+      }
+    }
     await receiveSettings(requestSettings("team_settings"));
   }
   async function inspect() {
     const request = ++agentRequest.current;
     setChecking(true); setAgentError("");
-    try { const result = await call<TeamAgentView[]>("team_agents"); if (alive.current && request === agentRequest.current) setAgents(result); }
-    catch (e) { if (alive.current) setAgentError((e as Error).message); }
+    try { const result = await call<TeamAgentView[]>("team_agents"); if (alive.current && request === agentRequest.current) { setLockConflict(false); setAgents(result); } }
+    catch (e) { if (alive.current) { if ((e as { code?: unknown })?.code === "runtime_lock_conflict") setLockConflict(true); setAgentError((e as Error).message); } }
     finally { if (alive.current) setChecking(false); }
   }
   function updateDoubao(view: DoubaoAccessView) {
@@ -169,7 +192,7 @@ export function TeamRelaySettings({ rpc }: { rpc: Rpc }) {
     error ? h("div", { className: "tr-note tr-error", role: "alert" }, error,
       h("button", { type: "button", style: { marginLeft: 12 }, onClick: () => {
         if ((!dirty && !editor) || window.confirm("重新加载会丢弃尚未保存的修改，继续？")) void load();
-      } }, "重新加载")) : null,
+      } }, lockConflict ? "重试" : "重新加载")) : null,
     notice ? h("div", { className: "tr-note", role: "status" }, notice) : null,
     tab === "types" ? h("div", { role: "tabpanel", id: "tr-panel-types", "aria-labelledby": "tr-tab-types" },
       h("p", { className: "tr-muted", style: { marginBottom: 16 } }, "按任务类型选择执行 Agent。默认全部交给 DSH，也可以调整或新增类型。"),

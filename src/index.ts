@@ -24,9 +24,18 @@ import {
   createDshDelivery,
   type DshDeliveryContext,
 } from "./services/delivery.js";
-import { createRelayService, type RelayService } from "./services/relay.js";
+import {
+  createRelayService,
+  type RelayResponse,
+  type RelayService,
+} from "./services/relay.js";
 import { createDshSessions } from "./services/dsh-sessions.js";
-import { acquireRuntimeLock } from "./services/lock.js";
+import {
+  acquireRuntimeLock,
+  isRuntimeLockConflictError,
+  RUNTIME_LOCK_CONFLICT_CODE,
+  RUNTIME_LOCK_CONFLICT_MESSAGE,
+} from "./services/lock.js";
 import { startRelayRuntime } from "./services/runtime.js";
 import { registerRelayApi, type RelayConnection } from "./api.js";
 import {
@@ -107,6 +116,125 @@ export const inject = [
 export function apply(ctx: Context): void {
   const host = ctx as unknown as RelayHost;
   const dataDir = join(resolveDshHome(), "agent-relay");
+  const state: {
+    stopping: boolean;
+    activating: boolean;
+    active: { relay: RelayService; stop: () => Promise<void> } | null;
+  } = {
+    stopping: false,
+    activating: false,
+    active: null,
+  };
+
+  function tryActivate(rethrowUnexpected: boolean): RelayResponse {
+    if (state.active) return { ok: true, value: { active: true } };
+    if (state.stopping)
+      return {
+        ok: false,
+        error: { code: "unavailable", message: "插件正在停止" },
+      };
+    if (state.activating)
+      return {
+        ok: false,
+        error: { code: "unavailable", message: "插件正在启动，请稍候重试" },
+      };
+    state.activating = true;
+    try {
+      let releaseLock: () => void;
+      try {
+        releaseLock = acquireRuntimeLock(dataDir);
+      } catch (error) {
+        if (isRuntimeLockConflictError(error)) {
+          return {
+            ok: false,
+            error: {
+              code: RUNTIME_LOCK_CONFLICT_CODE,
+              message: RUNTIME_LOCK_CONFLICT_MESSAGE,
+            },
+          };
+        }
+        if (rethrowUnexpected) throw error;
+        return {
+          ok: false,
+          error: {
+            code: "unavailable",
+            message: error instanceof Error ? error.message : "插件启动失败",
+          },
+        };
+      }
+      state.active = startFullRuntime(
+        ctx,
+        host,
+        dataDir,
+        releaseLock,
+        () => state.stopping,
+      );
+      return { ok: true, value: { active: true } };
+    } catch (error) {
+      if (rethrowUnexpected) throw error;
+      return {
+        ok: false,
+        error: {
+          code: "unavailable",
+          message: error instanceof Error ? error.message : "插件启动失败",
+        },
+      };
+    } finally {
+      state.activating = false;
+    }
+  }
+
+  const initial = tryActivate(true);
+  if (!initial.ok) {
+    ctx.logger.warn(
+      "[agent-relay] %s（数据目录：%s）；当前实例进入待机模式。",
+      initial.error.message,
+      dataDir,
+    );
+  }
+  const relayProxy: RelayService = {
+    call(endpoint, payload, currentSession) {
+      if (state.stopping)
+        return Promise.resolve({
+          ok: false,
+          error: { code: "unavailable", message: "插件正在停止" },
+        });
+      if (!state.active) {
+        if (endpoint === "runtime_retry") {
+          return Promise.resolve(tryActivate(false));
+        }
+        return Promise.resolve({
+          ok: false,
+          error: {
+            code: RUNTIME_LOCK_CONFLICT_CODE,
+            message: RUNTIME_LOCK_CONFLICT_MESSAGE,
+          },
+        });
+      }
+      return state.active.relay.call(endpoint, payload, currentSession);
+    },
+  };
+  let stopApi = () => {};
+  try {
+    stopApi = registerRelayApi(host.connection, relayProxy);
+  } catch (error) {
+    if (state.active) void state.active.stop();
+    throw error;
+  }
+  ctx.effect(() => async () => {
+    state.stopping = true;
+    stopApi();
+    if (state.active) await state.active.stop();
+  });
+}
+
+function startFullRuntime(
+  ctx: Context,
+  host: RelayHost,
+  dataDir: string,
+  releaseLock: () => void,
+  isStopping: () => boolean,
+): { relay: RelayService; stop: () => Promise<void> } {
   const relayDir = join(dataDir, "conversations");
   const agentAliases = createAgentAliasStore(join(dataDir, "agent-aliases.json"));
   try {
@@ -119,7 +247,6 @@ export function apply(ctx: Context): void {
     file: join(dataDir, "notification-client.json"),
     endpoint: `http://127.0.0.1:${Number(process.env.DSH_AGENT_RELAY_PORT ?? 37421)}/api/agent-relay/notifications`,
   });
-  const releaseLock = acquireRuntimeLock(dataDir);
   let store: ReturnType<typeof openRelayStore>;
   try {
     store = openRelayStore({ dataDir });
@@ -272,7 +399,6 @@ export function apply(ctx: Context): void {
     onQueued: () => channel.tick(),
     setup,
   });
-  let stopping = false;
   const operations = new Set<Promise<unknown>>();
   bridge.recover();
   const runtime = startRelayRuntime({
@@ -292,7 +418,7 @@ export function apply(ctx: Context): void {
   });
   const relay: RelayService = {
     call(endpoint, payload, currentSession) {
-      if (stopping)
+      if (isStopping())
         return Promise.resolve({
           ok: false,
           error: { code: "unavailable", message: "插件正在停止" },
@@ -308,7 +434,6 @@ export function apply(ctx: Context): void {
       return operation;
     },
   };
-  let stopApi = () => {};
   let stopCleanup = () => {};
   const pushHandler = createPushHandler({
     bridge,
@@ -336,11 +461,9 @@ export function apply(ctx: Context): void {
   });
   getPushStatus = () => pushServer.status();
   const stopChannel = channel.start();
-  ctx.effect(() => async () => {
-    stopping = true;
+  const stop = async () => {
     teamDispatcher.stop();
     teamExecutor.stop();
-    stopApi();
     stopCleanup();
     stopChannel();
     channel.dispose();
@@ -352,15 +475,19 @@ export function apply(ctx: Context): void {
     } finally {
       releaseLock();
     }
-  });
-  registerTools(ctx, store, relay, teamRelay, agentAliases);
-  stopApi = registerRelayApi(host.connection, relay);
-  stopCleanup = startHistoryCleanup({
-    store,
-    dataDir,
-    onError: (error) =>
-      ctx.logger.warn("[agent-relay] history cleanup failed: %s", error),
-  });
+  };
+  try {
+    registerTools(ctx, store, relay, teamRelay, agentAliases);
+    stopCleanup = startHistoryCleanup({
+      store,
+      dataDir,
+      onError: (error) =>
+        ctx.logger.warn("[agent-relay] history cleanup failed: %s", error),
+    });
+  } catch (error) {
+    void stop();
+    throw error;
+  }
   void ensureRelayWorkspace(ctx);
   void pushServer
     .start()
@@ -373,7 +500,7 @@ export function apply(ctx: Context): void {
       ctx.logger.warn("[agent-relay] push endpoint unavailable:", error);
     })
     .finally(() => {
-      if (stopping) return;
+      if (isStopping()) return;
       void setup
         .syncOnStartup()
         .then((overview) => {
@@ -394,6 +521,7 @@ export function apply(ctx: Context): void {
     "[agent-relay] server plugin loaded, version %s",
     PLUGIN_VERSION,
   );
+  return { relay, stop };
 }
 
 // T6.3 通知会话分组的前置：在插件数据目录下建专用目录并注册为 workspace 项目，

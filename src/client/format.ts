@@ -3,7 +3,7 @@ export interface Rpc {
     channel: string,
     method: string,
     payload: unknown,
-  ): Promise<{ ok: boolean; value?: any; error?: { message: string } }>;
+  ): Promise<{ ok: boolean; value?: any; error?: { code?: string; message: string } }>;
 }
 
 export const labels: Record<string, string> = {

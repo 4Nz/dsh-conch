@@ -36,14 +36,19 @@ const SETUP_POLL_INTERVAL_MS = 60_000;
 export const SETUP_OVERVIEW_EVENT = "dsh-agent-relay:setup-updated";
 
 function useSetupBadge(rpc: Rpc | undefined) {
-  const [badge, setBadge] = useState<"none" | "info" | "attention">("none");
+  const [badge, setBadge] = useState<"none" | "info" | "attention" | "conflict">("none");
   useEffect(() => {
     if (!rpc || typeof window === "undefined" || typeof window.addEventListener !== "function") return;
     let stopped = false;
     async function check() {
       try {
         const result = await rpc!.call("/api", "agent-relay/setup_overview", {});
-        if (stopped || !result.ok || !result.value) return;
+        if (stopped) return;
+        if (!result.ok) {
+          if (result.error?.code === "runtime_lock_conflict") setBadge("conflict");
+          return;
+        }
+        if (!result.value) return;
         const overview = result.value as { needs_attention?: boolean; show_banner?: boolean };
         setBadge(overview.needs_attention ? "attention" : overview.show_banner ? "info" : "none");
       } catch {
@@ -147,11 +152,13 @@ export function AgentRelayIcon({
   useNotifyPolling(rpc, openSession);
   const setupBadge = useSetupBadge(rpc);
   const title =
-    setupBadge === "attention"
-      ? "任务跟踪（前置接入有待处理或冲突项）"
-      : setupBadge === "info"
-        ? "任务跟踪（有版本更新或接入引导）"
-        : "任务跟踪";
+    setupBadge === "conflict"
+      ? "任务跟踪（检测到另一个 DSH 实例正在运行，请先关闭后重试）"
+      : setupBadge === "attention"
+        ? "任务跟踪（前置接入有待处理或冲突项）"
+        : setupBadge === "info"
+          ? "任务跟踪（有版本更新或接入引导）"
+          : "任务跟踪";
   return h(
     "span",
     {
@@ -178,7 +185,10 @@ export function AgentRelayIcon({
           width: "7px",
           height: "7px",
           borderRadius: "50%",
-          backgroundColor: setupBadge === "attention" ? "#e8a838" : "#3b82f6",
+          backgroundColor:
+            setupBadge === "conflict" || setupBadge === "attention"
+              ? "#e8a838"
+              : "#3b82f6",
         },
       }),
     h(
