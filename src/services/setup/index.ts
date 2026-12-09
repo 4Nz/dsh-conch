@@ -1,0 +1,570 @@
+import { homedir } from "node:os";
+import { join } from "node:path";
+import { fileURLToPath } from "node:url";
+import type { Agent } from "../../storage/types.js";
+import { createResolvedRunner } from "../../adapters/claude/runner.js";
+import {
+  AGY_SIDECAR_DISPLAY_NAME,
+  resolveAgyCommand,
+  resolveAgySkillsDir,
+} from "../../adapters/agy/paths.js";
+import { INSTRUCTIONS } from "../../channel/server.js";
+import { PLUGIN_VERSION } from "../../version.js";
+import { createNpmCodexInstaller } from "../codex-cli-setup.js";
+import { needsElectronRunAsNode, resolveNodeExecutable } from "../node-runtime.js";
+import { createAgySetupProvider } from "./agy.js";
+import { createClaudeSetupProvider } from "./claude.js";
+import { createCodexSetupProvider } from "./codex.js";
+import { createSetupCommon } from "./common.js";
+import { agySidecarConfigText, ruleText, shellBlock } from "./templates.js";
+import {
+  ALL_AGENTS,
+  CONFIGURED_ITEM_KEYS,
+  CREATOR_SKILL,
+  NOTIFICATION_SKILL,
+  SETUP_VERSION,
+  type ItemStatus,
+  type ProbeState,
+  type SetupAgentOverview,
+  type SetupItem,
+  type SetupOverview,
+  type SetupReport,
+  type SetupServiceOptions,
+  type SetupVersionState,
+} from "./types.js";
+
+export {
+  NOTIFICATION_SKILL,
+  SETUP_VERSION,
+  agySidecarConfigText,
+  ruleText,
+  shellBlock,
+  type ItemStatus,
+  type ProbeState,
+  type SetupAgentOverview,
+  type SetupItem,
+  type SetupOverview,
+  type SetupReport,
+  type SetupServiceOptions,
+};
+
+export function createSetupService({
+  run,
+  channel,
+  listAgents,
+  channelCredentials,
+  notificationCredentials,
+  codexRunner,
+  codexInstaller,
+  allowStandardNpmFallback = false,
+  onCodexPrefix,
+  probePowerShell,
+  agyRunner,
+  agyBridge,
+  agyBridgeCredentials,
+  pushServerStatus,
+  supportedNotifyAgents = () => ["claude", "codex", "agy"],
+  homeDir = homedir(),
+  env = process.env,
+  platform = process.platform,
+  existsFile,
+  nodePath,
+  channelEntry = fileURLToPath(new URL("../../channel/main.js", import.meta.url)),
+  agySidecarEntry = fileURLToPath(
+    new URL("../../agy-bridge/main.js", import.meta.url),
+  ),
+  skillsDir = fileURLToPath(new URL("../../../skills", import.meta.url)),
+  stateFile,
+  pluginVersion = PLUGIN_VERSION,
+  now = Date.now,
+  log = () => {},
+}: SetupServiceOptions) {
+  const resolvedNodePath =
+    nodePath ?? resolveNodeExecutable({ env, platform, existsFile });
+  const electronRunAsNode = needsElectronRunAsNode(resolvedNodePath, {
+    env,
+    platform,
+  });
+  const resolvedCodexInstaller =
+    codexInstaller ??
+    createNpmCodexInstaller({
+      env,
+      platform,
+      nodePath: resolvedNodePath,
+      existsFile,
+      includeStandardFallbacks: allowStandardNpmFallback,
+      log,
+    });
+  const claudeDir = env.CLAUDE_CONFIG_DIR ?? join(homeDir, ".claude");
+  const agySkills = resolveAgySkillsDir({ env, homeDir, platform });
+  const relayPort = Number(env.DSH_AGENT_RELAY_PORT ?? 37421);
+  // 未注入独立 agy 桥接凭证服务时回退复用 channelCredentials，保持旧单测零配置兼容。
+  const bridgeCreds = agyBridgeCredentials ?? channelCredentials;
+  const resolvedAgyRunner =
+    agyRunner ??
+    createResolvedRunner((args) => {
+      const cmd = resolveAgyCommand({
+        cliArgs: args,
+        env,
+        homeDir,
+        platform,
+        nodePath: resolvedNodePath,
+        existsFile,
+      });
+      return { command: cmd.command, args: cmd.args };
+    });
+
+  const skillTarget: Record<Agent, string> = {
+    claude: join(claudeDir, "skills", NOTIFICATION_SKILL, "SKILL.md"),
+    codex: join(
+      env.CODEX_HOME ?? join(homeDir, ".codex"),
+      "skills",
+      NOTIFICATION_SKILL,
+      "SKILL.md",
+    ),
+    agy: join(agySkills, NOTIFICATION_SKILL, "SKILL.md"),
+  };
+
+  const common = createSetupCommon({
+    platform,
+    skillsDir,
+    skillTarget,
+    notificationCredentials,
+    pushServerStatus,
+    supportedNotifyAgents,
+    stateFile,
+    now,
+  });
+
+  const claudeProvider = createClaudeSetupProvider({
+    common,
+    run,
+    channel,
+    listAgents,
+    channelCredentials,
+    homeDir,
+    env,
+    resolvedNodePath,
+    electronRunAsNode,
+    channelEntry,
+    now,
+    log,
+  });
+
+  const codexProvider = createCodexSetupProvider({
+    common,
+    codexRunner,
+    codexInstaller: resolvedCodexInstaller,
+    onCodexPrefix,
+    probePowerShell,
+    homeDir,
+    env,
+    platform,
+    existsFile,
+    now,
+    log,
+  });
+
+  const agyProvider = createAgySetupProvider({
+    common,
+    agyRunner: resolvedAgyRunner,
+    agyBridge,
+    bridgeCreds,
+    homeDir,
+    env,
+    platform,
+    existsFile,
+    resolvedNodePath,
+    electronRunAsNode,
+    agySidecarEntry,
+    relayPort,
+    log,
+  });
+
+  function finish(report: SetupReport, blocking: boolean): SetupReport {
+    const changed = report.items.some(
+      (i) => i.action && i.action !== "skipped" && i.action !== "none",
+    );
+    const pending = report.items.some((i) => i.status !== "ok");
+    const unavailable =
+      blocking ||
+      report.items.some(
+        (i) => i.key === "push_server" && i.status === "unavailable",
+      );
+    report.overall = unavailable
+      ? "unavailable"
+      : pending
+        ? "needs_action"
+        : changed
+          ? "changed"
+          : "ok";
+    const steps: string[] = [];
+    if (report.items.some((i) => i.key === "shell" && i.status === "ok")) {
+      const quotedRc = `'${claudeProvider.rcFile()!.replaceAll("'", "'\\''")}'`;
+      steps.push(
+        `若终端在安装或修复前已打开，请新开终端，或退出 Claude 后执行 source ${quotedRc}，再运行 claude 或 claude --resume <会话 ID>；仅退出 Claude 再恢复会话不会重新加载 shell 配置。可用 type claude 确认函数已加载`,
+      );
+    }
+    if (report.sessions?.need_restart.length) {
+      steps.push(
+        `以下 ${report.sessions.need_restart.length} 个运行中的 Claude 会话未发现在线 channel 登记；请退出 Claude，新开终端或重新加载 shell 配置后，再用 claude --resume <会话 ID> 重新进入：${report.sessions.need_restart.join("、")}`,
+      );
+    }
+    if (report.agent === "claude" && !blocking && changed)
+      steps.push("建议运行一次连通测试，确认消息能送进会话");
+    if (
+      report.agent === "agy" &&
+      !blocking &&
+      (report.sessions?.online ?? 0) === 0
+    ) {
+      steps.push(
+        `如需从外部 Agent 或 DSH 向 Antigravity 桌面已有会话发送消息或创建桌面可见会话，请在 Antigravity 的 Automations（Sidecars）面板中打开「${AGY_SIDECAR_DISPLAY_NAME}」开关（主动通知与历史订阅无需开启即可使用）`,
+      );
+    }
+    if (
+      report.agent === "codex" &&
+      !blocking &&
+      platform === "win32" &&
+      report.items.some((i) => i.key === "codex_ps_shim")
+    ) {
+      steps.push(
+        "Windows PowerShell 下若后续通过 npm 升级 Codex CLI 重新生成了 codex.ps1 导致拦截报错（PSSecurityException），可再次点击「安装 / 修复」备份移除 .ps1，或在终端显式运行 codex.cmd",
+      );
+    }
+    report.next_steps = steps;
+    report.optional_skills = common.catalog();
+    report.installed_optional_skills = common.installedOptionalSkills(
+      report.agent,
+    );
+    return report;
+  }
+
+  function isAgentConfigured(report: SetupReport): boolean {
+    const installedSet = new Set(report.installed_optional_skills ?? []);
+    return report.items.some(
+      (item) =>
+        (CONFIGURED_ITEM_KEYS.has(item.key) || installedSet.has(item.key)) &&
+        item.status !== "missing" &&
+        item.status !== "unavailable",
+    );
+  }
+
+  let cachedOverview: SetupOverview | null = null;
+  let startupSyncPromise: Promise<SetupOverview> | null = null;
+  const startupUpdatedByAgent = new Map<Agent, string[]>();
+
+  function toAgentOverview(
+    report: SetupReport,
+    updatedItems: string[],
+  ): SetupAgentOverview {
+    return {
+      agent: report.agent,
+      configured: isAgentConfigured(report),
+      overall: report.overall,
+      version: report.version,
+      installed_optional_skills: report.installed_optional_skills ?? [],
+      outdated: report.items.filter((i) => i.status === "outdated"),
+      missing: report.items.filter((i) => i.status === "missing"),
+      conflict: report.items.filter((i) => i.status === "conflict"),
+      updated_items: updatedItems,
+      next_steps: report.next_steps,
+    };
+  }
+
+  function composeOverview(
+    agents: SetupAgentOverview[],
+    state: SetupVersionState,
+  ): SetupOverview {
+    const configuredAgents = agents.filter((a) => a.configured);
+    const firstTime = configuredAgents.length === 0;
+    const upgraded = Boolean(
+      state.previous_version && state.previous_version !== pluginVersion,
+    );
+    const dismissed = state.dismissed_version === pluginVersion;
+    const autoSyncedCount = agents.reduce(
+      (sum, a) => sum + a.updated_items.length,
+      0,
+    );
+    const needsAttention = configuredAgents.some(
+      (a) =>
+        a.outdated.length > 0 ||
+        a.missing.length > 0 ||
+        a.conflict.length > 0 ||
+        a.overall === "unavailable",
+    );
+    const showBanner =
+      needsAttention || (!dismissed && (upgraded || autoSyncedCount > 0 || firstTime));
+    return {
+      plugin_version: pluginVersion,
+      previous_version: state.previous_version,
+      upgraded,
+      dismissed,
+      first_time: firstTime,
+      auto_synced_count: autoSyncedCount,
+      needs_attention: needsAttention,
+      show_banner: showBanner,
+      checked_at: now(),
+      agents,
+    };
+  }
+
+  async function checkBase(
+    agent: Agent,
+    selected: string[] = [],
+  ): Promise<SetupReport> {
+    if (agent === "codex") {
+      const { report, blocking } = await codexProvider.check(selected);
+      return finish(report, blocking);
+    }
+    if (agent === "agy") {
+      const { report, blocking } = await agyProvider.check(selected);
+      return finish(report, blocking);
+    }
+    const { report, blocking } = await claudeProvider.check(selected);
+    return finish(report, blocking);
+  }
+
+  async function installBase(
+    agent: Agent,
+    selected: string[],
+  ): Promise<SetupReport> {
+    if (agent === "codex") {
+      const { report, blocking } = await codexProvider.install(selected);
+      return finish(report, blocking);
+    }
+    if (agent === "agy") {
+      const { report, blocking } = await agyProvider.install(selected);
+      return finish(report, blocking);
+    }
+    const { report, blocking } = await claudeProvider.install(selected);
+    return finish(report, blocking);
+  }
+
+  // 安全自动同步：仅修复已接入 Agent 中 status === "outdated" 的插件自有配置/Skill，
+  // 绝不触碰未接入 Agent、绝不覆盖用户修改导致的 conflict、绝不自动开启 agy_sandbox。
+  async function autoFixOutdatedForAgent(
+    agent: Agent,
+    selected: string[],
+  ): Promise<{ report: SetupReport; updated: string[] }> {
+    const before = await checkBase(agent, selected);
+    const configured = isAgentConfigured(before);
+    const blocking = before.overall === "unavailable";
+    if (!configured || blocking) return { report: before, updated: [] };
+    const outdatedItems = before.items.filter((i) => i.status === "outdated");
+    if (outdatedItems.length === 0) return { report: before, updated: [] };
+    const updated: string[] = [];
+    for (const item of outdatedItems) {
+      let fixed: SetupItem | null = null;
+      try {
+        if (item.key === "skill") fixed = common.fixSkill(agent, item);
+        else if (item.key === CREATOR_SKILL)
+          fixed = common.fixCreator(agent, item);
+        else if (selected.includes(item.key))
+          fixed = common.fixRegistered(agent, item, item.key);
+        else if (agent === "agy") fixed = agyProvider.autoFixItem(item);
+        else if (agent === "codex") fixed = await codexProvider.autoFixItem(item);
+        else if (agent === "claude") fixed = await claudeProvider.autoFixItem(item);
+      } catch (error) {
+        log(
+          `启动自动同步 ${agent}/${item.key} 失败：${error instanceof Error ? error.message : String(error)}`,
+        );
+      }
+      if (
+        fixed &&
+        (fixed.action === "updated" || fixed.action === "installed") &&
+        fixed.status === "ok"
+      ) {
+        updated.push(item.key);
+      }
+    }
+    const after = updated.length > 0 ? await checkBase(agent, selected) : before;
+    return { report: after, updated };
+  }
+
+  async function inspectOverview(): Promise<SetupOverview> {
+    const state = common.readState();
+    const agents: SetupAgentOverview[] = [];
+    for (const agent of ALL_AGENTS) {
+      const selected = common.installedOptionalSkills(agent);
+      const report = await checkBase(agent, selected);
+      agents.push(
+        toAgentOverview(report, startupUpdatedByAgent.get(agent) ?? []),
+      );
+    }
+    const overview = composeOverview(agents, state);
+    cachedOverview = overview;
+    return overview;
+  }
+
+  function syncOnStartup(): Promise<SetupOverview> {
+    if (startupSyncPromise) return startupSyncPromise;
+    const run = (async () => {
+      const prev = common.readState();
+      const nextState: SetupVersionState = {
+        ...prev,
+        previous_version:
+          prev.last_seen_version && prev.last_seen_version !== pluginVersion
+            ? prev.last_seen_version
+            : prev.last_seen_version === pluginVersion
+              ? prev.previous_version
+              : null,
+        last_seen_version: pluginVersion,
+        last_checked_at: now(),
+      };
+      const autoSyncEnabled =
+        env.DSH_AGENT_RELAY_DISABLE_AUTO_SETUP_SYNC !== "1";
+      const agents: SetupAgentOverview[] = [];
+      for (const agent of ALL_AGENTS) {
+        const selected = common.installedOptionalSkills(agent);
+        if (autoSyncEnabled) {
+          const { report, updated } = await autoFixOutdatedForAgent(
+            agent,
+            selected,
+          );
+          if (updated.length > 0) startupUpdatedByAgent.set(agent, updated);
+          agents.push(toAgentOverview(report, updated));
+        } else {
+          const report = await checkBase(agent, selected);
+          agents.push(toAgentOverview(report, []));
+        }
+      }
+      if (agents.some((a) => a.updated_items.length > 0)) {
+        nextState.last_synced_version = pluginVersion;
+      }
+      try {
+        common.writeState(nextState);
+      } catch (error) {
+        log(
+          `写入前置安装状态失败：${error instanceof Error ? error.message : String(error)}`,
+        );
+      }
+      const overview = composeOverview(agents, nextState);
+      cachedOverview = overview;
+      return overview;
+    })();
+    startupSyncPromise = run;
+    void run.catch(() => {
+      if (startupSyncPromise === run) startupSyncPromise = null;
+    });
+    return run;
+  }
+
+  async function syncConfigured(): Promise<SetupOverview> {
+    // 避免与刚启动时仍在进行的自动同步并发写入同一批配置文件。
+    if (startupSyncPromise) await startupSyncPromise.catch(() => {});
+    const state = common.readState();
+    const agents: SetupAgentOverview[] = [];
+    for (const agent of ALL_AGENTS) {
+      const selected = common.installedOptionalSkills(agent);
+      const before = await checkBase(agent, selected);
+      if (!isAgentConfigured(before)) {
+        agents.push(toAgentOverview(before, []));
+        continue;
+      }
+      const result = await installBase(agent, selected);
+      const updated = result.items
+        .filter((i) => i.action === "installed" || i.action === "updated")
+        .map((i) => i.key);
+      if (updated.length > 0) startupUpdatedByAgent.set(agent, updated);
+      agents.push(toAgentOverview(result, updated));
+    }
+    const nextState: SetupVersionState = {
+      ...state,
+      last_seen_version: pluginVersion,
+      last_synced_version: pluginVersion,
+      last_checked_at: now(),
+    };
+    try {
+      common.writeState(nextState);
+    } catch {
+      /* 忽略状态文件写入异常 */
+    }
+    const overview = composeOverview(agents, nextState);
+    cachedOverview = overview;
+    return overview;
+  }
+
+  async function dismissNotice(): Promise<SetupOverview> {
+    const state = common.readState();
+    const nextState: SetupVersionState = {
+      ...state,
+      last_seen_version: pluginVersion,
+      dismissed_version: pluginVersion,
+    };
+    try {
+      common.writeState(nextState);
+    } catch {
+      /* 忽略状态文件写入异常 */
+    }
+    if (cachedOverview) {
+      cachedOverview = composeOverview(cachedOverview.agents, nextState);
+      return cachedOverview;
+    }
+    return inspectOverview();
+  }
+
+  async function requireReady(agent: Agent): Promise<void> {
+    const report = await checkBase(agent);
+    if (report.overall === "needs_action" || report.overall === "unavailable") {
+      const missing = report.items
+        .filter((i) => i.status !== "ok")
+        .map((i) => i.message)
+        .join("；");
+      const name =
+        ({ claude: "Claude", codex: "Codex", agy: "Antigravity" } as Record<
+          string,
+          string
+        >)[agent] ?? agent;
+      throw new TypeError(
+        `${name} 前置安装未完成，请先在「前置安装接入」页完成安装：${missing}`,
+      );
+    }
+  }
+
+  return {
+    async check(agent: Agent, selection?: unknown) {
+      const selected = common.optionalSkills(selection);
+      return agyProvider.withSandbox(await checkBase(agent, selected), selected);
+    },
+    async install(
+      agent: Agent,
+      selection?: unknown,
+      enableSandbox: unknown = false,
+      revision?: string,
+    ) {
+      const selected = common.optionalSkills(selection);
+      if (typeof enableSandbox !== "boolean")
+        throw new TypeError("沙箱选项须为布尔值");
+      if (enableSandbox && agent !== "agy" && !selected.includes("agy-notify"))
+        throw new TypeError("请先选择 Antigravity 或 agy-notify");
+      const report = await agyProvider.withSandbox(
+        await installBase(agent, selected),
+        selected,
+        enableSandbox,
+        revision,
+      );
+      cachedOverview = null;
+      return report;
+    },
+    async overview(options?: { refresh?: boolean }) {
+      if (!options?.refresh && cachedOverview) return cachedOverview;
+      if (!options?.refresh && startupSyncPromise) return startupSyncPromise;
+      return inspectOverview();
+    },
+    syncOnStartup,
+    syncConfigured,
+    dismissNotice,
+    async uninstall(): Promise<SetupReport> {
+      const report = await claudeProvider.uninstall();
+      cachedOverview = null;
+      return report;
+    },
+    probeStart: () => claudeProvider.probeStart(),
+    probeStatus: () => claudeProvider.probeStatus(),
+    requireReady,
+    // 供页面展示的规则与说明。
+    instructions: INSTRUCTIONS,
+  };
+}
+
+export type SetupService = ReturnType<typeof createSetupService>;

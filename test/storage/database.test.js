@@ -224,8 +224,8 @@ test('版本 10 升级支持 agy Agent，保留订阅、通知外键、消息与
     `);
     assert.throws(() => migrate(db, [...migrations.slice(0, 10), 'INVALID SQL;']));
     assert.equal(db.prepare('PRAGMA user_version').get().user_version, 10);
-    migrate(db);
-    assert.equal(db.prepare('PRAGMA user_version').get().user_version, migrations.length);
+    migrate(db, migrations.slice(0, 11));
+    assert.equal(db.prepare('PRAGMA user_version').get().user_version, 11);
     assert.equal(db.prepare("SELECT summary FROM relay_notification WHERE id='not-1'").get().summary, '完成');
     assert.equal(db.prepare("SELECT content FROM relay_message WHERE id='msg-1'").get().content, '你好');
     assert.equal(db.prepare("SELECT summary FROM relay_targeted_notification WHERE request_id='tgt-1'").get().summary, '定向');
@@ -238,6 +238,46 @@ test('版本 10 升级支持 agy Agent，保留订阅、通知外键、消息与
         VALUES('tgt-agy','agy','11111111-1111-4111-8111-111111111111','dsh-2','AGY定向','completed','key-agy','pending',0,200);
     `);
     assert.throws(() => db.exec("INSERT INTO relay_message(id,agent,external_session_id,content,status,created_at) VALUES('bad','unknown','ext','x','sending',1)"));
+    assert.deepEqual(db.prepare('PRAGMA foreign_key_check').all(), []);
+  } finally { db.close(); }
+});
+
+test('版本 11 升级至版本 12 解除静态 Agent 枚举锁死并保留格式约束、外键与历史数据', () => {
+  const db = new DatabaseSync(':memory:');
+  try {
+    db.exec('PRAGMA foreign_keys=ON');
+    migrate(db, migrations.slice(0, 11));
+    db.exec(`
+      INSERT INTO relay_subscription(id,owner,type,agent,external_session_id,dsh_session_id,status,check_interval_seconds,idle_timeout_seconds,max_lifetime_seconds,max_consecutive_failures,expires_at,hard_expires_at,created_at,updated_at)
+        VALUES('sub-1','local','poll','agy','ext-1','dsh-1','active',60,86400,86400,3,86400100,86400100,100,100);
+      INSERT INTO relay_notification(id,subscription_id,source,result,summary,delivery_status,delivery_attempts,delivery_key,delivered_at,created_at)
+        VALUES('not-1','sub-1','poll','completed','历史通知','delivered',1,'not-1',101,100);
+      INSERT INTO relay_message(id,agent,external_session_id,subscription_id,content,status,created_at,sent_at)
+        VALUES('msg-1','agy','ext-1','sub-1','历史消息','sent',100,101);
+      INSERT INTO relay_targeted_notification(request_id,agent,external_session_id,dsh_session_id,summary,result,delivery_key,state,attempts,created_at)
+        VALUES('tgt-1','codex','ext-2','dsh-1','历史定向','completed','key-1','delivered',1,100);
+    `);
+    assert.throws(() => migrate(db, [...migrations.slice(0, 11), 'INVALID SQL;']));
+    assert.equal(db.prepare('PRAGMA user_version').get().user_version, 11);
+    migrate(db);
+    assert.equal(db.prepare('PRAGMA user_version').get().user_version, migrations.length);
+    assert.equal(db.prepare("SELECT summary FROM relay_notification WHERE id='not-1'").get().summary, '历史通知');
+    assert.equal(db.prepare("SELECT content FROM relay_message WHERE id='msg-1'").get().content, '历史消息');
+    assert.equal(db.prepare("SELECT summary FROM relay_targeted_notification WHERE request_id='tgt-1'").get().summary, '历史定向');
+    // 新扩展 Agent 标识符无需改表即可写入
+    db.exec(`
+      INSERT INTO relay_subscription(id,owner,type,agent,external_session_id,dsh_session_id,status,check_interval_seconds,idle_timeout_seconds,max_lifetime_seconds,max_consecutive_failures,expires_at,hard_expires_at,created_at,updated_at)
+        VALUES('sub-ext','local','poll','workbuddy_v2','ext-wb','dsh-3','active',60,86400,86400,3,86400300,86400300,300,300);
+      INSERT INTO relay_message(id,agent,external_session_id,subscription_id,content,status,created_at)
+        VALUES('msg-ext','workbuddy_v2','ext-wb','sub-ext','发给新Agent','queued',300);
+      INSERT INTO relay_targeted_notification(request_id,agent,external_session_id,dsh_session_id,summary,result,delivery_key,state,attempts,created_at)
+        VALUES('tgt-ext','workbuddy-2','ext-wb','dsh-3','新Agent定向','completed','key-wb','pending',0,300);
+    `);
+    // 空字符串、含空白、大写或非法符号仍被数据库 CHECK 拒绝
+    assert.throws(() => db.exec("INSERT INTO relay_message(id,agent,external_session_id,content,status,created_at) VALUES('bad-empty','','ext','x','sending',1)"));
+    assert.throws(() => db.exec("INSERT INTO relay_message(id,agent,external_session_id,content,status,created_at) VALUES('bad-upper','Claude','ext','x','sending',1)"));
+    assert.throws(() => db.exec("INSERT INTO relay_message(id,agent,external_session_id,content,status,created_at) VALUES('bad-space','bad agent','ext','x','sending',1)"));
+    assert.throws(() => db.exec("INSERT INTO relay_message(id,agent,external_session_id,subscription_id,content,status,created_at) VALUES('bad-route','claude','ext-wb','sub-ext','路由错配','sending',301)"), /消息路由不匹配/);
     assert.deepEqual(db.prepare('PRAGMA foreign_key_check').all(), []);
   } finally { db.close(); }
 });

@@ -1,6 +1,19 @@
-import { createElement as h, useEffect, useRef, useState, useSyncExternalStore } from "react";
-import { createUnreadController, type UnreadController, type UnreadHost } from "./client/unread.js";
-import { TeamRelaySettings, TEAM_RELAY_SETTINGS_TITLE } from "./client/team-settings.js";
+import {
+  createElement as h,
+  useEffect,
+  useRef,
+  useState,
+  useSyncExternalStore,
+} from "react";
+import {
+  createUnreadController,
+  type UnreadController,
+  type UnreadHost,
+} from "./client/unread.js";
+import {
+  TeamRelaySettings,
+  TEAM_RELAY_SETTINGS_TITLE,
+} from "./client/team-settings.js";
 import { TeamTaskRow } from "./client/team-task-row.js";
 import {
   agentName,
@@ -17,7 +30,7 @@ import {
 } from "./client/format.js";
 import { panelCss } from "./client/styles.js";
 import { filterSelect } from "./client/drawer.js";
-import { AgentRelayIcon, SETUP_OVERVIEW_EVENT } from "./client/notifications.js";
+import { AgentRelayIcon } from "./client/notifications.js";
 import { renderInstallDrawer } from "./client/install-drawer.js";
 import {
   renderConflictDrawer,
@@ -28,8 +41,30 @@ import {
   renderSendDrawer,
   renderStopDrawer,
 } from "./client/panel-drawers.js";
+import {
+  hasCapability,
+  isLockConflictError,
+  type AgentCapabilityItem,
+  type PageCursor,
+  type RelayCall,
+  type RouteView,
+  type SetupOverview,
+  type SubscriptionView,
+} from "./client/types.js";
+import {
+  renderSetupBanner,
+  useSetupDrawer,
+} from "./client/use-setup-drawer.js";
+import { useCreateDrawer } from "./client/use-create-drawer.js";
+import { useDetailDrawer } from "./client/use-detail-drawer.js";
 
-export const inject = ["slots", "connection", "uiWorkspace", "sessions", "layout"];
+export const inject = [
+  "slots",
+  "connection",
+  "uiWorkspace",
+  "sessions",
+  "layout",
+];
 const PANEL_ID = "agent-relay";
 
 interface PanelProps {
@@ -38,91 +73,52 @@ interface PanelProps {
 }
 
 export function AgentRelayPanel({ rpc, openSession }: PanelProps) {
-  const [routes, setRoutes] = useState<any[]>([]),
-    [routeCursor] = useState<string | null>(null),
-    [, setRouteNext] = useState<string | null>(null),
-    [, setRouteError] = useState("");
-  const [items, setItems] = useState<any[]>([]),
-    [loading, setLoading] = useState(true),
-    [error, setError] = useState(""),
-    [notice, setNotice] = useState(""),
-    [busy, setBusy] = useState(false);
-  const [filter, setFilter] = useState({ agent: "", status: "", type: "" }),
-    [cursor, setCursor] = useState<any>(null),
-    [cursorStack, setCursorStack] = useState<any[]>([]),
-    [next, setNext] = useState<any>(null);
-  const [drawer, setDrawer] = useState(""),
-    [selected, setSelected] = useState("");
-  const [agent, setAgent] = useState("claude"),
-    [external, setExternal] = useState(""),
-    [target, setTarget] = useState(""),
-    [topic, setTopic] = useState("");
-  const [candidates, setCandidates] = useState<any[]>([]),
-    [targets, setTargets] = useState<any[]>([]),
-    [candidateLoading, setCandidateLoading] = useState(false),
-    [candidateError, setCandidateError] = useState("");
-  const [capabilities, setCapabilities] = useState<any[]>([]);
-  const [snapshot, setSnapshot] = useState<any>(null);
-  const [inspecting, setInspecting] = useState(false);
-  const [failures, setFailures] = useState("3");
-  const [conflict, setConflict] = useState<any>(null);
-  const [events, setEvents] = useState<any[]>([]),
-    [eventNext, setEventNext] = useState<number | null>(null);
-  const [eventsLoading, setEventsLoading] = useState(false),
-    [eventsError, setEventsError] = useState("");
-  const [recoveredBatch, setRecoveredBatch] = useState<any>(null);
-  const eventsGen = useRef(0);
-  const [message, setMessage] = useState("");
-  const [candidateRevision, setCandidateRevision] = useState(0);
-  const [installAgent, setInstallAgent] = useState("claude");
-  const [notifyCatalog, setNotifyCatalog] = useState<any[]>([]);
-  const [enableAgySandbox, setEnableAgySandbox] = useState(false);
-  const [optionalSkills, setOptionalSkills] = useState<string[]>([]);
-  const optionalTouched = useRef(false);
-  const [installBusy, setInstallBusy] = useState(false);
-  const [setupReport, setSetupReport] = useState<any>(null);
-  const [setupOverview, setSetupOverview] = useState<any>(null);
-  const [setupSyncBusy, setSetupSyncBusy] = useState(false);
+  const [routes, setRoutes] = useState<RouteView[]>([]);
+  const [routeCursor] = useState<string | null>(null);
+  const [, setRouteNext] = useState<string | null>(null);
+  const [, setRouteError] = useState("");
+  const [items, setItems] = useState<SubscriptionView[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState("");
+  const [notice, setNotice] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [filter, setFilter] = useState({ agent: "", status: "", type: "" });
+  const [cursor, setCursor] = useState<PageCursor | null>(null);
+  const [cursorStack, setCursorStack] = useState<(PageCursor | null)[]>([]);
+  const [next, setNext] = useState<PageCursor | null>(null);
+  const [drawer, setDrawer] = useState("");
+  const [selected, setSelected] = useState("");
+  const [capabilities, setCapabilities] = useState<AgentCapabilityItem[]>([]);
   const [lockConflict, setLockConflict] = useState(false);
   const [retryingLock, setRetryingLock] = useState(false);
-  const [probe, setProbe] = useState<any>(null);
-  const [installError, setInstallError] = useState("");
-  const [setupMessage, setSetupMessage] = useState("");
   const revision = useRef(0);
   const [refreshVersion, setRefreshVersion] = useState(0);
-  // 查阅代次：关闭/切换/卸载时递增，过期响应不得更新界面。
-  const inspectGen = useRef(0);
+
+  const triggerRefresh = () => setRefreshVersion((v) => v + 1);
   const creating = drawer === "create";
   const current =
     drawer === "route"
       ? routes.find((route) => route.id === selected)
       : items.find((s) => s.id === selected);
 
-  const close = () => {
-    inspectGen.current++;
-    eventsGen.current++;
-    setConflict(null);
-    setInspecting(false);
-    setDrawer("");
-  };
-
-  const isLockConflictError = (e: unknown) =>
-    typeof e === "object" &&
-    e !== null &&
-    (e as { code?: unknown }).code === "runtime_lock_conflict";
-
-  async function call(endpoint: string, payload: unknown = {}) {
+  const call: RelayCall = async (endpoint, payload = {}) => {
     const response = await rpc.call("/api", `agent-relay/${endpoint}`, payload);
     if (!response.ok)
-      throw Object.assign(Error(response.error?.message ?? "操作失败"), response.error);
+      throw Object.assign(
+        Error(response.error?.message ?? "操作失败"),
+        response.error,
+      );
     return response.value;
-  }
+  };
 
   async function openReceiver(id: string) {
     setBusy(true);
     setError("");
     try {
-      const result = await call("dsh_session_status", { dsh_session_id: id });
+      const result = await call<{ id?: string; status?: string }>(
+        "dsh_session_status",
+        { dsh_session_id: id },
+      );
       if (result?.status === "archived")
         throw new Error(
           "该 DSH 接收会话已归档，请先在 DSH 中恢复该会话，再打开。历史接收目标保持不变。",
@@ -141,19 +137,66 @@ export function AgentRelayPanel({ rpc, openSession }: PanelProps) {
     }
   }
 
+  let closeDrawer = () => {};
+
+  const setup = useSetupDrawer({
+    call,
+    drawer,
+    setDrawer,
+    setError,
+    setNotice,
+  });
+
+  const create = useCreateDrawer({
+    call,
+    creating,
+    cursor,
+    setCursor,
+    setCursorStack,
+    setDrawer,
+    setBusy,
+    setError,
+    setNotice,
+    triggerRefresh,
+    closeDrawer: () => closeDrawer(),
+    openReceiver,
+  });
+
+  const detail = useDetailDrawer({
+    call,
+    drawer,
+    current,
+    capabilities,
+    failures: create.failures,
+    setBusy,
+    setError,
+    setNotice,
+    triggerRefresh,
+    closeDrawer: () => closeDrawer(),
+  });
+
+  closeDrawer = () => {
+    detail.bumpGenerations();
+    create.setConflict(null);
+    setDrawer("");
+  };
+
   async function refresh() {
     const version = ++revision.current;
     setLoading(true);
     try {
-      const result = await call("list", {
+      const result = await call<{
+        items: SubscriptionView[];
+        next_cursor: PageCursor | null;
+      }>("list", {
         ...Object.fromEntries(Object.entries(filter).filter(([, v]) => v)),
         cursor,
         limit: 10,
       });
       if (version === revision.current) {
+        setLockConflict(false);
         setItems(result.items);
         setNext(result.next_cursor);
-        setLockConflict(false);
         setError("");
       }
     } catch (e) {
@@ -169,7 +212,10 @@ export function AgentRelayPanel({ rpc, openSession }: PanelProps) {
   useEffect(() => {
     if (drawer !== "route") return;
     let live = true;
-    void call("routes", { cursor: routeCursor, limit: 20 })
+    void call<{ items?: RouteView[]; next_cursor?: string | null }>("routes", {
+      cursor: routeCursor,
+      limit: 20,
+    })
       .then((page) => {
         if (live) {
           setRoutes(page?.items ?? []);
@@ -178,7 +224,7 @@ export function AgentRelayPanel({ rpc, openSession }: PanelProps) {
         }
       })
       .catch((e) => {
-        if (live) setRouteError(e.message);
+        if (live) setRouteError((e as Error).message);
       });
     return () => {
       live = false;
@@ -192,60 +238,19 @@ export function AgentRelayPanel({ rpc, openSession }: PanelProps) {
     };
   }, [filter, cursor, refreshVersion]);
 
-  useEffect(
-    () => () => {
-      inspectGen.current++;
-      eventsGen.current++;
-    },
-    [],
-  );
-
   useEffect(() => {
-    if (!creating) return;
-    let live = true;
-    setCandidateLoading(true);
-    setCandidateError("");
-    setCandidates([]);
-    setTargets([]);
-    setExternal("");
-    void Promise.allSettled([
-      call("sessions", { agent, limit: 100 }),
-      call("dsh_sessions"),
-    ])
-      .then(([sessions, dsh]) => {
-        if (live) {
-          if (sessions.status === "fulfilled") setCandidates(sessions.value);
-          if (dsh.status === "fulfilled") setTargets(dsh.value);
-          setCandidateError(
-            [sessions, dsh]
-              .filter((r) => r.status === "rejected")
-              .map((r) => (r as PromiseRejectedResult).reason?.message ?? "读取会话失败")
-              .join("；"),
-          );
-        }
-      })
-      .catch((e) => {
-        if (live) setCandidateError((e as Error).message);
-      })
-      .finally(() => {
-        if (live) setCandidateLoading(false);
-      });
-    return () => {
-      live = false;
-    };
-  }, [creating, agent, candidateRevision]);
-
-  useEffect(() => {
-    void call("agents")
+    void call<AgentCapabilityItem[]>("agents")
       .then((value) => {
         setLockConflict(false);
         setCapabilities(value);
       })
       .catch((e) => {
         if (isLockConflictError(e)) setLockConflict(true);
-        setError(e.message);
+        setError((e as Error).message);
       });
-    void call("setup_overview", {}).then(setSetupOverview).catch(() => {});
+    void call<SetupOverview>("setup_overview", {})
+      .then(setup.setSetupOverview)
+      .catch(() => {});
   }, []);
 
   async function retryRuntime() {
@@ -256,11 +261,11 @@ export function AgentRelayPanel({ rpc, openSession }: PanelProps) {
       await call("runtime_retry", {});
       setLockConflict(false);
       setNotice("已连接当前 DSH 实例。");
-      void call("agents")
+      void call<AgentCapabilityItem[]>("agents")
         .then(setCapabilities)
         .catch((e) => setError((e as Error).message));
-      void refreshSetupOverview(true);
-      setRefreshVersion((v) => v + 1);
+      void setup.refreshSetupOverview(true);
+      triggerRefresh();
     } catch (e) {
       if (isLockConflictError(e)) setLockConflict(true);
       setError((e as Error).message);
@@ -269,258 +274,17 @@ export function AgentRelayPanel({ rpc, openSession }: PanelProps) {
     }
   }
 
-  function emitSetupUpdated() {
-    if (typeof window !== "undefined" && typeof window.dispatchEvent === "function" && typeof Event === "function") {
-      window.dispatchEvent(new Event(SETUP_OVERVIEW_EVENT));
-    }
-  }
-
-  async function refreshSetupOverview(refresh = false) {
-    try {
-      const value = await call("setup_overview", { refresh });
-      setSetupOverview(value);
-      emitSetupUpdated();
-    } catch { /* 不阻塞主面板操作 */ }
-  }
-
-  function openInstallDrawer(preferredAgent?: string) {
-    const attentionAgent =
-      preferredAgent ??
-      setupOverview?.agents?.find(
-        (a: any) =>
-          a.configured &&
-          (a.outdated?.length > 0 || a.missing?.length > 0 || a.conflict?.length > 0 || a.overall === "unavailable"),
-      )?.agent ??
-      "claude";
-    optionalTouched.current = false;
-    setEnableAgySandbox(false);
-    setInstallAgent(attentionAgent);
-    setOptionalSkills([]);
-    setInstallError("");
-    setSetupMessage("");
-    setSetupReport(null);
-    setProbe(null);
-    setDrawer("install");
-  }
-
-  async function syncAllSetup() {
-    setSetupSyncBusy(true);
-    setError("");
-    try {
-      const value = await call("setup_sync", {});
-      setSetupOverview(value);
-      emitSetupUpdated();
-      const updated = (value?.agents ?? []).reduce((sum: number, a: any) => sum + (a.updated_items?.length ?? 0), 0);
-      setNotice(
-        value?.needs_attention
-          ? `已处理 ${updated} 项，仍有冲突或未就绪项，请点击「打开前置安装接入」查看详情。`
-          : updated > 0
-            ? `已一键同步 ${updated} 项前置接入配置。`
-            : "所有已接入 Agent 的前置配置均已是最新。",
-      );
-    } catch (e) {
-      setError((e as Error).message);
-    } finally {
-      setSetupSyncBusy(false);
-    }
-  }
-
-  async function dismissSetupBanner() {
-    setSetupSyncBusy(true);
-    try {
-      const value = await call("setup_dismiss_notice", {});
-      setSetupOverview(value);
-      emitSetupUpdated();
-    } catch { /* 静默 */ } finally {
-      setSetupSyncBusy(false);
-    }
-  }
-
-  useEffect(() => {
-    if (drawer !== "install") return;
-    let live = true;
-    setInstallError("");
-    setSetupMessage("");
-    setSetupReport(null);
-    void call("setup_check", { agent: installAgent, optional_skills: optionalSkills })
-      .then((value) => {
-        if (!live) return;
-        const installed: string[] = Array.isArray(value.installed_optional_skills)
-          ? value.installed_optional_skills
-          : [];
-        if (
-          !optionalTouched.current &&
-          installed.length > 0 &&
-          installed.some((name) => !optionalSkills.includes(name))
-        ) {
-          optionalTouched.current = true;
-          setOptionalSkills(installed);
-          return;
-        }
-        setSetupReport(value);
-        setNotifyCatalog(value.optional_skills ?? []);
-      })
-      .catch((e) => {
-        if (live) setInstallError((e as Error).message);
-      });
-    return () => {
-      live = false;
-    };
-  }, [drawer, installAgent, optionalSkills]);
-
-  // 连通测试进行中时每 2 秒刷新一次结果。
-  useEffect(() => {
-    if (drawer !== "install" || probe?.status !== "waiting") return;
-    const timer = setInterval(() => {
-      void call("setup_probe_status").then(setProbe).catch(() => {});
-    }, 2000);
-    return () => clearInterval(timer);
-  }, [drawer, probe?.status]);
-
-  useEffect(() => {
-    if (drawer === "detail" && (current?.agent === "codex" || current?.agent === "agy"))
-      void inspect(current);
-  }, [drawer, current?.id]);
-
-  useEffect(() => {
-    setEvents([]);
-    setEventNext(null);
-    setRecoveredBatch(null);
-    setEventsError("");
-    if ((drawer === "detail" || drawer === "route") && current) void loadEvents(current, 0);
-    return () => {
-      eventsGen.current++;
-    };
-  }, [drawer, current?.id]);
-
-  async function loadEvents(sub: any, after: number) {
-    const gen = ++eventsGen.current;
-    setEventsLoading(true);
-    setEventsError("");
-    try {
-      const value = await call("events", {
-        ...(sub.kind === "route"
-          ? { agent: sub.agent, external_session_id: sub.external_session_id }
-          : { subscription_id: sub.id }),
-        after_sequence: after,
-        limit: 20,
-      });
-      if (gen === eventsGen.current) {
-        setEvents((previous) => (after ? [...previous, ...value.items] : value.items));
-        setEventNext(value.next_sequence);
-      }
-    } catch (e) {
-      if (gen === eventsGen.current) setEventsError((e as Error).message);
-    } finally {
-      if (gen === eventsGen.current) setEventsLoading(false);
-    }
-  }
-
-  async function readBatch(id: string) {
-    const gen = ++eventsGen.current;
-    setEventsLoading(true);
-    setEventsError("");
-    try {
-      const value = await call("batch", { batch_id: id });
-      if (gen === eventsGen.current) setRecoveredBatch(value);
-    } catch (e) {
-      if (gen === eventsGen.current) setEventsError((e as Error).message);
-    } finally {
-      if (gen === eventsGen.current) setEventsLoading(false);
-    }
-  }
-
-  const capability = (a: string, key: string) =>
-    capabilities.find((item) => item.agent === a)?.capabilities?.[key] === true;
-
-  function sendAllowed(sub: any) {
-    if (!capability(sub.agent, "sendMessage")) return false;
-    if (sub.agent !== "codex" && sub.agent !== "agy") return true;
-    return (
-      snapshot?.agent === sub.agent &&
-      snapshot?.external_session_id === sub.external_session_id &&
-      snapshot.value.send_allowed === true
-    );
-  }
-
-  function sendReason(sub: any) {
-    if (sub.agent !== "codex" && sub.agent !== "agy")
-      return "该 Agent 不支持发送消息或能力尚未加载";
-    return snapshot?.external_session_id === sub.external_session_id
-      ? snapshot.value.send_reason || "请查阅最新状态后发送"
-      : "请先查阅会话，核对是否支持发送";
-  }
-
-  async function inspect(sub: any) {
-    const gen = ++inspectGen.current;
-    const t = { agent: sub.agent, external_session_id: sub.external_session_id };
-    setInspecting(true);
-    setError("");
-    setSnapshot(null);
-    try {
-      const value = await call("inspect", {
-        agent: t.agent,
-        external_session_id: t.external_session_id,
-      });
-      if (gen === inspectGen.current) {
-        setSnapshot({ agent: t.agent, external_session_id: t.external_session_id, value });
-        setRefreshVersion((v) => v + 1);
-      }
-    } catch (e) {
-      if (gen === inspectGen.current) setError((e as Error).message);
-    } finally {
-      if (gen === inspectGen.current) setInspecting(false);
-    }
-  }
-
-  async function saveConfig(sub: any) {
-    setBusy(true);
-    setError("");
-    try {
-      await call("update", {
-        subscription_id: sub.id,
-        max_consecutive_failures: Number(failures),
-      });
-      setNotice("订阅配置已保存。");
-      setRefreshVersion((v) => v + 1);
-      close();
-    } catch (e) {
-      setError((e as Error).message);
-    } finally {
-      setBusy(false);
-    }
-  }
-
-  async function send(sub: any) {
-    setBusy(true);
-    setError("");
-    try {
-      const value = await call("send", {
-        agent: sub.agent,
-        external_session_id: sub.external_session_id,
-        subscription_id: sub.id,
-        content: message,
-      });
-      setNotice(
-        `消息${label(value.message.status)}${value.message.error ? `：${value.message.error}` : value.message.status === "queued" ? "；会话空闲后推送，Claude 确认后显示已确认。" : "；已发送不代表任务完成。"}`,
-      );
-      setRefreshVersion((v) => v + 1);
-      close();
-      setMessage("");
-    } catch (e) {
-      setError((e as Error).message);
-    } finally {
-      setBusy(false);
-    }
-  }
-
   async function action(endpoint: string, id: string) {
     setBusy(true);
     setError("");
     try {
-      const value = await call(endpoint, { subscription_id: id });
-      setNotice(endpoint === "check" ? label(value.status) : "订阅已更新。");
-      setRefreshVersion((version) => version + 1);
+      const value = await call<{ status?: string }>(endpoint, {
+        subscription_id: id,
+      });
+      setNotice(
+        endpoint === "check" ? label(value.status ?? "") : "订阅已更新。",
+      );
+      triggerRefresh();
     } catch (e) {
       setError((e as Error).message);
     } finally {
@@ -534,7 +298,7 @@ export function AgentRelayPanel({ rpc, openSession }: PanelProps) {
     try {
       await call("stop", { subscription_id: id });
       setNotice("关注已结束；后续 push 仍送原会话，可单独屏蔽。");
-      setRefreshVersion((version) => version + 1);
+      triggerRefresh();
       setDrawer("");
     } catch (e) {
       setError((e as Error).message);
@@ -543,112 +307,7 @@ export function AgentRelayPanel({ rpc, openSession }: PanelProps) {
     }
   }
 
-  async function createSubscription(payload: any) {
-    {
-      const existing = await call("current", {
-        agent: payload.agent,
-        external_session_id: payload.external_session_id,
-      });
-      const normalized = payload.topic?.trim() || "定期汇报新的进展或回复";
-      if (
-        existing.subscription &&
-        (existing.subscription.topic !== normalized ||
-          (payload.dsh_session_id &&
-            payload.dsh_session_id !== existing.route?.dsh_session_id))
-      ) {
-        setConflict({ current: existing.subscription, payload });
-        return;
-      }
-    }
-    try {
-      const value = await call("subscribe", payload);
-      if (value.subscription?.status === "paused") {
-        setConflict({ current: value.subscription, payload, paused: true });
-        setNotice("原关注仍已暂停，定时检查尚未恢复；请选择继续关注或保持暂停。");
-        setRefreshVersion((v) => v + 1);
-        return;
-      }
-      setDrawer("");
-      setConflict(null);
-      setNotice(
-        value.subscription?.planning_state === "pending"
-          ? "关注已保存，等待 DSH 按主题规划频率；最长 24 小时。"
-          : value.schedule_ready
-            ? "关注已保存，宿主提醒已就绪。"
-            : "关注已保存，等待 DSH 判断或宿主提醒对账。",
-      );
-      if (cursor) {
-        setCursorStack([]);
-        setCursor(null);
-      } else setRefreshVersion((v) => v + 1);
-    } catch (e) {
-      if ((e as any).code !== "conflict") throw e;
-      const existing = await call("current", {
-        agent: payload.agent,
-        external_session_id: payload.external_session_id,
-      });
-      if (!existing.subscription) throw e;
-      setConflict({ current: existing.subscription, payload });
-    }
-  }
-
-  async function continueConflict() {
-    if (!conflict) return;
-    setBusy(true);
-    setError("");
-    try {
-      const sub = conflict.current;
-      if (sub.status === "paused") await call("resume", { subscription_id: sub.id });
-      else if (sub.muted)
-        await call("mute", {
-          agent: sub.agent,
-          external_session_id: sub.external_session_id,
-          muted: false,
-        });
-      setNotice("已继续原关注；保留原主题、接收会话与截止时间。");
-      setRefreshVersion((v) => v + 1);
-      close();
-      if (sub.dsh_session_id) await openReceiver(sub.dsh_session_id);
-    } catch (e) {
-      setError((e as Error).message);
-    } finally {
-      setBusy(false);
-    }
-  }
-
-  async function restartConflict() {
-    if (!conflict) return;
-    setBusy(true);
-    setError("");
-    try {
-      await call("stop", { subscription_id: conflict.current.id });
-      await createSubscription(conflict.payload);
-    } catch (e) {
-      setError((e as Error).message);
-    } finally {
-      setBusy(false);
-    }
-  }
-
-  async function resubscribe(sub: any) {
-    setBusy(true);
-    setError("");
-    try {
-      await createSubscription({
-        type: "poll",
-        agent: sub.agent,
-        external_session_id: sub.external_session_id,
-        topic: sub.topic,
-        max_consecutive_failures: sub.max_consecutive_failures,
-      });
-    } catch (e) {
-      setError((e as Error).message);
-    } finally {
-      setBusy(false);
-    }
-  }
-
-  async function muteRoute(sub: any) {
+  async function muteRoute(sub: SubscriptionView | RouteView) {
     setBusy(true);
     setError("");
     try {
@@ -670,7 +329,7 @@ export function AgentRelayPanel({ rpc, openSession }: PanelProps) {
           ? "已恢复接收 Agent 消息，原批次按原状态恢复。"
           : "已暂停接收 Agent 消息，事件仍保留；历史关注继续。",
       );
-      setRefreshVersion((v) => v + 1);
+      triggerRefresh();
     } catch (e) {
       setError((e as Error).message);
     } finally {
@@ -678,7 +337,7 @@ export function AgentRelayPanel({ rpc, openSession }: PanelProps) {
     }
   }
 
-  async function removeSubscription(sub: any) {
+  async function removeSubscription(sub: SubscriptionView) {
     setBusy(true);
     setError("");
     try {
@@ -688,7 +347,7 @@ export function AgentRelayPanel({ rpc, openSession }: PanelProps) {
         setSelected("");
         setDrawer("");
       }
-      setRefreshVersion((version) => version + 1);
+      triggerRefresh();
     } catch (e) {
       setError((e as Error).message);
     } finally {
@@ -700,13 +359,17 @@ export function AgentRelayPanel({ rpc, openSession }: PanelProps) {
     setBusy(true);
     setError("");
     try {
-      const value = await call("cleanup_subscriptions", {});
+      const value = await call<{
+        subscriptions: number;
+        notifications: number;
+        messages: number;
+      }>("cleanup_subscriptions", {});
       setNotice(
         `已清理：删除订阅 ${value.subscriptions} 条、通知 ${value.notifications} 条、消息 ${value.messages} 条。`,
       );
       setCursorStack([]);
       setCursor(null);
-      setRefreshVersion((version) => version + 1);
+      triggerRefresh();
     } catch (e) {
       setError((e as Error).message);
     } finally {
@@ -714,81 +377,16 @@ export function AgentRelayPanel({ rpc, openSession }: PanelProps) {
     }
   }
 
-  async function runSetup(
-    endpoint: "setup_check" | "setup_install" | "setup_uninstall",
-  ) {
-    setInstallBusy(true);
-    setInstallError("");
-    setSetupMessage("");
-    try {
-      const applySandbox = endpoint === "setup_install" && enableAgySandbox && setupReport?.agy_sandbox?.status === "missing";
-      const report = await call(endpoint, { agent: installAgent, optional_skills: optionalSkills,
-        ...(applySandbox ? { enable_agy_sandbox: true, agy_sandbox_revision: setupReport.agy_sandbox.revision } : {}),
-      });
-      if (endpoint === "setup_install") setEnableAgySandbox(false);
-      setSetupReport(report);
-      setNotifyCatalog(report.optional_skills ?? []);
-      const changed = report.items.filter(
-        (i: any) => i.action && i.action !== "skipped" && i.action !== "none",
-      ).length;
-      if (endpoint === "setup_check") setSetupMessage("检查完成。");
-      else if (endpoint === "setup_uninstall")
-        setSetupMessage("已卸载 channel 配置，通知 Skill 保留。");
-      else if (
-        report.overall === "needs_action" ||
-        report.overall === "unavailable" ||
-        report.items.some((i: any) => i.status !== "ok")
-      )
-        setInstallError(
-          `${changed > 0 ? `本次已处理 ${changed} 项，但` : ""}仍有安装项未就绪，请展开安装详情查看原因。`,
-        );
-      else
-        setSetupMessage(
-          changed > 0 ? `安装完成，本次处理 ${changed} 项。` : "无需改动，所有项已就绪。",
-        );
-      if (endpoint !== "setup_check") void refreshSetupOverview(true);
-    } catch (e) {
-      setInstallError((e as Error).message);
-    } finally {
-      setInstallBusy(false);
-    }
-  }
-
-  async function startProbe() {
-    setInstallError("");
-    try {
-      setProbe(await call("setup_probe_start"));
-    } catch (e) {
-      setInstallError((e as Error).message);
-    }
-  }
-
-  async function submit(event: Event) {
-    event.preventDefault();
-    setBusy(true);
-    setError("");
-    try {
-      await createSubscription({
-        agent,
-        external_session_id: external,
-        ...(target ? { dsh_session_id: target } : {}),
-        topic,
-        max_consecutive_failures: Number(failures),
-      });
-    } catch (e) {
-      setError((e as Error).message);
-    } finally {
-      setBusy(false);
-    }
-  }
-
-  const setFilterField = (key: "agent" | "status" | "type", value: string) => {
+  const setFilterField = (
+    key: "agent" | "status" | "type",
+    value: string,
+  ) => {
     setFilter({ ...filter, [key]: value });
     setCursorStack([]);
     setCursor(null);
   };
 
-  const controls = (sub: any, compact = false) =>
+  const controls = (sub: SubscriptionView, compact = false) =>
     h(
       "div",
       { className: "actions" },
@@ -798,7 +396,7 @@ export function AgentRelayPanel({ rpc, openSession }: PanelProps) {
           {
             disabled: busy,
             title: "打开这条订阅原来绑定的 DSH 接收会话",
-            onClick: () => openReceiver(sub.dsh_session_id),
+            onClick: () => openReceiver(sub.dsh_session_id!),
           },
           "打开 DSH 接收会话",
         ),
@@ -855,7 +453,7 @@ export function AgentRelayPanel({ rpc, openSession }: PanelProps) {
           "button",
           {
             disabled: busy,
-            onClick: () => void resubscribe(sub),
+            onClick: () => void create.resubscribe(sub),
           },
           "重新订阅",
         ),
@@ -878,7 +476,7 @@ export function AgentRelayPanel({ rpc, openSession }: PanelProps) {
         ),
     );
 
-  const renderRow = (sub: any) =>
+  const renderRow = (sub: SubscriptionView) =>
     h(
       "tr",
       { key: sub.id },
@@ -890,16 +488,19 @@ export function AgentRelayPanel({ rpc, openSession }: PanelProps) {
           {
             className: "link title",
             onClick: () => {
-              inspectGen.current++;
+              detail.resetSnapshot();
               setSelected(sub.id);
-              setSnapshot(null);
               setDrawer("detail");
             },
           },
           sub.external_session_title ?? sub.external_session_id,
         ),
         sub.external_cwd &&
-          h("div", { className: "muted small path", title: sub.external_cwd }, sub.external_cwd),
+          h(
+            "div",
+            { className: "muted small path", title: sub.external_cwd },
+            sub.external_cwd,
+          ),
       ),
       h(
         "td",
@@ -918,7 +519,11 @@ export function AgentRelayPanel({ rpc, openSession }: PanelProps) {
         h("div", { className: "small muted" }, planningText(sub)),
         sub.muted ? h("div", { className: "small warn" }, "push 已屏蔽") : null,
       ),
-      h("td", { className: "frequency-cell" }, h("div", { className: "small muted" }, frequencyText(sub))),
+      h(
+        "td",
+        { className: "frequency-cell" },
+        h("div", { className: "small muted" }, frequencyText(sub)),
+      ),
       h(
         "td",
         { className: "start-time" },
@@ -937,7 +542,9 @@ export function AgentRelayPanel({ rpc, openSession }: PanelProps) {
         null,
         h(
           "div",
-          { className: `small ${sub.last_check_status === "error" ? "warn" : "muted"}` },
+          {
+            className: `small ${sub.last_check_status === "error" ? "warn" : "muted"}`,
+          },
           checkText(sub),
         ),
       ),
@@ -955,6 +562,9 @@ export function AgentRelayPanel({ rpc, openSession }: PanelProps) {
       ),
       h("td", null, controls(sub, true)),
     );
+
+  const activeSub =
+    current && current.kind !== "route" ? (current as SubscriptionView) : null;
 
   return h(
     "div",
@@ -980,22 +590,18 @@ export function AgentRelayPanel({ rpc, openSession }: PanelProps) {
           "button",
           {
             disabled: lockConflict || retryingLock,
-            onClick: () => openInstallDrawer(),
+            onClick: () => setup.openInstallDrawer(),
           },
-          setupOverview?.needs_attention ? "前置安装接入（需处理）" : "前置安装接入",
+          setup.setupOverview?.needs_attention
+            ? "前置安装接入（需处理）"
+            : "前置安装接入",
         ),
         h(
           "button",
           {
             className: "primary",
             disabled: lockConflict || retryingLock,
-            onClick: () => {
-              setTopic("");
-              setFailures("3");
-              setTarget("");
-              setError("");
-              setDrawer("create");
-            },
+            onClick: () => create.openCreate(),
           },
           "新建订阅",
         ),
@@ -1012,7 +618,11 @@ export function AgentRelayPanel({ rpc, openSession }: PanelProps) {
               role: "alert",
               "data-dsh-part": "lock-conflict-banner",
             },
-            h("strong", null, error || "检测到另一个 DSH 实例正在运行，请先关闭后重试"),
+            h(
+              "strong",
+              null,
+              error || "检测到另一个 DSH 实例正在运行，请先关闭后重试",
+            ),
             h(
               "p",
               { className: "muted small" },
@@ -1034,106 +644,15 @@ export function AgentRelayPanel({ rpc, openSession }: PanelProps) {
           )
         : error && h("div", { className: "error", role: "alert" }, error),
       notice && h("div", { className: "notice", role: "status" }, notice),
-      setupOverview?.show_banner && (() => {
-        const configured = (setupOverview.agents ?? []).filter((a: any) => a.configured);
-        const versionLabel = setupOverview.previous_version && setupOverview.previous_version !== setupOverview.plugin_version
-          ? `v${setupOverview.previous_version} → v${setupOverview.plugin_version}`
-          : `v${setupOverview.plugin_version}`;
-        const title = setupOverview.needs_attention
-          ? `前置接入需要更新或核对（${versionLabel}）`
-          : setupOverview.first_time
-            ? `欢迎使用海螺 ${versionLabel}`
-            : setupOverview.auto_synced_count > 0
-              ? `插件已更新（${versionLabel}），启动时已自动同步 ${setupOverview.auto_synced_count} 项前置配置`
-              : `插件已更新（${versionLabel}），全部已接入项校验通过`;
-        const nextSteps: string[] = [];
-        for (const a of configured) {
-          for (const step of a.next_steps ?? []) {
-            if (!nextSteps.includes(step)) nextSteps.push(step);
-          }
-        }
-        return h(
-          "section",
-          {
-            className: `setup-banner${setupOverview.needs_attention ? " attention" : ""}`,
-            "data-dsh-part": "setup-banner",
-          },
-          h("strong", null, title),
-          setupOverview.first_time
-            ? h(
-                "p",
-                { className: "muted small" },
-                "尚未检测到已接入的外部 Agent。如需订阅进度、接收主动通知或跨 Agent 接力，请点击下方按钮按需安装 Claude、Codex 或 Antigravity 前置接入。",
-              )
-            : h(
-                "ul",
-                { className: "small" },
-                ...configured.map((a: any) => {
-                  const parts: string[] = [];
-                  if (a.updated_items?.length) parts.push(`已自动更新 ${a.updated_items.length} 项`);
-                  if (a.outdated?.length) parts.push(`${a.outdated.length} 项待更新`);
-                  if (a.missing?.length) parts.push(`${a.missing.length} 项待补齐`);
-                  if (a.conflict?.length) parts.push(`${a.conflict.length} 项有人工改动冲突（未自动覆盖）`);
-                  if (!parts.length) parts.push(a.overall === "unavailable" ? "环境不可用" : "全部就绪");
-                  return h(
-                    "li",
-                    {
-                      key: a.agent,
-                      className: a.conflict?.length || a.overall === "unavailable" ? "error" : a.outdated?.length || a.missing?.length ? "warn" : "muted",
-                    },
-                    `${agentName(a.agent)}：${parts.join("；")}`,
-                  );
-                }),
-              ),
-          nextSteps.length > 0 &&
-            h(
-              "div",
-              { className: "muted small" },
-              nextSteps.map((step, i) => h("p", { key: i }, `提示：${step}`)),
-            ),
-          h(
-            "div",
-            { className: "row" },
-            setupOverview.needs_attention &&
-              h(
-                "button",
-                {
-                  className: "primary",
-                  disabled: setupSyncBusy || busy,
-                  onClick: () => void syncAllSetup(),
-                },
-                setupSyncBusy ? "正在同步…" : "一键修复全部已接入项",
-              ),
-            h(
-              "button",
-              {
-                className: setupOverview.first_time ? "primary" : undefined,
-                disabled: setupSyncBusy || busy,
-                onClick: () => openInstallDrawer(),
-              },
-              setupOverview.first_time ? "立即配置前置接入" : "打开前置安装接入",
-            ),
-            !setupOverview.first_time &&
-              h(
-                "button",
-                {
-                  disabled: setupSyncBusy || busy,
-                  onClick: () => void refreshSetupOverview(true),
-                },
-                "重新检查",
-              ),
-            !setupOverview.needs_attention &&
-              h(
-                "button",
-                {
-                  disabled: setupSyncBusy,
-                  onClick: () => void dismissSetupBanner(),
-                },
-                setupOverview.first_time ? "暂不提示" : "知道了",
-              ),
-          ),
-        );
-      })(),
+      setup.setupOverview?.show_banner &&
+        renderSetupBanner(setup.setupOverview, {
+          busy,
+          setupSyncBusy: setup.setupSyncBusy,
+          onSyncAll: () => void setup.syncAllSetup(),
+          onOpenInstall: () => setup.openInstallDrawer(),
+          onRefreshOverview: () => void setup.refreshSetupOverview(true),
+          onDismiss: () => void setup.dismissSetupBanner(),
+        }),
       h(
         "div",
         { className: "row between" },
@@ -1147,23 +666,38 @@ export function AgentRelayPanel({ rpc, openSession }: PanelProps) {
       h(
         "div",
         { className: "filters row" },
-        filterSelect("Agent 筛选", filter.agent, (v) => setFilterField("agent", v), [
-          ["", "全部 Agent"],
-          ["claude", "Claude"],
-          ["codex", "Codex"],
-          ["agy", "Antigravity"],
-        ]),
-        filterSelect("类型筛选", filter.type, (v) => setFilterField("type", v), [
-          ["", "全部类型"],
-          ["poll", "主动订阅"],
-          ["push", "主动通知"],
-        ]),
-        filterSelect("状态筛选", filter.status, (v) => setFilterField("status", v), [
-          ["", "全部状态"],
-          ["active", "订阅中"],
-          ["paused", "已暂停"],
-          ["ended", "已结束"],
-        ]),
+        filterSelect(
+          "Agent 筛选",
+          filter.agent,
+          (v) => setFilterField("agent", v),
+          [
+            ["", "全部 Agent"],
+            ["claude", "Claude"],
+            ["codex", "Codex"],
+            ["agy", "Antigravity"],
+          ],
+        ),
+        filterSelect(
+          "类型筛选",
+          filter.type,
+          (v) => setFilterField("type", v),
+          [
+            ["", "全部类型"],
+            ["poll", "主动订阅"],
+            ["push", "主动通知"],
+          ],
+        ),
+        filterSelect(
+          "状态筛选",
+          filter.status,
+          (v) => setFilterField("status", v),
+          [
+            ["", "全部状态"],
+            ["active", "订阅中"],
+            ["paused", "已暂停"],
+            ["ended", "已结束"],
+          ],
+        ),
         (filter.agent || filter.type || filter.status) &&
           h(
             "button",
@@ -1206,7 +740,11 @@ export function AgentRelayPanel({ rpc, openSession }: PanelProps) {
             "div",
             { className: "empty" },
             h("strong", null, "暂无订阅"),
-            h("p", { className: "muted" }, "点击「新建订阅」开始关注一个外部会话。"),
+            h(
+              "p",
+              { className: "muted" },
+              "点击「新建订阅」开始关注一个外部会话。",
+            ),
           )
         : h(
             "div",
@@ -1256,7 +794,9 @@ export function AgentRelayPanel({ rpc, openSession }: PanelProps) {
               {
                 onClick: () => {
                   const prev =
-                    cursorStack.length > 0 ? cursorStack[cursorStack.length - 1] : null;
+                    cursorStack.length > 0
+                      ? cursorStack[cursorStack.length - 1]
+                      : null;
                   setCursorStack((stack) => stack.slice(0, -1));
                   setCursor(prev);
                 },
@@ -1278,133 +818,113 @@ export function AgentRelayPanel({ rpc, openSession }: PanelProps) {
             ),
         ),
     ),
-    // 会话路由暂不在任务跟踪页展示；底层路由仍用于 push 投递和浏览器通知跳转。
-    conflict &&
-      renderConflictDrawer(conflict, {
+    create.conflict &&
+      renderConflictDrawer(create.conflict, {
         busy,
-        onClose: close,
-        onClearConflict: () => setConflict(null),
-        onContinue: () => void continueConflict(),
-        onRestart: () => void restartConflict(),
+        onClose: closeDrawer,
+        onClearConflict: () => create.setConflict(null),
+        onContinue: () => void create.continueConflict(),
+        onRestart: () => void create.restartConflict(),
       }),
-    !conflict &&
+    !create.conflict &&
       drawer === "create" &&
       renderCreateDrawer({
-        agent,
-        external,
-        target,
-        topic,
-        failures,
-        candidates,
-        targets,
-        candidateLoading,
-        candidateError,
+        agent: create.agent,
+        external: create.external,
+        target: create.target,
+        topic: create.topic,
+        failures: create.failures,
+        candidates: create.candidates,
+        targets: create.targets,
+        candidateLoading: create.candidateLoading,
+        candidateError: create.candidateError,
         busy,
-        onClose: close,
-        onSubmit: submit,
-        onChangeAgent: (v) => {
-          setAgent(v);
-          setExternal("");
-        },
-        onChangeExternal: setExternal,
-        onRefreshCandidates: () => setCandidateRevision((v) => v + 1),
-        onChangeTarget: setTarget,
-        onChangeTopic: setTopic,
-        onChangeFailures: setFailures,
+        onClose: closeDrawer,
+        onSubmit: create.submit,
+        onChangeAgent: create.changeAgent,
+        onChangeExternal: create.setExternal,
+        onRefreshCandidates: create.refreshCandidates,
+        onChangeTarget: create.setTarget,
+        onChangeTopic: create.setTopic,
+        onChangeFailures: create.setFailures,
       }),
     drawer === "detail" &&
-      current &&
-      renderDetailDrawer(current, {
+      activeSub &&
+      renderDetailDrawer(activeSub, {
         busy,
-        inspecting,
-        snapshot,
+        inspecting: detail.inspecting,
+        snapshot: detail.snapshot,
         error,
-        canSnapshot: capability(current.agent, "snapshot"),
-        canSend: sendAllowed(current),
-        sendReasonText: sendReason(current),
-        onClose: close,
-        onInspect: (sub) => void inspect(sub),
+        canSnapshot: hasCapability(capabilities, activeSub.agent, "snapshot"),
+        canSend: detail.sendAllowed(activeSub),
+        sendReasonText: detail.sendReason(activeSub),
+        onClose: closeDrawer,
+        onInspect: (sub) => void detail.inspect(sub),
         onOpenSend: () => {
-          setMessage("");
+          detail.setMessage("");
           setDrawer("send");
         },
         onOpenEdit: (sub) => {
-          setFailures(String(sub.max_consecutive_failures));
+          create.setFailures(String(sub.max_consecutive_failures));
           setDrawer("edit");
         },
-        eventSection: renderEventSection(current, {
-          events,
-          eventNext,
-          eventsLoading,
-          eventsError,
-          recoveredBatch,
-          onLoadMore: (sub, after) => void loadEvents(sub, after),
-          onReadBatch: (id) => void readBatch(id),
+        eventSection: renderEventSection(activeSub, {
+          events: detail.events,
+          eventNext: detail.eventNext,
+          eventsLoading: detail.eventsLoading,
+          eventsError: detail.eventsError,
+          recoveredBatch: detail.recoveredBatch,
+          onLoadMore: (sub, after) => void detail.loadEvents(sub, after),
+          onReadBatch: (id) => void detail.readBatch(id),
         }),
-        controls: controls(current),
+        controls: controls(activeSub),
       }),
     drawer === "stop" &&
-      current &&
-      renderStopDrawer(current, {
+      activeSub &&
+      renderStopDrawer(activeSub, {
         busy,
-        onClose: close,
-        onConfirm: () => void stopCurrent(current.id),
+        onClose: closeDrawer,
+        onConfirm: () => void stopCurrent(activeSub.id),
       }),
     drawer === "edit" &&
-      current &&
-      renderEditDrawer(current, {
+      activeSub &&
+      renderEditDrawer(activeSub, {
         busy,
-        failures,
+        failures: create.failures,
         error,
-        onChangeFailures: setFailures,
-        onClose: close,
-        onSave: (sub) => void saveConfig(sub),
+        onChangeFailures: create.setFailures,
+        onClose: closeDrawer,
+        onSave: (sub) => void detail.saveConfig(sub),
       }),
     drawer === "send" &&
-      current &&
-      renderSendDrawer(current, {
+      activeSub &&
+      renderSendDrawer(activeSub, {
         busy,
-        message,
+        message: detail.message,
         error,
-        canSend: sendAllowed(current),
-        onChangeMessage: setMessage,
-        onClose: close,
-        onSend: (sub) => void send(sub),
+        canSend: detail.sendAllowed(activeSub),
+        onChangeMessage: detail.setMessage,
+        onClose: closeDrawer,
+        onSend: (sub) => void detail.send(sub),
       }),
     drawer === "install" &&
       renderInstallDrawer({
         busy,
-        installAgent,
-        notifyCatalog,
-        optionalSkills,
-        installBusy,
-        setupReport,
-        probe,
-        installError,
-        setupMessage,
-        onClose: close,
-        enableAgySandbox,
-        onToggleSandbox: setEnableAgySandbox,
-        onChangeAgent: (v) => {
-          optionalTouched.current = false;
-          setEnableAgySandbox(false);
-          setInstallAgent(v);
-          setOptionalSkills([]);
-          setSetupReport(null);
-          setInstallError("");
-          setSetupMessage("");
-        },
-        onToggleOptionalSkill: (name, checked) => {
-          optionalTouched.current = true;
-          if (name === "agy-notify") setEnableAgySandbox(false);
-          setOptionalSkills((list) =>
-            checked ? [...list, name] : list.filter((item) => item !== name),
-          );
-          setSetupReport(null);
-          setSetupMessage("");
-        },
-        onRunSetup: (endpoint) => void runSetup(endpoint),
-        onStartProbe: () => void startProbe(),
+        installAgent: setup.installAgent,
+        notifyCatalog: setup.notifyCatalog,
+        optionalSkills: setup.optionalSkills,
+        installBusy: setup.installBusy,
+        setupReport: setup.setupReport,
+        probe: setup.probe,
+        installError: setup.installError,
+        setupMessage: setup.setupMessage,
+        onClose: closeDrawer,
+        enableAgySandbox: setup.enableAgySandbox,
+        onToggleSandbox: setup.setEnableAgySandbox,
+        onChangeAgent: setup.changeAgent,
+        onToggleOptionalSkill: setup.toggleOptionalSkill,
+        onRunSetup: (endpoint) => void setup.runSetup(endpoint),
+        onStartProbe: () => void setup.startProbe(),
       }),
   );
 }
@@ -1446,7 +966,9 @@ function RelayUnreadHover({
   unread: UnreadController;
 }) {
   const receipts = useSyncExternalStore(unread.subscribe, unread.getSnapshot);
-  return receipts.has(sessionId) ? h("span", null, "有未读的外部 Agent 消息") : null;
+  return receipts.has(sessionId)
+    ? h("span", null, "有未读的外部 Agent 消息")
+    : null;
 }
 
 interface RelayClientContext {
@@ -1481,7 +1003,8 @@ export function apply(ctx: RelayClientContext): void {
   const unread = createUnreadController(ctx.connection.rpc, {
     sessions: ctx.sessions,
     layout: ctx.layout,
-    visible: () => document.visibilityState === "visible" && document.hasFocus(),
+    visible: () =>
+      document.visibilityState === "visible" && document.hasFocus(),
     onVisibilityChange(listener) {
       document.addEventListener("visibilitychange", listener);
       window.addEventListener("focus", listener);

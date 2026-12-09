@@ -103,7 +103,7 @@ export type RunPromptResult =
 // 检查失败：拿不到会话状态。会话不存在不属于此类，由 Snapshot.closed 表示。
 export class AdapterError extends Error {
   constructor(
-    readonly code: "unavailable" | "parse_error" | "invalid_input",
+    readonly code: "unavailable" | "parse_error" | "invalid_input" | "schema_incompatible",
     message: string,
   ) {
     super(message);

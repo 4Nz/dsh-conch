@@ -383,3 +383,18 @@ test("AgyBridge 端到端：Sidecar 长轮询、桌面会话发送、归档拒�
   assert.equal(timeoutOutcome.status, "unknown");
   isolatedBridge.dispose();
 });
+
+test("AgyAdapter：本地索引表结构变更时抛出 schema_incompatible 错误", async (t) => {
+  const root = mkdtempSync(join(tmpdir(), "relay-agy-schema-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const dataDir = join(root, ".gemini", "antigravity");
+  mkdirSync(dataDir, { recursive: true });
+  const db = new DatabaseSync(join(dataDir, "conversation_summaries.db"));
+  db.exec("CREATE TABLE renamed_summaries (id TEXT PRIMARY KEY);");
+  db.close();
+  const adapter = createAgyAdapter({ homeDir: root, env: {} });
+  await assert.rejects(
+    () => adapter.listSessions(),
+    (error) => error?.code === "schema_incompatible" && /表结构已变更/.test(error?.message ?? ""),
+  );
+});

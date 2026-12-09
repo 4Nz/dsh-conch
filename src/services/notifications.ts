@@ -91,6 +91,13 @@ export function createNotificationService({
     }
   }
   return {
+    hasPending() {
+      return (
+        store.notifications.listUnknown().length > 0 ||
+        store.notifications.listDue({ now: Number.MAX_SAFE_INTEGER, limit: 1 })
+          .length > 0
+      );
+    },
     drain() {
       if (!running)
         running = run().finally(() => {
@@ -100,4 +107,7 @@ export function createNotificationService({
     },
   };
 }
-export type NotificationService = ReturnType<typeof createNotificationService>;
+export interface NotificationService {
+  drain(): Promise<void>;
+  hasPending?(): boolean;
+}

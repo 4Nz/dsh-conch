@@ -65,3 +65,33 @@ test("工具把 DSH 执行会话传入共用服务，注册所有 M2 工具", as
     assert.equal(received[1].subscription_id,"sub");
   }
 });
+
+test("registerTools 优先采用 AdapterRegistry 声明的动态 Agent 列表", () => {
+  const tools = new Map();
+  registerTools(
+    {
+      tools: {
+        register(tool) {
+          tools.set(tool.name, tool);
+        },
+      },
+    },
+    { subscriptions: { list: () => ({ items: [] }) } },
+    { call: async () => ({ ok: true, value: {} }) },
+    undefined,
+    undefined,
+    { ids: () => ["claude", "codex", "agy", "custom-agent"] },
+  );
+  assert.deepEqual(tools.get("relay_list_sessions").parameters.properties.agent.enum, [
+    "claude",
+    "codex",
+    "agy",
+    "custom-agent",
+  ]);
+  assert.deepEqual(tools.get("relay_list").parameters.properties.agent.enum, [
+    "claude",
+    "codex",
+    "agy",
+    "custom-agent",
+  ]);
+});
