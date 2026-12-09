@@ -1,5 +1,10 @@
 # 变更记录
 
+## 0.3.4 - 2026-12-09
+
+- **运行锁冲突待机模式与热恢复（合入 #34）**：当同一数据目录已被另一个 DSH 实例（例如后台运行中的 `dsh web`）占用时，插件不再在激活阶段抛错导致桌面端插件市场安装回滚，而是进入待机模式（不打开业务库、不写文件、不启监听端口）；任务跟踪面板、侧栏图标与 TeamRelay 设置页统一提示「检测到另一个 DSH 实例正在运行，请先关闭后重试」，关闭另一实例后点击「重试」即可就地热恢复，无需重装或重启桌面端；同步修复本机通知服务快速启停竞态。
+- **Antigravity Automations 图文提示与 Codex CLI 跨平台前置安装兼容（合入 #33）**：在「前置安装接入」Antigravity 页签主区域直接展示 `DSH Agent Relay Bridge` 开启指引与内联示意图及在线 Sidecar 数量；支持在仅装 Codex Desktop、未装 `codex` CLI 且具备 `npm` 的环境下一键自动安装 `@openai/codex`（经 Node 直接调用 `npm-cli.js` 绕开 Windows `npm.ps1` 拦截）；在 Windows PowerShell 拦截标准 npm `codex.ps1` 时自动备份移除以解析到同目录 `codex.cmd`，非标准脚本标为冲突不覆盖。
+
 ## 0.3.3 - 2026-12-07
 
 - **DSH 桌面版与桌面插件市场适配**：将 `@deepseek-ai/dsh-home-paths` 从 `dependencies` 移至 `peerDependencies` 并与 `@deepseek-ai/dsh-tools` 统一声明 `0.2.x` 兼容范围，消除桌面版 `dshmarket` 兼容拦截与 pnpm 宿主包遮蔽；补充 256 KiB 以内的包内图标 `assets/plugin-icon.png` 及中英文 `locale/*.json` 元信息，适配桌面版内置插件管理与发现页展示。
