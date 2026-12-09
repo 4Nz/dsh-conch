@@ -298,7 +298,7 @@ export function createCodexAdapter(
       const snapGen = generation;
       try {
         const readRes = object(
-          object(await waker.request("thread/read", { threadId: sessionId })).thread,
+          object(await waker.request("thread/read", { threadId: sessionId, includeTurns: false })).thread,
         );
         const statusType = string(object(readRes.status).type);
         if (statusType === "active") {
@@ -433,7 +433,10 @@ export function createCodexAdapter(
         return;
       }
       try {
-        const resumeRes = object(await waker.request("thread/resume", { threadId: sessionId }));
+        // 显式传 excludeTurns: true，避免长会话把全部历史轮次塞进单条 JSON-RPC 响应触发 16MB 帧上限或超时而中断唤醒。
+        const resumeRes = object(
+          await waker.request("thread/resume", { threadId: sessionId, excludeTurns: true }),
+        );
         const threadObj =
           resumeRes.thread && typeof resumeRes.thread === "object" && !Array.isArray(resumeRes.thread)
             ? (resumeRes.thread as RecordValue)
@@ -516,7 +519,7 @@ export function createCodexAdapter(
     for await (const session of sessions(client, true))
       if (session.id === id) return "外部会话已归档";
     const current = object(
-      object(await client.request("thread/read", { threadId: id })).thread,
+      object(await client.request("thread/read", { threadId: id, includeTurns: false })).thread,
     );
     if (string(current.id) !== id) bad();
     const status = string(object(current.status).type);
@@ -799,7 +802,7 @@ export function createCodexAdapter(
         let shouldRelease = false;
         try {
           const readRes = object(
-            object(await current.request("thread/read", { threadId: tid })).thread,
+            object(await current.request("thread/read", { threadId: tid, includeTurns: false })).thread,
           );
           const statusType = string(object(readRes.status).type);
           if (statusType === "active") {
@@ -1096,7 +1099,7 @@ export function createCodexAdapter(
             void (async () => {
               try {
                 const thread = object(
-                  object(await current.request("thread/read", { threadId: id })).thread,
+                  object(await current.request("thread/read", { threadId: id, includeTurns: false })).thread,
                 );
                 const statusType = string(object(thread.status).type);
                 if (statusType === "active") {
