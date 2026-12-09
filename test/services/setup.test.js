@@ -9,7 +9,7 @@ import { createChannelCredentialService, createNotificationCredentialService } f
 
 const SKILL = "---\nname: dsh-notify\n---\n# 通知技能\n";
 
-function fixture(t, { version = "2.1.311", flag = true, agents = [], registrations = [], shell = "/bin/zsh", codexVersion = "0.163.0", agyVersion = "1.1.14", agyRegistrations = [], platform = process.platform, existsFile } = {}) {
+function fixture(t, { version = "2.1.311", flag = true, agents = [], registrations = [], shell = "/bin/zsh", codexVersion = "0.163.0", agyVersion = "1.1.14", agyRegistrations = [], platform = process.platform, existsFile, envExtra = {}, codexInstaller, probePowerShell, codexRunnerOverride } = {}) {
   const root = mkdtempSync(join(tmpdir(), "relay-setup-"));
   const home = join(root, "home");
   mkdirSync(home);
@@ -67,7 +67,9 @@ function fixture(t, { version = "2.1.311", flag = true, agents = [], registratio
   };
   const service = createSetupService({
     run,
-    codexRunner,
+    codexRunner: codexRunnerOverride ?? codexRunner,
+    codexInstaller,
+    probePowerShell,
     agyRunner,
     agyBridge: { registrations: () => agyRegistrations },
     agyBridgeCredentials: createChannelCredentialService({ dataDir, name: "agy-bridge-credential.json" }),
@@ -79,7 +81,7 @@ function fixture(t, { version = "2.1.311", flag = true, agents = [], registratio
       endpoint: "http://127.0.0.1:37421/api/agent-relay/notifications",
     }),
     homeDir: home,
-    env: { SHELL: shell },
+    env: { SHELL: shell, ...envExtra },
     platform,
     existsFile,
     nodePath: "/usr/local/bin/node",
@@ -389,7 +391,13 @@ test("Codex 检查命令与通知 Skill，安装时直接写入 SKILL.md", async
 });
 
 test("Codex 未安装时标记 unavailable，通知 Skill 不覆盖安装", async (t) => {
-  const { service, home } = fixture(t, { codexVersion: null });
+  const { service, home } = fixture(t, {
+    codexVersion: null,
+    codexInstaller: {
+      available: false,
+      install: async () => ({ ok: false, message: "未检测到 npm" }),
+    },
+  });
   const report = await service.check("codex");
   assert.equal(report.overall, "unavailable");
   assert.equal(byKey(report).codex.status, "unavailable");
@@ -664,4 +672,139 @@ test("选装与必装 Skill 部分文件已匹配新插件包但清单滞后时�
   assert.equal(byKey(await service.check("codex", ["demo-notify"]))["demo-notify"].status, "conflict");
   await service.install("codex", ["demo-notify"]);
   assert.equal(readFileSync(join(targetDir, "open.mjs"), "utf8"), "用户手工改动");
+});
+
+test("Codex 仅装桌面端缺少 CLI 时标记 missing，首次安装默认安装 CLI 并写入 Skill", async (t) => {
+  let installedCli = false;
+  let installCalls = 0;
+  const { service, home } = fixture(t, {
+    codexRunnerOverride: async (args) => {
+      if (!installedCli) throw new Error("spawn codex ENOENT");
+      if (args[0] === "--version") return { code: 0, stdout: "codex-cli 0.174.0\n", stderr: "", timedOut: false };
+      return { code: 0, stdout: "", stderr: "", timedOut: false };
+    },
+    codexInstaller: {
+      available: true,
+      async install() {
+        installCalls++;
+        installedCli = true;
+        return { ok: true, prefix: join(home, "npm-global"), message: "已安装 @openai/codex" };
+      },
+    },
+  });
+  mkdirSync(join(home, ".codex"), { recursive: true });
+  writeFileSync(join(home, ".codex", "config.toml"), "model = \"gpt-5\"\n");
+
+  const before = await service.check("codex");
+  assert.equal(before.overall, "needs_action");
+  assert.equal(byKey(before).codex.status, "missing");
+  assert.match(byKey(before).codex.message, /桌面端.*@openai\/codex/);
+  assert.equal(installCalls, 0);
+
+  const installed = await service.install("codex");
+  assert.equal(installCalls, 1);
+  assert.equal(installed.overall, "changed");
+  assert.equal(byKey(installed).codex.status, "ok");
+  assert.equal(byKey(installed).codex.action, "installed");
+  assert.equal(installed.version, "0.174.0");
+  assert.equal(byKey(installed).skill.status, "ok");
+  assert.equal(byKey(installed)["create-agent-notify"].status, "ok");
+  assert.equal(existsSync(join(home, ".codex", "skills", "dsh-notify", "SKILL.md")), true);
+});
+
+test("Codex 自动安装 CLI 失败时标记 unavailable，不误报成功且不写 Skill", async (t) => {
+  const { service, home } = fixture(t, {
+    codexVersion: null,
+    codexInstaller: {
+      available: true,
+      async install() {
+        return { ok: false, message: "自动安装 Codex CLI 失败（退出码 1），请手动执行 npm install -g @openai/codex" };
+      },
+    },
+  });
+  const before = await service.check("codex");
+  assert.equal(before.overall, "needs_action");
+  assert.equal(byKey(before).codex.status, "missing");
+
+  const failed = await service.install("codex");
+  assert.equal(failed.overall, "unavailable");
+  assert.equal(byKey(failed).codex.status, "unavailable");
+  assert.match(byKey(failed).codex.message, /自动安装 Codex CLI 失败/);
+  assert.equal(byKey(failed).skill.action, "none");
+  assert.equal(existsSync(join(home, ".codex", "skills", "dsh-notify", "SKILL.md")), false);
+});
+
+test("Windows 上 PowerShell 拦截标准 npm codex.ps1 时自动备份移除以解析到 codex.cmd，不覆盖自定义脚本", async (t) => {
+  const npmRoot = mkdtempSync(join(tmpdir(), "relay-win-npm-"));
+  t.after(() => rmSync(npmRoot, { recursive: true, force: true }));
+  const npmBin = join(npmRoot, "npm");
+  mkdirSync(npmBin, { recursive: true });
+  const cmdPath = join(npmBin, "codex.cmd");
+  const ps1Path = join(npmBin, "codex.ps1");
+  writeFileSync(cmdPath, "@echo off\n");
+  const stdPs1 = "#!/usr/bin/env pwsh\n$basedir=Split-Path $MyInvocation.MyCommand.Definition -Parent\n& node \"$basedir/node_modules/@openai/codex/bin/codex.js\" $args\n";
+  writeFileSync(ps1Path, stdPs1);
+
+  const { service } = fixture(t, {
+    platform: "win32",
+    codexVersion: "0.174.0",
+    envExtra: { APPDATA: npmRoot, PATH: npmBin },
+    probePowerShell: async () => ({
+      code: 1,
+      stdout: "",
+      stderr: "File codex.ps1 cannot be loaded because running scripts is disabled on this system. PSSecurityException UnauthorizedAccess",
+      timedOut: false,
+    }),
+  });
+
+  const checked = await service.check("codex");
+  assert.equal(byKey(checked).codex_ps_shim.status, "outdated");
+  assert.match(byKey(checked).codex_ps_shim.message, /PSSecurityException/);
+
+  const fixed = await service.install("codex");
+  assert.equal(fixed.overall, "changed");
+  assert.equal(byKey(fixed).codex_ps_shim.status, "ok");
+  assert.equal(byKey(fixed).codex_ps_shim.action, "updated");
+  assert.ok(byKey(fixed).codex_ps_shim.backup);
+  assert.equal(existsSync(ps1Path), false);
+  assert.equal(existsSync(cmdPath), true);
+  assert.equal(readFileSync(byKey(fixed).codex_ps_shim.backup, "utf8"), stdPs1);
+  assert.ok(fixed.next_steps.some((s) => s.includes("codex.cmd")));
+
+  // 检查已修复状态
+  const afterCheck = await service.check("codex");
+  assert.equal(byKey(afterCheck).codex_ps_shim.status, "ok");
+
+  // 若用户存在非标准自定义 codex.ps1，标记 conflict 且绝不删除
+  writeFileSync(ps1Path, "Write-Host 'user custom script'\n");
+  const customCheck = await service.check("codex");
+  assert.equal(byKey(customCheck).codex_ps_shim.status, "conflict");
+  await service.install("codex");
+  assert.equal(readFileSync(ps1Path, "utf8"), "Write-Host 'user custom script'\n");
+});
+
+test("resolveNpmInvocation 在 Windows 上解析 npm-cli.js 由 Node 直接启动，绕过 npm.ps1", async () => {
+  const { resolveNpmInvocation } = await import("../../lib/services/codex-cli-setup.js");
+  const nodeDir = "C:\\Program Files\\nodejs";
+  const nodeExe = `${nodeDir}\\node.exe`;
+  const npmCmd = `${nodeDir}\\npm.cmd`;
+  const npmCli = `${nodeDir}\\node_modules\\npm\\bin\\npm-cli.js`;
+  assert.deepEqual(
+    resolveNpmInvocation({
+      platform: "win32",
+      nodePath: "D:\\dsh-runtime\\node.exe",
+      env: { Path: nodeDir },
+      existsFile: (p) => [nodeExe, npmCmd, npmCli, "D:\\dsh-runtime\\node_modules\\npm\\bin\\npm-cli.js"].includes(p),
+    }),
+    { command: nodeExe, prefixArgs: [npmCli] },
+  );
+  assert.equal(
+    resolveNpmInvocation({
+      platform: "win32",
+      nodePath: "D:\\dsh-runtime\\node.exe",
+      env: {},
+      existsFile: () => false,
+    }),
+    null,
+  );
 });

@@ -136,8 +136,9 @@ export function apply(ctx: Context): void {
   });
   const agyBridge = createAgyBridgeService();
   const claudeRunner = createRunner();
+  let codexNpmPrefix: string | null = null;
   const codexRunner = createResolvedRunner((args) =>
-    resolveCodexCommand({ cliArgs: args }),
+    resolveCodexCommand({ cliArgs: args, npmPrefix: codexNpmPrefix }),
   );
   const agyRunner = createResolvedRunner((args) => {
     const resolved = resolveAgyCommand({ cliArgs: args });
@@ -214,6 +215,10 @@ export function apply(ctx: Context): void {
   const setup = createSetupService({
     run: claudeRunner,
     codexRunner,
+    allowStandardNpmFallback: true,
+    onCodexPrefix: (prefix) => {
+      codexNpmPrefix = prefix;
+    },
     agyRunner,
     agyBridge,
     agyBridgeCredentials,

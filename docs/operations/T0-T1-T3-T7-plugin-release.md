@@ -128,7 +128,7 @@ Windows Skill 目录使用 junction，不要求管理员或开发者模式；其
 
 「新建订阅」可直接选择已有 Codex 桌面/CLI 会话，不要求先创建 Relay 后台会话。插件优先连接既有 daemon；已有会话的消息通过官方队列发送，daemon 暂时未加载时先入队，打开原聊天后由原实例消费。默认 daemon 不可用时，插件可以使用本机官方 `codex app-server --listen stdio://` 子进程读取历史；这个回退连接只允许列会话和读历史，不执行 resume、新轮次或排队发送，查询后回收自有进程。历史查询可用不代表原桌面会话的实时状态可知，`notLoaded` 仍不能视为空闲或完成。
 
-需要 DSH 启动环境能找到 Codex CLI。Windows 支持桌面自带 `codex.exe`；npm 安装的 `codex.cmd`/`codex.ps1` 解析到同目录官方包的 `node_modules/@openai/codex/bin/codex.js`，由 Node 启动，不执行 shell。macOS 沿用 PATH 中的可执行入口。可选 `DSH_CODEX_BIN` 指定官方可执行文件或 JS 入口的绝对路径；不接受带参数的命令字符串。
+需要 DSH 启动环境能找到 Codex CLI。若本机仅安装了 Codex Desktop（无独立 CLI），在「前置安装接入」首次安装 Codex 时会默认执行 `npm install -g @openai/codex`；Windows 下若 PowerShell 执行策略拦截 npm 生成的 `%APPDATA%\npm\codex.ps1`（`PSSecurityException`），前置安装会自动备份并移除该标准 npm `.ps1` shim，使 PowerShell 直接解析到同目录 `codex.cmd`（不修改系统执行策略；后续通过 npm 升级重新生成 `.ps1` 时可再次点击「安装 / 修复」或显式运行 `codex.cmd`）。Windows 支持桌面自带 `codex.exe`；npm 安装的 `codex.cmd`/`codex.ps1` 解析到同目录官方包的 `node_modules/@openai/codex/bin/codex.js`，由 Node 启动，不执行 shell。macOS 沿用 PATH 及常见全局目录中的可执行入口。可选 `DSH_CODEX_BIN` 指定官方可执行文件或 JS 入口的绝对路径；不接受带参数的命令字符串。
 
 显式指定自定义 socket 时连接失败不自动切换，防止掩盖错误端点。消息发送和后台会话创建仍要求可用的原 daemon 写连接；历史查询连接不会接管桌面会话。平台与真实链路验收结果另见任务验收文档，CLI 帮助存在不等于真实订阅通过。
 

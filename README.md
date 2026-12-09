@@ -100,8 +100,8 @@ DSH 查完线上报错 / 数据库、或者你中途想到新要求时，直接�
 各家还要多留意一步：
 
 - **Claude Code（CLI）**：往终端里的会话发消息要靠 channel。装完**重开一个新终端**（或者在旧终端退出 Claude 后先跑安装报告里的 `source` 命令），再启动 `claude` / `claude --resume`，可以用页面里的「连通测试」确认收到了 `ack`。
-- **Codex（Desktop / CLI）**：发消息和桌面可见新建需要本机 daemon 在线；daemon 不可用时还能只读看历史，新建任务会自动回退到官方 CLI 后台执行。
-- **Antigravity（Desktop / CLI，含 IDE）**：Skill 和桥接配置会自动写到全局 `.gemini/config/`（macOS 和 Windows 都支持）。如果要往桌面 / IDE 已有会话发消息或优先创建桌面可见会话，记得在 Antigravity 的 **Automations（Sidecars）** 面板打开 **`DSH Agent Relay Bridge`**（只发主动通知或盯历史进度的话不用开）。如果打算在离线回退或后台模式新建 `agy` 任务，可以在前置安装页按需勾上「允许 `agy` CLI 在沙箱内自动执行终端命令」。
+- **Codex（Desktop / CLI）**：仅安装 Codex Desktop 缺少独立 CLI 时，首次点击「安装 / 修复」会默认通过 npm 全局安装 `@openai/codex`；Windows 下若 PowerShell 执行策略拦截 npm 生成的 `codex.ps1`（`PSSecurityException`），会自动备份移除 `.ps1` 以解析到同目录 `codex.cmd`（不修改系统执行策略，后续 npm 升级重新生成时可再次修复或显式运行 `codex.cmd`）。发消息和桌面可见新建需要本机 daemon 在线；daemon 不可用时还能只读看历史，新建任务会自动回退到官方 CLI 后台执行。
+- **Antigravity（Desktop / CLI，含 IDE）**：Skill 和桥接配置会自动写到全局 `.gemini/config/`（macOS 和 Windows 都支持）。前置安装抽屉已附带图文指引：安装后请到 Antigravity 的 **Automations（Sidecars）** 面板打开 **`DSH Agent Relay Bridge`** 开关，以支持向桌面 / IDE 已有会话发消息或优先创建桌面可见会话（只发主动通知或盯历史进度的话不用开）。如果打算在离线回退或后台模式新建 `agy` 任务，可以在前置安装页按需勾上「允许 `agy` CLI 在沙箱内自动执行终端命令」。
 
 > 小彩蛋：插件内置了可自定义的 Agent 别名配置（`$DSH_HOME/agent-relay/agent-aliases.json`），默认支持用「大肥鱼」代指 DSH、用「哈基米」代指 Antigravity（`agy`），你也可以按习惯改成自己的顺口昵称。
 
