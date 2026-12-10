@@ -2,7 +2,7 @@ import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync 
 import { dirname } from "node:path";
 import { randomUUID } from "node:crypto";
 
-export const KNOWN_ALIAS_AGENTS = ["dsh", "agy", "claude", "codex", "doubao"] as const;
+export const KNOWN_ALIAS_AGENTS = ["dsh", "agy", "claude", "codex", "hermes", "doubao"] as const;
 export type KnownAliasAgent = (typeof KNOWN_ALIAS_AGENTS)[number];
 
 export interface AgentAliasEntry {
@@ -33,6 +33,7 @@ const CANONICAL_LABELS: Record<KnownAliasAgent, string> = {
   agy: "Antigravity",
   claude: "Claude",
   codex: "Codex",
+  hermes: "Hermes",
   doubao: "豆包",
 };
 
@@ -42,6 +43,7 @@ const BUILTIN_SYNONYMS: Record<string, KnownAliasAgent> = {
   antigravity: "agy",
   claude: "claude",
   codex: "codex",
+  hermes: "hermes",
   doubao: "doubao",
   豆包: "doubao",
 };
@@ -54,6 +56,7 @@ export function defaultAgentAliasConfig(): AgentAliasConfig {
       agy: { display_name: "哈基米", aliases: [] },
       claude: { display_name: "Claude", aliases: [] },
       codex: { display_name: "Codex", aliases: [] },
+      hermes: { display_name: "Hermes", aliases: [] },
       doubao: { display_name: "豆包", aliases: [] },
     },
   };

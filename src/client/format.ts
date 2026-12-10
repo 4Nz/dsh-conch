@@ -70,7 +70,9 @@ export const relAgo = (value: number) => {
 };
 
 export const agentName = (agent: string) =>
-  ({ claude: "Claude", codex: "Codex", agy: "Antigravity" }[agent] ?? agent);
+  ({ claude: "Claude", codex: "Codex", agy: "Antigravity", hermes: "Hermes" }[
+    agent
+  ] ?? agent);
 
 export const typeLabel = (type: string) =>
   type === "poll" ? "主动订阅" : "主动通知";
@@ -261,6 +263,7 @@ export const SETUP_ITEM: Record<string, string> = {
   codex: "Codex 命令",
   codex_ps_shim: "PowerShell 脚本兼容",
   agy: "Antigravity 环境",
+  hermes: "Hermes 环境",
   agy_sidecar_server: "桥接 Sidecar 程序",
   agy_sidecar: "桥接 Sidecar 配置",
   agy_credential: "桥接凭证",
@@ -279,4 +282,5 @@ export const SETUP_ITEM: Record<string, string> = {
   "codex-notify": "向 Codex 接力",
   agy_sandbox: "后台会话沙箱",
   "agy-notify": "向 Antigravity 接力",
+  "hermes-notify": "向 Hermes 接力（无头后台）",
 };

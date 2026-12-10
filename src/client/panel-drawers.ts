@@ -64,6 +64,7 @@ export function renderCreateDrawer(ctx: {
         ["claude", "Claude"],
         ["codex", "Codex"],
         ["agy", "Antigravity"],
+        ["hermes", "Hermes"],
       ]),
       agent === "codex" &&
         h(
@@ -76,6 +77,12 @@ export function renderCreateDrawer(ctx: {
           "div",
           { className: "notice muted small" },
           "选择已有的 Antigravity 桌面、IDE 或 CLI 会话进行订阅。订阅只查阅历史记录，不接管原会话；向桌面已有会话发消息需启用桥接 Sidecar。",
+        ),
+      agent === "hermes" &&
+        h(
+          "div",
+          { className: "notice muted small" },
+          "选择已有的 Hermes 会话进行订阅。订阅只读 state.db，不接管原会话；发送消息直接经无头 hermes CLI 续接，无需打开桌面端或终端会话。",
         ),
       fieldSelect(
         "外部会话",
@@ -354,7 +361,7 @@ export function renderDetailDrawer(
       sub.status !== "ended" &&
         h("button", { disabled: busy, onClick: () => onOpenEdit(sub) }, "修改配置"),
     ),
-    (sub.agent === "codex" || sub.agent === "agy") &&
+    (sub.agent === "codex" || sub.agent === "agy" || sub.agent === "hermes") &&
       !canSend &&
       h(
         "p",
@@ -389,11 +396,13 @@ export function renderDetailDrawer(
       !sub.schedule_task_id &&
       h("p", { className: "warn" }, "已选频率，宿主提醒尚未就绪，等待对账。"),
     eventSection,
-    (sub.agent === "codex" || sub.agent === "agy") &&
+    (sub.agent === "codex" || sub.agent === "agy" || sub.agent === "hermes") &&
       h(
         "p",
         { className: "notice muted" },
-        "订阅和查阅不要求会话可发送；发送能力以当前连接与会话检查结果为准，实时状态未知不代表任务完成。",
+        sub.agent === "hermes"
+          ? "Hermes 订阅与查阅只读 state.db；发送消息直接通过无头 hermes CLI 续接，不要求打开会话，历史读取状态未知不代表任务完成。"
+          : "订阅和查阅不要求会话可发送；发送能力以当前连接与会话检查结果为准，实时状态未知不代表任务完成。",
       ),
     h("footer", null, controls),
   );

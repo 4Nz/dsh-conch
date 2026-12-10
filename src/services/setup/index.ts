@@ -8,6 +8,10 @@ import {
   resolveAgyCommand,
   resolveAgySkillsDir,
 } from "../../adapters/agy/paths.js";
+import {
+  resolveHermesCommand,
+  resolveHermesSkillsDir,
+} from "../../adapters/hermes/paths.js";
 import { INSTRUCTIONS } from "../../channel/server.js";
 import { PLUGIN_VERSION } from "../../version.js";
 import { createNpmCodexInstaller } from "../codex-cli-setup.js";
@@ -15,6 +19,7 @@ import { needsElectronRunAsNode, resolveNodeExecutable } from "../node-runtime.j
 import { createAgySetupProvider } from "./agy.js";
 import { createClaudeSetupProvider } from "./claude.js";
 import { createCodexSetupProvider } from "./codex.js";
+import { createHermesSetupProvider } from "./hermes.js";
 import { createSetupCommon } from "./common.js";
 import { agySidecarConfigText, ruleText, shellBlock } from "./templates.js";
 import {
@@ -60,10 +65,11 @@ export function createSetupService({
   onCodexPrefix,
   probePowerShell,
   agyRunner,
+  hermesRunner,
   agyBridge,
   agyBridgeCredentials,
   pushServerStatus,
-  supportedNotifyAgents = () => ["claude", "codex", "agy"],
+  supportedNotifyAgents = () => ["claude", "codex", "agy", "hermes"],
   homeDir = homedir(),
   env = process.env,
   platform = process.platform,
@@ -97,6 +103,12 @@ export function createSetupService({
     });
   const claudeDir = env.CLAUDE_CONFIG_DIR ?? join(homeDir, ".claude");
   const agySkills = resolveAgySkillsDir({ env, homeDir, platform });
+  const hermesSkills = resolveHermesSkillsDir({
+    env,
+    homeDir,
+    platform,
+    existsFile,
+  });
   const relayPort = Number(env.DSH_AGENT_RELAY_PORT ?? 37421);
   // 未注入独立 agy 桥接凭证服务时回退复用 channelCredentials，保持旧单测零配置兼容。
   const bridgeCreds = agyBridgeCredentials ?? channelCredentials;
@@ -104,6 +116,19 @@ export function createSetupService({
     agyRunner ??
     createResolvedRunner((args) => {
       const cmd = resolveAgyCommand({
+        cliArgs: args,
+        env,
+        homeDir,
+        platform,
+        nodePath: resolvedNodePath,
+        existsFile,
+      });
+      return { command: cmd.command, args: cmd.args };
+    });
+  const resolvedHermesRunner =
+    hermesRunner ??
+    createResolvedRunner((args) => {
+      const cmd = resolveHermesCommand({
         cliArgs: args,
         env,
         homeDir,
@@ -123,6 +148,7 @@ export function createSetupService({
       "SKILL.md",
     ),
     agy: join(agySkills, NOTIFICATION_SKILL, "SKILL.md"),
+    hermes: join(hermesSkills, NOTIFICATION_SKILL, "SKILL.md"),
   };
 
   const common = createSetupCommon({
@@ -181,6 +207,16 @@ export function createSetupService({
     log,
   });
 
+  const hermesProvider = createHermesSetupProvider({
+    common,
+    hermesRunner: resolvedHermesRunner,
+    homeDir,
+    env,
+    platform,
+    existsFile,
+    log,
+  });
+
   function finish(report: SetupReport, blocking: boolean): SetupReport {
     const changed = report.items.some(
       (i) => i.action && i.action !== "skipped" && i.action !== "none",
@@ -198,7 +234,7 @@ export function createSetupService({
         : changed
           ? "changed"
           : "ok";
-    const steps: string[] = [];
+    const steps: string[] = [...(report.next_steps ?? [])];
     if (report.items.some((i) => i.key === "shell" && i.status === "ok")) {
       const quotedRc = `'${claudeProvider.rcFile()!.replaceAll("'", "'\\''")}'`;
       steps.push(
@@ -320,6 +356,10 @@ export function createSetupService({
       const { report, blocking } = await agyProvider.check(selected);
       return finish(report, blocking);
     }
+    if (agent === "hermes") {
+      const { report, blocking } = await hermesProvider.check(selected);
+      return finish(report, blocking);
+    }
     const { report, blocking } = await claudeProvider.check(selected);
     return finish(report, blocking);
   }
@@ -334,6 +374,10 @@ export function createSetupService({
     }
     if (agent === "agy") {
       const { report, blocking } = await agyProvider.install(selected);
+      return finish(report, blocking);
+    }
+    if (agent === "hermes") {
+      const { report, blocking } = await hermesProvider.install(selected);
       return finish(report, blocking);
     }
     const { report, blocking } = await claudeProvider.install(selected);
@@ -511,10 +555,12 @@ export function createSetupService({
         .map((i) => i.message)
         .join("；");
       const name =
-        ({ claude: "Claude", codex: "Codex", agy: "Antigravity" } as Record<
-          string,
-          string
-        >)[agent] ?? agent;
+        ({
+          claude: "Claude",
+          codex: "Codex",
+          agy: "Antigravity",
+          hermes: "Hermes",
+        } as Record<string, string>)[agent] ?? agent;
       throw new TypeError(
         `${name} 前置安装未完成，请先在「前置安装接入」页完成安装：${missing}`,
       );

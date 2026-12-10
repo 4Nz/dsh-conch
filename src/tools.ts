@@ -29,7 +29,7 @@ export function registerTools(
   const agentIds =
     typeof adapters?.ids === "function" && adapters.ids().length > 0
       ? adapters.ids()
-      : ["claude", "codex", "agy"];
+      : ["claude", "codex", "agy", "hermes"];
   const agent = {
     type: "string",
     enum: agentIds,

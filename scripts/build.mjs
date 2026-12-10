@@ -7,9 +7,9 @@ import { createRequire } from "node:module";
 const require = createRequire(import.meta.url);
 
 const root = fileURLToPath(new URL("../", import.meta.url));
-// 从单源模板同步三套跨 Agent 接力脚本，保持安装目录独立且零代码漂移。
+// 从单源模板同步四套跨 Agent 接力脚本，保持安装目录独立且零代码漂移。
 const templateDir = join(root, "scripts", "skill-templates", "agent-notify");
-for (const skill of ["claude-notify", "codex-notify", "agy-notify"]) {
+for (const skill of ["claude-notify", "codex-notify", "agy-notify", "hermes-notify"]) {
   const targetDir = join(root, "skills", skill);
   await mkdir(targetDir, { recursive: true });
   for (const file of ["send.mjs", "start.mjs", "directory.mjs"]) {

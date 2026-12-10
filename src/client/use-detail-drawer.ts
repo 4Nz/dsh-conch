@@ -62,7 +62,9 @@ export function useDetailDrawer({
     if (
       drawer === "detail" &&
       current &&
-      (current.agent === "codex" || current.agent === "agy")
+      (current.agent === "codex" ||
+        current.agent === "agy" ||
+        current.agent === "hermes")
     )
       void inspect(current);
   }, [drawer, current?.id]);

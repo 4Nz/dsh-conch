@@ -14,6 +14,8 @@ import { createClaudeAdapter, createClaudeSessionWatcher } from "./adapters/clau
 import { createCodexAdapter } from "./adapters/codex/index.js";
 import { createAgyAdapter } from "./adapters/agy/index.js";
 import { resolveAgyCommand } from "./adapters/agy/paths.js";
+import { createHermesAdapter } from "./adapters/hermes/index.js";
+import { resolveHermesCommand } from "./adapters/hermes/paths.js";
 import { createAgyBridgeService } from "./services/agy-bridge.js";
 import { createAgyBridgeRoutes } from "./services/agy-bridge-http.js";
 import { createDshScheduler } from "./services/scheduler.js";
@@ -260,6 +262,10 @@ function startFullRuntime(
     const resolved = resolveAgyCommand({ cliArgs: args });
     return { command: resolved.command, args: resolved.args };
   });
+  const hermesRunner = createResolvedRunner((args) => {
+    const resolved = resolveHermesCommand({ cliArgs: args });
+    return { command: resolved.command, args: resolved.args };
+  });
   const listClaudeAgents = createClaudeAgentList(claudeRunner);
   let claudeAdapter!: ReturnType<typeof createClaudeAdapter>;
   const channel = createClaudeChannelService({
@@ -278,10 +284,12 @@ function startFullRuntime(
   });
   claudeAdapter = createClaudeAdapter({ channel, listAgents: listClaudeAgents });
   const agy = createAgyAdapter({ bridge: agyBridge, runner: agyRunner });
+  const hermes = createHermesAdapter({ runner: hermesRunner });
   const adapters = createAdapterRegistry([
     claudeAdapter,
     codex,
     agy,
+    hermes,
   ]);
   const teamBootstrap = createTeamRelayBootstrap({
     dataDir,
@@ -317,6 +325,7 @@ function startFullRuntime(
       codexNpmPrefix = prefix;
     },
     agyRunner,
+    hermesRunner,
     agyBridge,
     agyBridgeCredentials,
     pushServerStatus: () => getPushStatus(),

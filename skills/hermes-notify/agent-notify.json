@@ -1,0 +1,13 @@
+{
+  "format": 1,
+  "name": "hermes-notify",
+  "label": "向 Hermes 接力（无头后台）",
+  "target_agent": "hermes",
+  "status": "ready",
+  "files": [
+    "SKILL.md",
+    "directory.mjs",
+    "send.mjs",
+    "start.mjs"
+  ]
+}

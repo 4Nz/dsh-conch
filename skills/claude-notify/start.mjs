@@ -1,4 +1,4 @@
-// 跨 Agent 接力新建启动器：Codex / Antigravity 默认经本机 DSH Relay 创建桌面可见会话，离线不可达时安全回退官方 CLI；Claude 保持后台 CLI 新建。
+// 跨 Agent 接力新建启动器：Codex / Antigravity 默认经本机 DSH Relay 创建桌面可见会话，离线不可达时安全回退官方 CLI；Claude 与 Hermes 直接后台 CLI 新建。
 import { mkdir, readFile, writeFile, rename, realpath, stat, open, copyFile, unlink } from 'node:fs/promises';
 import { existsSync, readFileSync } from 'node:fs';
 import { homedir } from 'node:os';
@@ -8,9 +8,20 @@ import { createHash, randomUUID } from 'node:crypto';
 import { spawn } from 'node:child_process';
 
 const self = fileURLToPath(import.meta.url);
-const target = { 'codex-notify': 'codex', 'claude-notify': 'claude', 'agy-notify': 'agy' }[basename(dirname(self))];
+const target = {
+  'codex-notify': 'codex',
+  'claude-notify': 'claude',
+  'agy-notify': 'agy',
+  'hermes-notify': 'hermes',
+}[basename(dirname(self))];
 const hash = text => createHash('sha256').update(text).digest('hex');
 const uuid = /^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
+const hermesSessionId = /^[A-Za-z0-9][A-Za-z0-9_-]{5,127}$/;
+
+function isValidSessionId(agent, id) {
+  if (typeof id !== 'string') return false;
+  return agent === 'hermes' ? hermesSessionId.test(id) : uuid.test(id);
+}
 
 async function save(path, value) {
   const temporary = `${path}.${randomUUID()}.tmp`;
@@ -34,7 +45,7 @@ export function buildViewGuidance({
   title = null,
   platform = process.platform,
 }) {
-  const id = typeof sessionId === 'string' && uuid.test(sessionId) ? sessionId : null;
+  const id = typeof sessionId === 'string' && isValidSessionId(agent, sessionId) ? sessionId : null;
   if (agent === 'codex') {
     const cliCommand = id ? `codex resume ${id}` : null;
     const label = title ? `「${title}」` : '';
@@ -68,6 +79,14 @@ export function buildViewGuidance({
       view_hint: `${fallbackReason ? `未能通过 Antigravity 桌面端创建（${fallbackReason}），已自动回退为离线 agy CLI 会话（与桌面端隔离）` : '本次以离线 agy CLI 模式创建（与桌面端隔离）'}；${cliCommand ? `请在终端运行：${cliCommand}` : '待生成 session_id 后可通过 --status 获取 CLI 打开命令'}。`,
       cli_command: cliCommand,
       ...(fallbackReason ? { fallback_reason: fallbackReason } : {}),
+    };
+  }
+  if (agent === 'hermes') {
+    const cliCommand = id ? `cd ${quoteDir(cwd, platform)} && hermes --resume ${id}` : null;
+    return {
+      visibility: 'cli',
+      view_hint: `已在后台以无头模式创建 Hermes 会话，无需打开桌面端或终端窗口；请直接用 --status 查询执行结果或后续经 hermes-notify 无头续接${id ? `（会话 ID：${id}）` : ''}。如需人工接管，可在终端运行：${cliCommand ?? 'hermes --resume <session_id>'}。`,
+      cli_command: cliCommand,
     };
   }
   const cliCommand = id ? `cd ${quoteDir(cwd, platform)} && claude --resume ${id}` : null;
@@ -290,7 +309,7 @@ async function queryDesktopProgress(requestId, { env = process.env, home = homed
 }
 
 function jobDirectory(requestId, { env = process.env, home = homedir() } = {}) {
-  if (!target) throw new Error('请保留 codex-notify、claude-notify 或 agy-notify 目录名');
+  if (!target) throw new Error('请保留 codex-notify、claude-notify、agy-notify 或 hermes-notify 目录名');
   if (typeof requestId !== 'string' || !requestId.trim() || requestId.length > 450)
     throw new Error('必须提供 1～450 字符的稳定 request_id');
   const root = env.DSH_HOME?.trim() || join(home, '.dsh');
@@ -323,11 +342,30 @@ function resolveWindowsShim(shimPath, agent) {
   return null;
 }
 
+function resolveHermesHomeDir(env, home, platform = process.platform) {
+  const custom = env.HERMES_HOME?.trim();
+  if (custom) {
+    if (custom === '~') return home;
+    if (custom.startsWith('~/') || custom.startsWith('~\\')) return join(home, custom.slice(2));
+    return resolve(custom);
+  }
+  if (platform === 'win32') {
+    const primary = join(env.LOCALAPPDATA || join(home, 'AppData', 'Local'), 'hermes');
+    const legacy = join(home, '.hermes');
+    if (existsSync(join(primary, 'state.db'))) return primary;
+    if (existsSync(join(legacy, 'state.db'))) return legacy;
+    return primary;
+  }
+  return join(home, '.hermes');
+}
+
 export function resolveCliSpawn(agent, env = process.env, home = homedir(), platform = process.platform) {
   const isWin = platform === 'win32';
   const override = agent === 'agy'
     ? env.DSH_AGY_BIN?.trim()
-    : env[agent === 'codex' ? 'DSH_CODEX_BIN' : 'DSH_CLAUDE_BIN']?.trim();
+    : agent === 'hermes'
+      ? env.DSH_HERMES_BIN?.trim()
+      : env[agent === 'codex' ? 'DSH_CODEX_BIN' : 'DSH_CLAUDE_BIN']?.trim();
   const toSpec = candidate => {
     if (/\.[cm]?js$/i.test(candidate)) return { command: process.execPath, prefixArgs: [candidate] };
     if (isWin && /\.(cmd|bat|ps1)$/i.test(candidate)) return resolveWindowsShim(candidate, agent);
@@ -354,11 +392,19 @@ export function resolveCliSpawn(agent, env = process.env, home = homedir(), plat
         }
       }
     }
+    const hermesHome = agent === 'hermes' ? resolveHermesHomeDir(env, home, platform) : '';
     const fallbacks = agent === 'agy'
       ? [...(env.LOCALAPPDATA ? [join(env.LOCALAPPDATA, 'agy', 'bin', 'agy.exe')] : []), join(home, 'AppData', 'Local', 'agy', 'bin', 'agy.exe')]
-      : agent === 'codex'
-        ? [join(env.APPDATA || join(home, 'AppData', 'Roaming'), 'npm', 'codex.cmd')]
-        : [];
+      : agent === 'hermes'
+        ? [
+            join(hermesHome, 'bin', 'hermes.exe'),
+            join(hermesHome, 'hermes-agent', 'venv', 'Scripts', 'hermes.exe'),
+            ...(env.LOCALAPPDATA ? [join(env.LOCALAPPDATA, 'hermes', 'bin', 'hermes.exe')] : []),
+            join(home, 'AppData', 'Local', 'hermes', 'bin', 'hermes.exe'),
+          ]
+        : agent === 'codex'
+          ? [join(env.APPDATA || join(home, 'AppData', 'Roaming'), 'npm', 'codex.cmd')]
+          : [];
     for (const candidate of fallbacks) {
       if (existsSync(candidate)) {
         const resolved = toSpec(candidate);
@@ -367,14 +413,23 @@ export function resolveCliSpawn(agent, env = process.env, home = homedir(), plat
     }
     return { command: `${agent}.exe`, prefixArgs: [] };
   }
-  if (agent === 'agy' || agent === 'codex') {
+  if (agent === 'agy' || agent === 'codex' || agent === 'hermes') {
     for (const dir of pathDirs) {
       const candidate = join(dir, agent);
       if (existsSync(candidate)) return { command: candidate, prefixArgs: [] };
     }
+    const hermesHome = agent === 'hermes' ? resolveHermesHomeDir(env, home, platform) : '';
     const posixFallbacks = agent === 'agy'
       ? [join(home, '.local', 'bin', 'agy'), '/opt/homebrew/bin/agy', '/usr/local/bin/agy']
-      : [join(home, '.local', 'bin', 'codex'), join(home, '.npm-global', 'bin', 'codex'), '/opt/homebrew/bin/codex', '/usr/local/bin/codex'];
+      : agent === 'hermes'
+        ? [
+            join(home, '.local', 'bin', 'hermes'),
+            join(hermesHome, 'bin', 'hermes'),
+            join(hermesHome, 'hermes-agent', 'venv', 'bin', 'hermes'),
+            '/opt/homebrew/bin/hermes',
+            '/usr/local/bin/hermes',
+          ]
+        : [join(home, '.local', 'bin', 'codex'), join(home, '.npm-global', 'bin', 'codex'), '/opt/homebrew/bin/codex', '/usr/local/bin/codex'];
     for (const candidate of posixFallbacks) {
       if (existsSync(candidate)) return { command: candidate, prefixArgs: [] };
     }
@@ -396,8 +451,8 @@ export async function prepareJob(input, options = {}) {
   if (content.length > 16000) throw new Error('正文加来源信息超过 16000 字符，请缩短正文，未启动');
   let reply = null;
   if (input.reply_agent !== undefined || input.reply_session_id !== undefined) {
-    if (!['claude', 'codex', 'agy'].includes(input.reply_agent) || !uuid.test(input.reply_session_id ?? ''))
-      throw new Error('回传必须同时指定来源 Agent（claude/codex/agy）与真实会话 ID');
+    if (!['claude', 'codex', 'agy', 'hermes'].includes(input.reply_agent) || !isValidSessionId(input.reply_agent, input.reply_session_id ?? ''))
+      throw new Error('回传必须同时指定来源 Agent（claude/codex/agy/hermes）与真实会话 ID');
     reply = { agent: input.reply_agent, session_id: input.reply_session_id, request_id: `${input.request_id}:result` };
   }
   if (input.desktop_queue === true) {
@@ -432,9 +487,11 @@ export async function prepareJob(input, options = {}) {
   }
   const env = options.env ?? process.env;
   const home = options.home ?? homedir();
+  const platform = options.platform ?? process.platform;
   const gemini = env.ANTIGRAVITY_GEMINI_DIR?.trim() || env.GEMINI_DIR?.trim() || join(home, '.gemini');
   const skills = target === 'codex' ? join(env.CODEX_HOME || join(home, '.codex'), 'skills')
     : target === 'agy' ? join(gemini, 'config', 'skills')
+    : target === 'hermes' ? join(resolveHermesHomeDir(env, home, platform), 'skills')
     : join(env.CLAUDE_CONFIG_DIR || join(home, '.claude'), 'skills');
   const prompt = `${content}\n\n[接力任务 ${input.request_id}]\n工作目录：${cwd}\n` + (reply
     ? `用户已要求本次结果回传：处理完成、失败或需用户介入时，使用 ${reply.agent}-notify 向 ${reply.agent} 会话 ${reply.session_id} 发送一次结果。发送脚本：${join(skills, `${reply.agent}-notify`, 'send.mjs')}。固定 request_id：${reply.request_id}。同次结果核对/重试保持 ID、目标和正文不变；结果不明先查状态。回传入队后结束，不等待对方再回信，不另建会话，不扩大任务授权。请在最终回复中记录实际回传状态；无法回传时保留结果并说明原因。`
@@ -744,17 +801,22 @@ export async function runJob(directory, { env = process.env } = {}) {
     ? ['exec', '--json', '--sandbox', 'workspace-write', '--skip-git-repo-check', '-C', request.cwd, '-']
     : request.agent === 'agy'
       ? ['--sandbox', '--output-format', 'stream-json', '-p', request.prompt]
-      : ['-p', '--session-id', request.session_id, '--output-format', 'stream-json', '--verbose', '--permission-prompts', 'none'];
+      : request.agent === 'hermes'
+        ? ['chat', '-Q', '--query-file', '-', '--in', request.cwd, '--accept-hooks', '--pass-session-id']
+        : ['-p', '--session-id', request.session_id, '--output-format', 'stream-json', '--verbose', '--permission-prompts', 'none'];
   // 子 Agent 的来源必须是自己的会话，不能继承发起方的身份。
   const childEnv = { ...env };
   delete childEnv.CODEX_THREAD_ID;
   delete childEnv.CODEX_SESSION_ID;
   delete childEnv.CLAUDE_CODE_SESSION_ID;
+  delete childEnv.HERMES_SESSION_ID;
+  delete childEnv.HERMES_AGENT;
   for (const key of Object.keys(childEnv)) {
     if (key.startsWith('ANTIGRAVITY_') && key !== 'ANTIGRAVITY_GEMINI_DIR') delete childEnv[key];
   }
   if (request.agent === 'claude') childEnv.CLAUDE_CODE_SESSION_ID = request.session_id;
-  let final = null, lastReply = null, agyStreamReply = '', ended = false, denied = false, line = '', parseError = false;
+  let final = null, lastReply = null, agyStreamReply = '', hermesStdout = '', hermesStderrLine = '', hermesErrorLine = null;
+  let ended = false, denied = false, line = '', parseError = false;
   const output = await open(join(directory, 'output.jsonl'), 'a', 0o600);
   const stderr = await open(join(directory, 'stderr.log'), 'a', 0o600);
   let outputBytes = 0, errorBytes = 0, writes = Promise.resolve();
@@ -764,6 +826,21 @@ export async function runJob(directory, { env = process.env } = {}) {
     if (isError) errorBytes += size; else outputBytes += size;
     writes = writes.then(() => handle.write(value));
   };
+  function cleanHermesOutput(raw) {
+    return raw.replace(/^(?:⚠\s+tirith[^\r\n]*\r?\n)+/i, '').trim();
+  }
+  function parseHermesStderr(raw) {
+    const trimmed = raw.trim();
+    if (!trimmed) return;
+    const sidMatch = trimmed.match(/^session_id:\s*([A-Za-z0-9][A-Za-z0-9_-]{5,127})$/i);
+    if (sidMatch?.[1] && isValidSessionId('hermes', sidMatch[1])) {
+      state.session_id = sidMatch[1];
+      return;
+    }
+    if (/^Error:/i.test(trimmed)) {
+      hermesErrorLine = trimmed.slice(0, 500);
+    }
+  }
   function event(raw) {
     let e; try { e = JSON.parse(raw); } catch { if (raw.trim()) parseError = true; return; }
     if (request.agent === 'codex') {
@@ -817,12 +894,29 @@ export async function runJob(directory, { env = process.env } = {}) {
       child.stdout.setEncoding('utf8'); child.stderr.setEncoding('utf8');
       child.stdout.on('data', chunk => {
         keep(output, chunk);
+        if (request.agent === 'hermes') {
+          if (hermesStdout.length < 1024 * 1024) hermesStdout += chunk;
+          lastReply = cleanHermesOutput(hermesStdout);
+          state.result = lastReply ? lastReply.slice(0, 16000) : null;
+          return;
+        }
         line += chunk;
         let at;
         while ((at = line.indexOf('\n')) >= 0) { const complete = line.slice(0, at); line = line.slice(at + 1); event(complete); }
         if (line.length > 2 * 1024 * 1024) { line = ''; parseError = true; }
       });
-      child.stderr.on('data', chunk => keep(stderr, chunk, true));
+      child.stderr.on('data', chunk => {
+        keep(stderr, chunk, true);
+        if (request.agent === 'hermes') {
+          hermesStderrLine += chunk;
+          let at;
+          while ((at = hermesStderrLine.indexOf('\n')) >= 0) {
+            const complete = hermesStderrLine.slice(0, at);
+            hermesStderrLine = hermesStderrLine.slice(at + 1);
+            parseHermesStderr(complete);
+          }
+        }
+      });
       child.stdin.on('error', () => {});
       child.stdin.end(request.agent === 'agy' ? '' : request.prompt);
       outcome = await new Promise(resolve_ => {
@@ -840,7 +934,19 @@ export async function runJob(directory, { env = process.env } = {}) {
           resolve_({ code, signal });
         });
       });
-      if (line.trim()) event(line);
+      if (request.agent === 'hermes') {
+        if (hermesStderrLine.trim()) parseHermesStderr(hermesStderrLine);
+        const trimmedReply = cleanHermesOutput(hermesStdout);
+        if (outcome.code === 0) {
+          ended = true;
+          final = trimmedReply;
+        } else if (!outcome.spawnError) {
+          state.status = 'failed';
+          state.error = hermesErrorLine || `Hermes CLI 本轮执行失败（退出码 ${outcome.code}），详情见本地输出记录`;
+        }
+      } else if (line.trim()) {
+        event(line);
+      }
     }
   } finally {
     clearInterval(heartbeat);

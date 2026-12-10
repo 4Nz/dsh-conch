@@ -26,7 +26,7 @@ export const CREATOR_FILES = [
   "scripts/register.mjs",
 ];
 
-export const ALL_AGENTS: readonly Agent[] = ["claude", "codex", "agy"];
+export const ALL_AGENTS: readonly Agent[] = ["claude", "codex", "agy", "hermes"];
 
 export const CONFIGURED_ITEM_KEYS = new Set([
   "skill",
@@ -119,6 +119,7 @@ export interface SetupServiceOptions {
   onCodexPrefix?: (prefix: string) => void;
   probePowerShell?: Ps1Probe;
   agyRunner?: ClaudeRunner;
+  hermesRunner?: ClaudeRunner;
   agyBridge?: Pick<AgyBridgeService, "registrations">;
   agyBridgeCredentials?: Pick<ChannelCredentialService, "reset" | "verify">;
   pushServerStatus?: () => {

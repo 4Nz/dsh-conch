@@ -208,7 +208,8 @@ export function canSendToTarget(
   sub: Pick<PanelTarget, "agent" | "external_session_id">,
 ): boolean {
   if (!hasCapability(capabilities, sub.agent, "sendMessage")) return false;
-  if (sub.agent !== "codex" && sub.agent !== "agy") return true;
+  if (sub.agent !== "codex" && sub.agent !== "agy" && sub.agent !== "hermes")
+    return true;
   return (
     snapshot?.agent === sub.agent &&
     snapshot?.external_session_id === sub.external_session_id &&
@@ -220,7 +221,7 @@ export function sendDisabledReason(
   snapshot: SnapshotState | null,
   sub: Pick<PanelTarget, "agent" | "external_session_id">,
 ): string {
-  if (sub.agent !== "codex" && sub.agent !== "agy")
+  if (sub.agent !== "codex" && sub.agent !== "agy" && sub.agent !== "hermes")
     return "该 Agent 不支持发送消息或能力尚未加载";
   return snapshot?.external_session_id === sub.external_session_id
     ? snapshot.value.send_reason || "请查阅最新状态后发送"
