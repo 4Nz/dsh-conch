@@ -2,7 +2,7 @@
 
 [简体中文](README.md) | English
 
-The big fish blows the conch 🐚 — Claude Code, Codex, Antigravity, Hermes, Doubao, and other external agents surface to answer. Messages echo, progress bubbles up, and tasks hand off one wave after another.
+The big fish blows the conch 🐚, and Claude Code, Codex, Antigravity, Hermes, Doubao, and friends pop up on cue — quiet when nothing's new, bubbling up when it matters; heavy work stays on your desk, follow-ups happen from your phone, and agents even pass the baton to each other.
 
 1. **Follow external sessions:** Tell DSH in natural language which session to watch, what matters, and how often to check. Receive updates when relevant changes happen and stay quiet otherwise.
 2. **Send messages back to external sessions:** Add follow-up requirements directly in DSH and forward them to a specific Claude Code, Codex, Antigravity, Hermes, or other external session.

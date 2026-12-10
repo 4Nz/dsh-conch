@@ -1,7 +1,7 @@
 {
   "name": "@nz_in_dva/dsh-conch",
   "version": "0.3.5",
-  "description": "Blow the conch and connect DSH with Claude Code, Codex, Antigravity, Hermes, Doubao, and other external agents — track progress, relay messages, and hand off tasks across agents.",
+  "description": "Blow one conch to summon Claude Code, Codex, Antigravity, Hermes, Doubao, and more — track progress quietly, relay follow-ups, and let agents hand off tasks on their own.",
   "icon": "./assets/plugin-icon.png",
   "keywords": [
     "deepseek",
