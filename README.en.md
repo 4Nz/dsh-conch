@@ -2,12 +2,12 @@
 
 [简体中文](README.md) | English
 
-The big fish blows the conch 🐚 — Claude Code, Codex, and Antigravity surface to answer. Messages echo, progress bubbles up, and tasks hand off one wave after another.
+The big fish blows the conch 🐚 — Claude Code, Codex, Antigravity, Hermes, Doubao, and other external agents surface to answer. Messages echo, progress bubbles up, and tasks hand off one wave after another.
 
 1. **Follow external sessions:** Tell DSH in natural language which session to watch, what matters, and how often to check. Receive updates when relevant changes happen and stay quiet otherwise.
-2. **Send messages back to external sessions:** Add follow-up requirements directly in DSH and forward them to a specific Claude Code, Codex, or Antigravity session.
+2. **Send messages back to external sessions:** Add follow-up requirements directly in DSH and forward them to a specific Claude Code, Codex, Antigravity, Hermes, or other external session.
 3. **Receive proactive notifications:** Ask an external agent to notify DSH when a run finishes or hits a blocker—either to its default DSH session or to a specific named session—with unread indicators in the DSH sidebar.
-4. **Cross-agent relay (optional):** Install `claude-notify`, `codex-notify`, or `agy-notify` so agents can message each other directly or start new tasks in a confirmed directory (Codex and Antigravity prefer creating desktop-visible sessions and fall back to CLI background runs when offline), with viewing guidance and read-only progress checks.
+4. **Cross-agent relay (optional):** Install `claude-notify`, `codex-notify`, `agy-notify`, `hermes-notify`, or `doubao-notify` so agents can message each other directly or start new tasks with viewing guidance and read-only progress checks (Codex and Antigravity prefer desktop-visible creation, Hermes runs headless in the background, and Doubao supports one-way cloud sessions with continuous multi-turn follow-ups and optional deep thinking).
 5. **Compose freely with DSH tools:** Combine Relay updates with tools already configured in DSH—such as team IM, SMS alerts, internal logs/database checks, ticket creation, or forwarding to another agent.
 6. **TeamRelay mode (experimental):** Use the dedicated `TeamRelay` session preset and settings page so DSH plans, dispatches subtasks by task type, and synthesizes the final response.
 
@@ -29,6 +29,8 @@ The big fish blows the conch 🐚 — Claude Code, Codex, and Antigravity surfac
 | **Claude Code** | **CLI** | Supported (read-only local transcripts) | Terminal-held sessions require **Agent Relay channel** (queued, delivered when idle, waits for `ack`); unheld sessions can use `claude -p --resume` from DSH | `dsh-notify` | `claude-notify` (direct send to visible sessions; CLI background launch after directory confirmation, with optional macOS visible terminal launcher) |
 | **Codex** | **Desktop / CLI** | Supported (prefers local daemon; read-only fallback via `codex app-server --listen stdio://`) | Existing desktop/CLI sessions via local daemon official queue (`queue/add`); fallback history reader is read-only; Relay dedicated sessions support `turn/start` | `dsh-notify` | `codex-notify` (direct send to visible sessions; prefers desktop-visible creation with optional lock-free queue, automatic CLI fallback when offline) |
 | **Antigravity (`agy`)** | **Desktop / CLI (incl. IDE)** | Supported (read-only `conversation_summaries.db` and `transcript.jsonl`; bridge not required) | Desktop/IDE sessions require enabling **`DSH Agent Relay Bridge`** in Antigravity Automations (Sidecars); idle CLI sessions support CLI continuation from DSH | `dsh-notify` | `agy-notify` (direct send to online desktop/IDE sessions; prefers desktop-visible creation via online Sidecar, automatic `agy` CLI background fallback when offline) |
+| **Hermes** | **Headless CLI** | Supported (read-only `$HERMES_HOME/state.db`; no interactive terminal/desktop required) | Serialized headless `hermes chat -Q --resume` continuation without channel or Sidecar | `dsh-notify` | `hermes-notify` (direct send to existing sessions; headless `hermes chat -Q --in <cwd>` background creation after directory confirmation) |
+| **Doubao (`doubao`)** | **Web / Cloud (one-way receiver)** | Tracks Relay-created Doubao sessions and turns locally (no full cloud history scraping) | Multi-turn continuation restricted to Relay-created Doubao sessions | N/A (cloud one-way) | `doubao-notify` (no working directory required; creates a cloud session with web URL, reuses the same `conversation_id` for multi-turn follow-ups, supports optional `--deep-think` off by default) |
 
 > Support for additional external agents is planned—PRs adding new adapters as well as OS/environment fixes (macOS, Windows, Linux, terminals, shells, paths, and sandboxes) are very welcome.
 
@@ -98,6 +100,8 @@ Open Task Tracking → Prerequisite Setup (任务跟踪 → 前置安装接入),
 - **Claude Code (CLI):** Forwarding to terminal-held sessions requires enabling channel. Open a new terminal (or reload your shell profile after exiting Claude), start `claude` / `claude --resume`, and run the connectivity test to verify `ack`.
 - **Codex (Desktop / CLI):** If you only have Codex Desktop installed without the standalone CLI, the first Install / Repair run automatically installs `@openai/codex` globally via npm. On Windows, if PowerShell's execution policy blocks the npm-generated `codex.ps1` (`PSSecurityException`), setup backs up and removes `codex.ps1` so PowerShell resolves to the sibling `codex.cmd` without changing system execution policy (re-run Install / Repair or run `codex.cmd` if a future npm upgrade regenerates `.ps1`). Sending and desktop-visible session creation require an available local daemon; without it, history remains read-only and new tasks fall back to CLI background execution.
 - **Antigravity (Desktop / CLI, incl. IDE):** Skills and Sidecar config are written to global `.gemini/config/` (macOS & Windows). Prerequisite Setup includes an illustrated reminder to enable **`DSH Agent Relay Bridge`** in Antigravity's **Automations (Sidecars)** panel for sending to existing desktop/IDE sessions or desktop-visible creation (not required for proactive notifications or history subscriptions). You can optionally enable `agy` CLI sandbox execution in the setup drawer.
+- **Hermes (Headless CLI):** Checks `hermes --version` and installs skills into `$HERMES_HOME/skills/` without channel, Sidecar, or modifying `config.yaml`, with read-only checks for model config, local terminal backend, and session encryption.
+- **Doubao (One-way Cloud Receiver):** No client-side installation is needed on Doubao. Selecting `doubao-notify` inside Prerequisite Setup reveals an inline Doubao sign-in panel (using an isolated browser window and private local cookie file, shared with TeamRelay without requiring TeamRelay).
 
 > Tip: Customizable agent nicknames are stored in `$DSH_HOME/agent-relay/agent-aliases.json` (defaults include Chinese aliases for DSH and Antigravity, and you can add your own).
 
@@ -120,12 +124,13 @@ Once installed, simply say so in plain language—the agent automatically invoke
 
 ### 5. Cross-agent handoff (optional)
 
-Enable `claude-notify`, `codex-notify`, or `agy-notify` in Prerequisite Setup (the name indicates the receiver) and describe the handoff naturally:
+Enable `claude-notify`, `codex-notify`, `agy-notify`, `hermes-notify`, or `doubao-notify` in Prerequisite Setup (the name indicates the receiver) and describe the handoff naturally:
 
 - *"Send this API proposal to Claude's 'API Review' session and have it send the feedback back to me."*
 - *"Have agy open a new task in `my-project` to debug the build script and notify DSH when done."*
+- *"Ask Doubao to look up the latest docs and keep following up in the same Doubao conversation (enable deep thinking if needed)."*
 
-Messages route directly through the local Relay HTTP endpoint without going through the DSH model. New tasks always confirm a real target directory first; Codex and Antigravity prefer desktop-visible creation and automatically fall back to CLI background runs if offline, returning viewing instructions and supporting read-only status/progress queries. See [T7.6 validation notes](docs/research/T3.4-T6.6-T7.6-visible-handoff-validation.md) (in Chinese).
+Messages route directly through the local Relay HTTP endpoint without going through the DSH model. Local agents confirm a real target directory before creating new tasks (Codex and Antigravity prefer desktop-visible creation with automatic CLI fallback; Claude and Hermes create headless CLI sessions). `doubao-notify` requires no directory, creates a cloud session with a web link, reuses the same `conversation_id` for continuous multi-turn follow-ups, and supports optional `--deep-think` (off by default) with read-only `--status` / `--progress` checks. See [T7.6 validation notes](docs/research/T3.4-T6.6-T7.6-visible-handoff-validation.md) (in Chinese).
 
 ### 6. TeamRelay mode (experimental)
 

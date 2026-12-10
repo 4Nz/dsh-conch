@@ -4,12 +4,12 @@
 
 简体中文 | [English](README.en.md)
 
-大肥鱼吹响海螺 🐚，Claude Code、Codex、Antigravity 应声浮出水面——消息是回声，进度是吐泡，任务接力一浪推一浪。
+大肥鱼吹响海螺 🐚，Claude Code、Codex、Antigravity、Hermes、豆包等外部 Agent 应声浮出水面——消息是回声，进度是吐泡，任务接力一浪推一浪。
 
 1. **盯进度（订阅外部会话）**：在 DSH 里直接说想盯哪个会话、关心什么进展、多久看一眼，有新情况再汇报，没变化不打扰。
-2. **补要求（向外部会话发消息）**：想到新要求不用切回原窗口，直接在 DSH 对话里发给对应的 Claude、Codex 或 agy 会话。
+2. **补要求（向外部会话发消息）**：想到新要求不用切回原窗口，直接在 DSH 对话里发给对应的 Claude、Codex、agy、Hermes 等外部会话。
 3. **收通知（外部主动发回 DSH）**：提前跟 Agent 说好“跑完或卡住了通知 DSH”，支持默认路由，也能指定发到某个 DSH 会话，到了会在侧栏标未读。
-4. **互相接力（跨 Agent）**：按需装上 `claude-notify`、`codex-notify`、`agy-notify`，Claude、Codex、agy 之间可以直接互相发消息；没现成会话时确认真实目录即可新建任务（Codex 与 agy 优先桌面端可见新建，离线自动回退 CLI 后台新建），并统一返回查看指引、支持只读查进度。
+4. **互相接力（跨 Agent）**：按需装上 `claude-notify`、`codex-notify`、`agy-notify`、`hermes-notify` 或 `doubao-notify`，各 Agent 之间可以直接发消息、新建任务并只读查进度（Codex 与 agy 优先桌面端可见新建，Hermes 走无头后台执行，豆包支持单向新建并同一会话多轮追问与可选深度思考）。
 5. **自由拼流程（结合 DSH 自身能力）**：DSH 收到消息或排查完内部信息后，可以按你的要求顺手发办公软件 / 短信提醒、走内部排查和提单，或者再把结果转给另一个 Agent 接着处理。
 6. **TeamRelay 调度模式（实验）**：提供独立的 `TeamRelay` 会话模式和分工设置页，由 DSH 当总协调人，按任务类型自动把子任务派给合适的 Agent 执行并统一汇总。
 
@@ -31,6 +31,8 @@
 | **Claude Code** | **CLI** | 支持（只读本机会话记录） | 终端里的会话需启用 **Agent Relay channel**（先排队、空闲推送、处理后 `ack`）；无进程持有的会话在 DSH 侧可走 `claude -p --resume` | `dsh-notify` | `claude-notify`（已有可见会话直发；无目标时确认目录后走官方 CLI 后台新建，保留 macOS 可见终端显式选项） |
 | **Codex** | **Desktop / CLI** | 支持（优先连本机 daemon；连不上时通过官方 `codex app-server --listen stdio://` 只读看历史） | 本机 daemon 的已有桌面 / CLI 会话走官方队列（`queue/add`）；独立历史回退只读；Relay 创建的专用后台会话可直接 `turn/start` | `dsh-notify` | `codex-notify`（已有可见会话直发；无目标时确认目录后**优先桌面可见新建**并支持无锁排队，离线自动回退 CLI 后台新建） |
 | **Antigravity (`agy`)** | **Desktop / CLI（含 IDE）** | 支持（只读本机 `conversation_summaries.db` 和 `transcript.jsonl`，不用开桥接） | 桌面 / IDE 已有会话需在 Antigravity 的 Automations（Sidecars）面板启用 **`DSH Agent Relay Bridge`**；无 Sidecar 持有的空闲 CLI 会话在 DSH 侧支持 CLI 续接 | `dsh-notify` | `agy-notify`（已有在线桌面 / IDE 会话直发；无目标时确认目录后**优先经在线 Sidecar 创建桌面可见会话**，离线自动回退 `agy` CLI 后台新建） |
+| **Hermes** | **无头 CLI** | 支持（只读 `$HERMES_HOME/state.db`，无需打开桌面或终端交互会话） | 通过串行保护的无头 `hermes chat -Q --resume` 续接已有会话，无需 channel 或 Sidecar | `dsh-notify` | `hermes-notify`（已有会话直发；无目标时确认目录后走无头 `hermes chat -Q --in <cwd>` 后台新建并返回会话 ID 与回复） |
+| **豆包 (`doubao`)** | **Web / 云端（单向接收）** | 仅追踪本插件创建的豆包会话与轮次记录（不拉取豆包全量历史） | 仅支持向本插件创建的豆包会话多轮持续续聊（不支持非本插件创建的既有对话） | 不适用（云端单向） | `doubao-notify`（无需工作目录；首次新建会话并获取 `conversation_id` 与网页链接，后续复用同一会话 ID 持续多轮追问；支持 `--deep-think` 深度思考开关，默认关闭） |
 
 > 后续还会继续接入更多 Agent，非常欢迎提 PR 一起扩展；不同系统（macOS、Windows、Linux）以及各类终端、Shell、路径、沙箱环境的适配问题，也欢迎提 Issue 或 PR。
 
@@ -102,6 +104,8 @@ DSH 查完线上报错 / 数据库、或者你中途想到新要求时，直接�
 - **Claude Code（CLI）**：往终端里的会话发消息要靠 channel。装完**重开一个新终端**（或者在旧终端退出 Claude 后先跑安装报告里的 `source` 命令），再启动 `claude` / `claude --resume`，可以用页面里的「连通测试」确认收到了 `ack`。
 - **Codex（Desktop / CLI）**：仅安装 Codex Desktop 缺少独立 CLI 时，首次点击「安装 / 修复」会默认通过 npm 全局安装 `@openai/codex`；Windows 下若 PowerShell 执行策略拦截 npm 生成的 `codex.ps1`（`PSSecurityException`），会自动备份移除 `.ps1` 以解析到同目录 `codex.cmd`（不修改系统执行策略，后续 npm 升级重新生成时可再次修复或显式运行 `codex.cmd`）。发消息和桌面可见新建需要本机 daemon 在线；daemon 不可用时还能只读看历史，新建任务会自动回退到官方 CLI 后台执行。
 - **Antigravity（Desktop / CLI，含 IDE）**：Skill 和桥接配置会自动写到全局 `.gemini/config/`（macOS 和 Windows 都支持）。前置安装抽屉已附带图文指引：安装后请到 Antigravity 的 **Automations（Sidecars）** 面板打开 **`DSH Agent Relay Bridge`** 开关，以支持向桌面 / IDE 已有会话发消息或优先创建桌面可见会话（只发主动通知或盯历史进度的话不用开）。如果打算在离线回退或后台模式新建 `agy` 任务，可以在前置安装页按需勾上「允许 `agy` CLI 在沙箱内自动执行终端命令」。
+- **Hermes（无头 CLI）**：检测 `hermes --version` 并将 Skill 写入 `$HERMES_HOME/skills/`（无需 channel、Sidecar 或改写 `config.yaml`），同时提示模型配置、本地终端与会话加密等环境状态。
+- **豆包（单向云端接收）**：无需给豆包侧安装客户端配置；在任意发送方 Agent 的「前置安装接入」页勾选 `doubao-notify` 后，抽屉内会直接展示豆包登录状态卡片，点击「登录豆包」在独立浏览器窗口扫码或短信登录即可使用（与 TeamRelay 共用本机私有凭据，无需开启 TeamRelay）。
 
 > 小彩蛋：插件内置了可自定义的 Agent 别名配置（`$DSH_HOME/agent-relay/agent-aliases.json`），默认支持用「大肥鱼」代指 DSH、用「哈基米」代指 Antigravity（`agy`），你也可以按习惯改成自己的顺口昵称。
 
@@ -159,7 +163,7 @@ DSH 会先帮你找候选会话核对目标，重名时会请你确认。频率�
 
 ### 5. 跨 Agent 直接接力（可选）
 
-在「前置安装接入」里按需勾上 `claude-notify`、`codex-notify` 或 `agy-notify` 装到发送方 Agent 后（**名字是谁就是发给谁**），平时直接说交给谁就行，Agent 会自动匹配对应 Skill：
+在「前置安装接入」里按需勾上 `claude-notify`、`codex-notify`、`agy-notify`、`hermes-notify` 或 `doubao-notify` 装到发送方 Agent 后（**名字是谁就是发给谁**），平时直接说交给谁就行，Agent 会自动匹配对应 Skill：
 
 **发给已有会话继续处理：**
 
@@ -175,8 +179,9 @@ DSH 会先帮你找候选会话核对目标，重名时会请你确认。频率�
 - **已有会话按 ID 或完整名字找**：给了 ID 直接发，给了完整名字先精确查，重名让你挑。只发给已有可见会话（不会偷偷后台唤醒已经退出终端的 Claude 会话，也不碰 Codex 后台专用会话）。
 - **没指定会话时先确认真实目录再新建**：先核对路径或按项目名找本机真实目录，找不到或有重名会继续问你，绝不随便拿当前目录凑合。确认后：
   - **Codex / agy**：优先在桌面端创建可见会话（支持桌面端直接点开查看，Codex 还支持无锁排队模式）；桌面端离线或不可达时自动回退官方 CLI 后台新建并明确提示（派发后结果未知不回退）；
-  - **Claude Code**：保持官方 CLI 后台新建（同时保留 macOS 可见终端显式选项）；
-  - 三方创建后都会返回桌面查看指引或 CLI 打开命令，并按 `request_id` 防重、随时可只读查状态和进度。
+  - **Claude Code / Hermes**：走官方 CLI 无头后台新建（Claude 保留 macOS 可见终端显式选项）；
+  - **豆包（`doubao-notify`）**：云端单向会话无需工作目录；首次创建后返回豆包 `session_id` 和网页查看链接，后续追问复用同一 `session_id` 持续多轮对话，可选 `--deep-think` 开启深度思考（默认关闭），通过 `--status` / `--progress` 获取回复；
+  - 创建后都会返回对应查看指引、网页链接或 CLI 打开命令，并按 `request_id` 防重、随时可只读查状态和进度。
 - **要不要回传听你的**：只说发过去时，不会默认让对方回传或死循环轮询；只有你明确说了“做完回传给我”，才会把回传目标写进任务。
 
 各端目录查找、后台新建和可见会话边界的验证记录见 [T7.6 验收记录](docs/research/T3.4-T6.6-T7.6-visible-handoff-validation.md)。
