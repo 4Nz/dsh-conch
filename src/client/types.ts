@@ -10,9 +10,12 @@ import type {
   Subscription,
 } from "../storage/types.js";
 
+import type { DoubaoAccessView } from "../services/team-relay/types.js";
+
 export type {
   AdapterCapabilities,
   Agent,
+  DoubaoAccessView,
   PageCursor,
   SessionInfo,
   Snapshot,
@@ -69,6 +72,7 @@ export interface SetupReport {
   version: string | null;
   items: SetupItem[];
   agy_sandbox?: AgySandboxItem;
+  doubao_auth?: DoubaoAccessView;
   optional_skills?: NotifySkillEntry[];
   installed_optional_skills?: string[];
   sessions?: { online: number; need_restart: string[] };

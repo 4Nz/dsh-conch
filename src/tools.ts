@@ -29,10 +29,15 @@ export function registerTools(
   const agentIds =
     typeof adapters?.ids === "function" && adapters.ids().length > 0
       ? adapters.ids()
-      : ["claude", "codex", "agy"];
+      : ["claude", "codex", "agy", "doubao"];
   const agent = {
     type: "string",
     enum: agentIds,
+    required: true,
+  } as const;
+  const setupAgent = {
+    type: "string",
+    enum: ["claude", "codex", "agy"],
     required: true,
   } as const;
   const optionalSkills = { type: "array", items: { type: "string" } } as const;
@@ -91,6 +96,10 @@ export function registerTools(
         agent,
         external_session_id: { type: "string", required: true },
         content: { type: "string", required: true },
+        deep_think: {
+          type: "boolean",
+          description: "仅 doubao 支持；是否开启深度思考，默认关闭",
+        },
         subscription_id: { type: "string" },
         subscribe_after_send: { type: "boolean" },
         dsh_session_id: { type: "string" },
@@ -101,7 +110,7 @@ export function registerTools(
       endpoint: "setup_check",
       description:
         "检查指定 Agent 的前置安装接入状态（CLI、凭证、桥接与通知 Skill），逐项返回状态与下一步提示。",
-      parameters: { agent, optional_skills: optionalSkills },
+      parameters: { agent: setupAgent, optional_skills: optionalSkills },
     },
     {
       name: "relay_setup_install",
@@ -109,7 +118,7 @@ export function registerTools(
       description:
         "执行前置安装接入：仅修复异常项，修改前备份，冲突项不自动覆盖。",
       parameters: {
-        agent,
+        agent: setupAgent,
         optional_skills: optionalSkills,
         enable_agy_sandbox: {
           type: "boolean",

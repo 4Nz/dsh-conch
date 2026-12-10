@@ -6,11 +6,31 @@ import type {
 } from "../types.js";
 import { DoubaoTransportError } from "./transport.js";
 
+export interface DoubaoTurnAck {
+  conversation_id: string | null;
+  section_id: string | null;
+  question_id: string | null;
+}
+
+export interface DoubaoTurnMeta {
+  conversation_id: string | null;
+  section_id: string | null;
+  question_id: string | null;
+  reply_message_id: string | null;
+  message_index: number | null;
+}
+
 export interface DoubaoTransportInput {
   prompt: string;
   model_item_key: string;
-  thinking: false;
+  thinking: boolean;
   tools: [];
+  conversation_id?: string | null;
+  last_section_id?: string | null;
+  last_message_index?: number | null;
+  signal?: AbortSignal;
+  onAck?: (ack: DoubaoTurnAck) => void;
+  onMeta?: (meta: DoubaoTurnMeta) => void;
 }
 
 export interface DoubaoTransportResponse {

@@ -369,4 +369,30 @@ CREATE INDEX message_route ON relay_message(agent,external_session_id,subscripti
 CREATE INDEX message_queue ON relay_message(status,agent,external_session_id,created_at);
 CREATE INDEX targeted_notification_due ON relay_targeted_notification(state,retry_at,created_at);
 `,
+  `
+-- 豆包单向外部 Agent 本地登记会话与轮次记录表（仅管理本插件创建的豆包会话）。
+CREATE TABLE relay_doubao_session (
+ conversation_id TEXT PRIMARY KEY NOT NULL CHECK(length(trim(conversation_id))>0),
+ title TEXT,
+ last_section_id TEXT,
+ last_message_index INTEGER,
+ ${time("created_at")},
+ ${time("updated_at")}
+) STRICT;
+CREATE INDEX doubao_session_updated ON relay_doubao_session(updated_at DESC, conversation_id DESC);
+CREATE TABLE relay_doubao_turn (
+ message_id TEXT PRIMARY KEY NOT NULL CHECK(length(trim(message_id))>0),
+ conversation_id TEXT NOT NULL REFERENCES relay_doubao_session(conversation_id) ON DELETE CASCADE,
+ question_id TEXT,
+ reply_message_id TEXT,
+ section_id TEXT,
+ deep_think INTEGER NOT NULL DEFAULT 0 CHECK(deep_think IN (0,1)),
+ status TEXT NOT NULL CHECK(status IN ('running','completed','failed','unknown')),
+ reply TEXT,
+ error TEXT,
+ ${time("created_at")},
+ ${time("updated_at")}
+) STRICT;
+CREATE INDEX doubao_turn_session ON relay_doubao_turn(conversation_id, created_at DESC, message_id DESC);
+`,
 ];

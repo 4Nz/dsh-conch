@@ -1,5 +1,11 @@
 import { randomUUID } from "node:crypto";
-import type { DoubaoTransport, DoubaoTransportResponse } from "./index.js";
+import type {
+  DoubaoTransport,
+  DoubaoTransportInput,
+  DoubaoTransportResponse,
+  DoubaoTurnAck,
+  DoubaoTurnMeta,
+} from "./index.js";
 
 export interface DoubaoCredentialPort {
   read(): { cookie: string; generation?: string } | null;
@@ -46,34 +52,60 @@ function headers(cookie: string): Record<string, string> {
   };
 }
 
-function requestBody(prompt: string) {
+function requestBody(input: {
+  prompt: string;
+  thinking: boolean;
+  conversation_id?: string | null;
+  last_section_id?: string | null;
+  last_message_index?: number | null;
+}) {
   const questionId = randomUUID();
   const blockId = randomUUID();
   const ordinary = { server_do_compare: true };
+  const conversationId = input.conversation_id?.trim() || "";
+  const isNew = !conversationId;
+  const needDeepThink = input.thinking ? 3 : 0;
+  const useDeepThink = input.thinking ? "1" : "0";
+  const option: Record<string, unknown> = {
+    create_time_ms: Date.now(), agent_mode: 2, need_deep_think: needDeepThink,
+    is_audio: false, answer_with_suggest: false, tts_switch: false,
+    unique_key: randomUUID(), start_seq: 0, need_create_conversation: isNew,
+    sse_recv_event_options: { support_chunk_delta: true }, support_lazy_fetch_stream: true,
+    general_task_param: ordinary, connector_info_list: [],
+    model_config: { model_item_key: "0", model_extra_params: {}, reasoning_effort: 3 },
+    aggregate_params: {
+      mention_skill_list: "[]", mention_plugin_list: "[]", mention_ext: "[{}]",
+      conversation_mode: "", mode_id: "1", model_item_key: "0", agent_mode: "2", reasoning_effort: "3", provider_id: "",
+    },
+  };
+  if (isNew) {
+    option.conversation_init_option = { need_ack_conversation: true };
+    option.conversation_init_ext = { model_item_key: "0", reasoning_effort: "3", mode_id: "1" };
+  }
+  const ext: Record<string, unknown> = {
+    agent_mode: "2", use_deep_think: useDeepThink, general_task_param: JSON.stringify(ordinary),
+    is_finish: "1", commerce_credit_config_enable: "0",
+  };
+  if (isNew) {
+    ext.conversation_init_option = JSON.stringify({ need_ack_conversation: true });
+  }
   return {
     questionId, blockId,
     body: {
       messages: [{ local_message_id: questionId, message_status: 0, content_block: [{
         block_type: 10000, block_id: blockId, parent_id: "", meta_info: [], append_fields: [],
-        content: { text_block: { text: prompt, icon_url: "", icon_url_dark: "", summary: "" }, pc_event_block: "" },
+        content: { text_block: { text: input.prompt, icon_url: "", icon_url_dark: "", summary: "" }, pc_event_block: "" },
       }] }],
-      option: {
-        create_time_ms: Date.now(), agent_mode: 2, need_deep_think: 0,
-        is_audio: false, answer_with_suggest: false, tts_switch: false,
-        unique_key: randomUUID(), start_seq: 0, need_create_conversation: true,
-        conversation_init_option: { need_ack_conversation: true },
-        conversation_init_ext: { model_item_key: "0", reasoning_effort: "3", mode_id: "1" },
-        sse_recv_event_options: { support_chunk_delta: true }, support_lazy_fetch_stream: true,
-        general_task_param: ordinary, connector_info_list: [],
-        model_config: { model_item_key: "0", model_extra_params: {}, reasoning_effort: 3 },
-        aggregate_params: {
-          mention_skill_list: "[]", mention_plugin_list: "[]", mention_ext: "[{}]",
-          conversation_mode: "", mode_id: "1", model_item_key: "0", agent_mode: "2", reasoning_effort: "3", provider_id: "",
-        },
+      option,
+      client_meta: {
+        local_conversation_id: isNew ? `local_${randomUUID()}` : "",
+        conversation_id: conversationId,
+        bot_id: "7338286299411103781",
+        last_section_id: isNew ? "" : (input.last_section_id?.trim() || ""),
+        last_message_index: isNew ? null : (typeof input.last_message_index === "number" ? input.last_message_index : null),
       },
-      client_meta: { local_conversation_id: `local_${randomUUID()}`, conversation_id: "", bot_id: "7338286299411103781", last_section_id: "", last_message_index: null },
       user_context: [],
-      ext: { agent_mode: "2", use_deep_think: "0", general_task_param: JSON.stringify(ordinary), is_finish: "1", conversation_init_option: JSON.stringify({ need_ack_conversation: true }), commerce_credit_config_enable: "0" },
+      ext,
     },
   };
 }
@@ -94,12 +126,21 @@ function trustedResponse(response: Response): boolean {
 interface Block { id: string; parent: string; type: number; notify: string; chunks: string; replacement?: string }
 
 /** 仅遍历协议中的答案容器；不递归搜集任意 text，避免问题、搜索资料和推理泄露。 */
-function replyCollector(questionId: string, questionBlock: string) {
+function replyCollector(
+  questionId: string,
+  questionBlock: string,
+  callbacks?: { onAck?: (ack: DoubaoTurnAck) => void; onMeta?: (meta: DoubaoTurnMeta) => void },
+) {
   const questions = new Set([questionId, questionBlock]);
   const blocks = new Map<string, Block>();
   const positions = new Map<string, string>();
   let active: string | undefined;
   let conversationId: string | null = null;
+  let sectionId: string | null = null;
+  let serverQuestionId: string | null = null;
+  let replyMessageId: string | null = null;
+  let messageIndex: number | null = null;
+  let ackEmitted = false;
   let anonymous = 0;
   function append(block: Block, part: string, explicitDelta = false) {
     // 显式增量不能用前缀猜测去重，否则「哈」后追加「哈」会丢字。
@@ -186,12 +227,36 @@ function replyCollector(questionId: string, questionBlock: string) {
   return {
     consume(event: string, payload: RecordValue) {
       if (event === "SSE_ACK") {
-        conversationId = text(record(payload.ack_client_meta)?.conversation_id) ?? conversationId;
+        const ackMeta = record(payload.ack_client_meta);
+        conversationId = text(ackMeta?.conversation_id) ?? conversationId;
+        sectionId = text(ackMeta?.section_id) ?? text(record(ackMeta?.conversation_info)?.last_section_id) ?? sectionId;
         if (Array.isArray(payload.query_list)) for (const query of payload.query_list) {
           const id = text(record(query)?.question_id);
-          if (id) questions.add(id);
+          if (id) {
+            questions.add(id);
+            if (!serverQuestionId) serverQuestionId = id;
+          }
+        }
+        if (!ackEmitted && callbacks?.onAck) {
+          ackEmitted = true;
+          callbacks.onAck({
+            conversation_id: conversationId,
+            section_id: sectionId,
+            question_id: serverQuestionId,
+          });
         }
       } else if (event === "STREAM_MSG_NOTIFY") {
+        const meta = record(payload.meta);
+        if (meta) {
+          conversationId = text(meta.conversation_id) ?? conversationId;
+          sectionId = text(meta.section_id) ?? sectionId;
+          if (typeof meta.index_in_conv === "number" && Number.isSafeInteger(meta.index_in_conv)) {
+            messageIndex = meta.index_in_conv;
+          }
+          if (meta.user_type === 2 || !isUser(meta)) {
+            replyMessageId = text(meta.message_id) ?? replyMessageId;
+          }
+        }
         if (!isUser(payload) && !isUser(record(payload.message) ?? {}) && !questions.has(String(record(payload.message)?.message_id ?? ""))) {
           visit(payload.content ?? payload.message, "notify");
         }
@@ -201,29 +266,56 @@ function replyCollector(questionId: string, questionBlock: string) {
     result(): DoubaoTransportResponse {
       const output = [...blocks.values()].filter(answerBlock).map(merged).join("").trim();
       if (!output) throw unknownResult();
+      callbacks?.onMeta?.({
+        conversation_id: conversationId,
+        section_id: sectionId,
+        question_id: serverQuestionId,
+        reply_message_id: replyMessageId,
+        message_index: messageIndex,
+      });
       return { output, external_ref: conversationId };
     },
   };
 }
 
 /** 即使替身 fetch/流不遵守 AbortSignal，也确保调用在期限内结束。 */
-async function withinDeadline<T>(ms: number, operation: (signal: AbortSignal) => Promise<T>): Promise<T> {
+async function withinDeadline<T>(
+  ms: number,
+  operation: (signal: AbortSignal) => Promise<T>,
+  externalSignal?: AbortSignal,
+): Promise<T> {
+  if (externalSignal?.aborted) throw unknownResult();
   const controller = new AbortController();
   let timer: ReturnType<typeof setTimeout> | undefined;
+  let onExternalAbort: (() => void) | undefined;
   const timeout = new Promise<never>((_, reject) => {
     timer = setTimeout(() => { controller.abort(); reject(unknownResult()); }, ms);
+    if (externalSignal) {
+      onExternalAbort = () => { controller.abort(); reject(unknownResult()); };
+      externalSignal.addEventListener("abort", onExternalAbort, { once: true });
+    }
   });
   try { return await Promise.race([operation(controller.signal), timeout]); }
-  finally { clearTimeout(timer); controller.abort(); }
+  finally {
+    clearTimeout(timer);
+    if (externalSignal && onExternalAbort) externalSignal.removeEventListener("abort", onExternalAbort);
+    controller.abort();
+  }
 }
 
-async function consume(response: Response, signal: AbortSignal, questionId: string, questionBlock: string): Promise<DoubaoTransportResponse> {
+async function consume(
+  response: Response,
+  signal: AbortSignal,
+  questionId: string,
+  questionBlock: string,
+  callbacks?: { onAck?: (ack: DoubaoTurnAck) => void; onMeta?: (meta: DoubaoTurnMeta) => void },
+): Promise<DoubaoTransportResponse> {
   const reader = response.body?.getReader();
   if (!reader) throw unknownResult();
   const cancel = () => { void reader.cancel().catch(() => {}); };
   signal.addEventListener("abort", cancel, { once: true });
   const decoder = new TextDecoder("utf-8", { fatal: true });
-  const collector = replyCollector(questionId, questionBlock);
+  const collector = replyCollector(questionId, questionBlock, callbacks);
   const events = new Set<string>();
   let buffer = "";
   let size = 0;
@@ -285,18 +377,25 @@ export function createDoubaoHttpTransport({ credentials, fetch: fetchImpl = glob
 }): DoubaoTransport {
   if (!Number.isFinite(timeoutMs) || timeoutMs <= 0 || timeoutMs > 300_000) throw new Error("豆包请求超时配置无效");
   return {
-    async chat(input) {
-      if (input.model_item_key !== "0" || input.thinking !== false || input.tools.length !== 0 || !input.prompt.trim()) {
-        throw new DoubaoTransportError("failed", "豆包仅支持快速模型的普通文本对话");
+    async chat(input: DoubaoTransportInput) {
+      if (input.model_item_key !== "0" || typeof input.thinking !== "boolean" || input.tools.length !== 0 || !input.prompt.trim()) {
+        throw new DoubaoTransportError("failed", "豆包仅支持快速模型的普通文本对话（可选深度思考）");
       }
       let snapshot: ReturnType<DoubaoCredentialPort["read"]>;
       try { snapshot = credentials.read(); }
       catch { throw new DoubaoTransportError("failed", "豆包登录凭证读取失败，请重新登录"); }
       if (!snapshot?.cookie || /[\r\n]/.test(snapshot.cookie)) throw new DoubaoTransportError("failed", "请先登录豆包");
       const credential = snapshot;
-      const request = requestBody(input.prompt);
+      const request = requestBody({
+        prompt: input.prompt,
+        thinking: input.thinking,
+        conversation_id: input.conversation_id,
+        last_section_id: input.last_section_id,
+        last_message_index: input.last_message_index,
+      });
+      const effectiveTimeout = input.thinking ? Math.max(timeoutMs, 240_000) : timeoutMs;
       try {
-        return await withinDeadline(timeoutMs, async (signal) => {
+        return await withinDeadline(effectiveTimeout, async (signal) => {
           const response = await fetchImpl(endpoint("/chat/completion", credential.cookie), {
             method: "POST", headers: headers(credential.cookie), body: JSON.stringify(request.body), signal, redirect: "error",
           });
@@ -308,8 +407,11 @@ export function createDoubaoHttpTransport({ credentials, fetch: fetchImpl = glob
           }
           try { credentials.renew(response.headers, credential.cookie, credential.generation); }
           catch { /* 续期存储失败不改变已经发送的请求，下一次请求重新读取登录态。 */ }
-          return consume(response, signal, request.questionId, request.blockId);
-        });
+          return consume(response, signal, request.questionId, request.blockId, {
+            onAck: input.onAck,
+            onMeta: input.onMeta,
+          });
+        }, input.signal);
       } catch (error) {
         if (error instanceof DoubaoTransportError) throw error;
         throw unknownResult();

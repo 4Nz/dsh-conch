@@ -58,7 +58,7 @@ export interface Snapshot {
   // 正常观测的能力边界，不计作查询失败。
   runtime_note?: string | null;
   status_context?: {
-    runtime_source: "codex_daemon" | "codex_history_reader" | "agy_bridge" | "agy_history_reader";
+    runtime_source: "codex_daemon" | "codex_history_reader" | "agy_bridge" | "agy_history_reader" | "doubao_local_store";
     turn_status_source: "persisted_history";
     turn_status_scope: "historical";
     note: string;
@@ -125,17 +125,23 @@ export interface AgentAdapter {
   ): Promise<IncrementalPage>;
   createSession?(input: { cwd: string }): Promise<SessionInfo>;
   startVisibleSession?(input: {
-    cwd: string;
+    cwd?: string;
     content: string;
     title?: string;
     delivery?: StartVisibleSessionDelivery;
+    deepThink?: boolean;
+    messageId?: string;
   }): Promise<StartVisibleSessionResult>;
   // 只查指定消息对应的历史，不启动任务、不影响订阅。
   messageProgress?(sessionId: string, message: {
     message_id: string; content: string; external_ref: string | null; created_at: number;
   }): Promise<MessageProgress>;
   dispose?(): void | Promise<void>;
-  sendMessage(sessionId: string, text: string, options?: { visibleOnly?: boolean }): Promise<SendResult>;
+  sendMessage(
+    sessionId: string,
+    text: string,
+    options?: { visibleOnly?: boolean; deepThink?: boolean; messageId?: string },
+  ): Promise<SendResult>;
   runPrompt(
     text: string,
     options?: { addDirs?: string[] },

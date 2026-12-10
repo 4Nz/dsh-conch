@@ -5,18 +5,22 @@ import { integer, text } from "./records.js";
 // 仅在确认旧执行实例退出后的启动阶段调用，不在普通连接打开时隐式恢复。
 export function recoverInterrupted(db: DatabaseSync, { now }: { now: number }) {
   integer(now, "now");
-  return transaction(db, () => ({
-    messages_unknown: db
+  return transaction(db, () => {
+    const messages_unknown = db
       .prepare(
         "UPDATE relay_message SET status='unknown',error='上次执行中断，发送结果未知' WHERE status='sending'",
       )
-      .run().changes,
-    notifications_unknown: db
+      .run().changes;
+    const notifications_unknown = db
       .prepare(
         "UPDATE relay_notification SET delivery_status='unknown',delivery_error='上次执行中断，投递结果未知',next_attempt_at=NULL WHERE delivery_status='delivering'",
       )
-      .run().changes,
-  }));
+      .run().changes;
+    db.prepare(
+      "UPDATE relay_doubao_turn SET status='unknown',error='上次执行中断，豆包回复结果未知',updated_at=? WHERE status='running'",
+    ).run(now);
+    return { messages_unknown, notifications_unknown };
+  });
 }
 export function cleanupHistory(
   db: DatabaseSync,
@@ -54,6 +58,10 @@ export function cleanupHistory(
     ).run(cutoff);
     db.prepare(
       "DELETE FROM relay_team_run WHERE updated_at<=? AND status IN ('succeeded','failed','cancelled','partially_completed')",
+    ).run(cutoff);
+    // 清理超期且已终态的豆包轮次记录；保留会话登记行以便持续多轮续聊。
+    db.prepare(
+      "DELETE FROM relay_doubao_turn WHERE updated_at<=? AND status IN ('completed','failed','unknown')",
     ).run(cutoff);
     // 清理严格早于已读水位的历史未读回执，保留当前已读水位行本身。
     db.prepare(
