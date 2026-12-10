@@ -4,7 +4,7 @@
 
 简体中文 | [English](README.en.md)
 
-大肥鱼吹响海螺 🐚，Claude Code、Codex、Antigravity、Hermes、豆包等各路 Agent 应声冒头——没事装安静，有事吐个泡；活在电脑跑，你在手机聊，干完还能自己把下一棒交掉。
+大肥鱼一声海螺 🐚 摇来 Claude Code、Codex、Antigravity、Hermes、豆包等各路 Agent：没事装安静，有事吐个泡，少切窗口少搬砖，活在电脑跑，你在手机聊。
 
 1. **盯进度（订阅外部会话）**：在 DSH 里直接说想盯哪个会话、关心什么进展、多久看一眼，有新情况再汇报，没变化不打扰。
 2. **补要求（向外部会话发消息）**：想到新要求不用切回原窗口，直接在 DSH 对话里发给对应的 Claude、Codex、agy、Hermes 等外部会话。
