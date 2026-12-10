@@ -70,7 +70,7 @@ export const relAgo = (value: number) => {
 };
 
 export const agentName = (agent: string) =>
-  ({ claude: "Claude", codex: "Codex", agy: "Antigravity" }[agent] ?? agent);
+  ({ claude: "Claude", codex: "Codex", agy: "Antigravity", doubao: "豆包" }[agent] ?? agent);
 
 export const typeLabel = (type: string) =>
   type === "poll" ? "主动订阅" : "主动通知";
@@ -279,4 +279,6 @@ export const SETUP_ITEM: Record<string, string> = {
   "codex-notify": "向 Codex 接力",
   agy_sandbox: "后台会话沙箱",
   "agy-notify": "向 Antigravity 接力",
+  "doubao-notify": "向豆包接力",
+  doubao_auth: "豆包登录态",
 };

@@ -39,10 +39,11 @@ export function createMessageRoutes({ relay, credentials }: {
         const result = await relay.call("start_visible_session", {
           request_id: input.request_id,
           agent: input.agent,
-          cwd: input.cwd,
+          ...(input.cwd !== undefined ? { cwd: input.cwd } : {}),
           content: input.content,
           ...(input.title !== undefined ? { title: input.title } : {}),
           ...(input.delivery !== undefined ? { delivery: input.delivery } : {}),
+          ...(input.deep_think !== undefined ? { deep_think: input.deep_think } : {}),
         });
         if (!result.ok) return Response.json({ error: result.error.message }, { status: result.error.code === "invalid_input" ? 400 : 503 });
         const { message, duplicate, session_id, project_name, delivery, title } = result.value as {
@@ -69,7 +70,14 @@ export function createMessageRoutes({ relay, credentials }: {
       // 白名单构造，外部请求不能开启关注或调用其他 Relay 操作。
       const result = await relay.call(mode === "status" ? "message_status" : "send", mode === "status"
         ? { request_id: input.request_id }
-        : { request_id: input.request_id, agent: input.agent, external_session_id: input.external_session_id, content: input.content, visible_only: true });
+        : {
+            request_id: input.request_id,
+            agent: input.agent,
+            external_session_id: input.external_session_id,
+            content: input.content,
+            visible_only: true,
+            ...(input.deep_think !== undefined ? { deep_think: input.deep_think } : {}),
+          });
       if (!result.ok) return Response.json({ error: result.error.message }, { status: result.error.code === "invalid_input" ? 400 : 503 });
       const { message, duplicate } = result.value as { message: Message | null; duplicate?: boolean };
       if (!message) return new Response("未找到请求记录；请核对原请求，不要盲目重发", { status: 404 });

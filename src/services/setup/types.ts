@@ -1,4 +1,5 @@
 import type { AgySandboxItem } from "../agy-sandbox.js";
+import type { DoubaoAccessView } from "../team-relay/types.js";
 import type { NotifySkillEntry } from "../notify-skill-registry.js";
 import type { CodexInstaller, Ps1Probe } from "../codex-cli-setup.js";
 import type { Agent } from "../../storage/types.js";
@@ -61,6 +62,7 @@ export interface SetupReport {
   version: string | null;
   items: SetupItem[];
   agy_sandbox?: AgySandboxItem;
+  doubao_auth?: DoubaoAccessView;
   optional_skills?: NotifySkillEntry[];
   installed_optional_skills?: string[];
   sessions?: { online: number; need_restart: string[] };
@@ -127,6 +129,7 @@ export interface SetupServiceOptions {
     port: number;
     error: string | null;
   };
+  doubaoStatus?: () => DoubaoAccessView;
   supportedNotifyAgents?: () => readonly string[];
   homeDir?: string;
   env?: NodeJS.ProcessEnv;

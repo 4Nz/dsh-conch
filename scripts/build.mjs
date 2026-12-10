@@ -7,7 +7,7 @@ import { createRequire } from "node:module";
 const require = createRequire(import.meta.url);
 
 const root = fileURLToPath(new URL("../", import.meta.url));
-// 从单源模板同步三套跨 Agent 接力脚本，保持安装目录独立且零代码漂移。
+// 从单源模板同步跨 Agent 接力脚本，保持安装目录独立且零代码漂移。
 const templateDir = join(root, "scripts", "skill-templates", "agent-notify");
 for (const skill of ["claude-notify", "codex-notify", "agy-notify"]) {
   const targetDir = join(root, "skills", skill);
@@ -16,6 +16,11 @@ for (const skill of ["claude-notify", "codex-notify", "agy-notify"]) {
     await copyFile(join(templateDir, file), join(targetDir, file));
   }
 }
+await mkdir(join(root, "skills", "doubao-notify"), { recursive: true });
+await copyFile(
+  join(templateDir, "send.mjs"),
+  join(root, "skills", "doubao-notify", "send.mjs"),
+);
 await rm(new URL("../lib/", import.meta.url), { recursive: true, force: true });
 // 直接用 Node 启动 JS 入口，避免 Windows 的 .cmd shim；前端清理必须发生在 tsc 之前。
 for (const [entry, args] of [[fileURLToPath(new URL("./bin/tsc", import.meta.resolve("typescript/package.json"))), ["-p", "tsconfig.json"]], [require.resolve("tsdown/run"), []]]) {

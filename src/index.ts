@@ -13,6 +13,7 @@ import { createAdapterRegistry } from "./adapters/registry.js";
 import { createClaudeAdapter, createClaudeSessionWatcher } from "./adapters/claude/index.js";
 import { createCodexAdapter } from "./adapters/codex/index.js";
 import { createAgyAdapter } from "./adapters/agy/index.js";
+import { createDoubaoAdapter } from "./adapters/doubao/index.js";
 import { resolveAgyCommand } from "./adapters/agy/paths.js";
 import { createAgyBridgeService } from "./services/agy-bridge.js";
 import { createAgyBridgeRoutes } from "./services/agy-bridge-http.js";
@@ -278,12 +279,20 @@ function startFullRuntime(
   });
   claudeAdapter = createClaudeAdapter({ channel, listAgents: listClaudeAgents });
   const agy = createAgyAdapter({ bridge: agyBridge, runner: agyRunner });
+  let teamBootstrap!: ReturnType<typeof createTeamRelayBootstrap>;
+  const doubaoAdapter = createDoubaoAdapter({
+    sessions: store.doubaoSessions,
+    transport: {
+      chat: (input) => teamBootstrap.doubaoTransport.chat(input),
+    },
+  });
   const adapters = createAdapterRegistry([
     claudeAdapter,
     codex,
     agy,
+    doubaoAdapter,
   ]);
-  const teamBootstrap = createTeamRelayBootstrap({
+  teamBootstrap = createTeamRelayBootstrap({
     dataDir,
     store: store.teamRelay,
     adapters,
@@ -320,6 +329,7 @@ function startFullRuntime(
     agyBridge,
     agyBridgeCredentials,
     pushServerStatus: () => getPushStatus(),
+    doubaoStatus: () => teamBootstrap.doubaoAccess.status(),
     supportedNotifyAgents: () => adapters.list().filter(item => item.capabilities.sendMessage).map(item => item.agent),
     channel,
     listAgents: listClaudeAgents,
@@ -392,6 +402,7 @@ function startFullRuntime(
       await titleSync.drain();
 
       await codex.dispose?.();
+      await doubaoAdapter.dispose?.();
     },
   });
   const relay: RelayService = {

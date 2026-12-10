@@ -5,8 +5,11 @@ import { homedir } from 'node:os';
 import { basename, dirname, isAbsolute, join, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
-const targetAgent = { 'claude-notify': 'claude', 'codex-notify': 'codex', 'agy-notify': 'agy' }[basename(dirname(fileURLToPath(import.meta.url)))];
+const targetAgent = { 'claude-notify': 'claude', 'codex-notify': 'codex', 'agy-notify': 'agy', 'doubao-notify': 'doubao' }[basename(dirname(fileURLToPath(import.meta.url)))];
 const sessionId = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const doubaoSessionId = /^[A-Za-z0-9_-]{6,64}$/;
+const validTargetSessionId = value =>
+  typeof value === 'string' && (targetAgent === 'doubao' ? doubaoSessionId.test(value) : sessionId.test(value));
 
 export async function readStdinText({ stream = process.stdin, maxBytes = 64 * 1024, timeoutMs = 15000 } = {}) {
   if (stream.isTTY) throw new Error('使用 --stdin 时必须通过管道或 heredoc 传入正文，不能交互式等待终端输入');
@@ -92,7 +95,7 @@ function configPath(env, home) {
 }
 
 export async function sendMessage(input, { env = process.env, home = homedir() } = {}) {
-  if (!targetAgent) throw new Error('请保留 claude-notify、codex-notify 或 agy-notify 的 Skill 目录名');
+  if (!targetAgent) throw new Error('请保留 claude-notify、codex-notify、agy-notify 或 doubao-notify 的 Skill 目录名');
   const resolving = input?.resolve === true;
   if (resolving && (typeof input.session_name !== 'string' || !input.session_name.trim() || input.session_name.length > 500))
     throw new Error('查找必须提供会话名称');
@@ -100,12 +103,23 @@ export async function sendMessage(input, { env = process.env, home = homedir() }
     throw new Error('必须提供稳定的 request_id');
   const progress = input.progress === true;
   const query = input.status === true || progress;
-  if (!query && !resolving && (typeof input.external_session_id !== 'string' || !sessionId.test(input.external_session_id)
+  if (input.deep_think !== undefined && typeof input.deep_think !== 'boolean')
+    throw new Error('deep_think 必须为布尔值');
+  if (input.deep_think === true && targetAgent !== 'doubao')
+    throw new Error('仅 doubao-notify 支持 --deep-think 深度思考开关');
+  if ((query || resolving) && input.deep_think !== undefined)
+    throw new Error('查询不接受 --deep-think 参数');
+  if (!query && !resolving && (!validTargetSessionId(input.external_session_id)
     || typeof input.content !== 'string' || !input.content.trim() || input.content.length > 2000))
-    throw new Error('必须提供真实目标会话 UUID 和 1～2000 字符的正文');
+    throw new Error(targetAgent === 'doubao'
+      ? '必须提供本插件创建的豆包会话 ID 和 1～2000 字符的正文'
+      : '必须提供真实目标会话 UUID 和 1～2000 字符的正文');
   if ((query || resolving) && (input.source_agent !== undefined || input.source_session_id !== undefined || input.omit_source !== undefined))
     throw new Error('查询不接受来源参数，不发送消息');
-  const source = query || resolving ? null : resolveSource(input, env);
+  if (targetAgent === 'doubao' && (input.source_agent !== undefined || input.source_session_id !== undefined))
+    throw new Error('豆包为单向云端接收方，不支持回传路由，无需提供来源会话参数');
+  // 豆包为单向云端会话，不附加 [接力来源] 路由文本，避免干扰豆包回答。
+  const source = query || resolving || targetAgent === 'doubao' ? null : resolveSource(input, env);
   const content = query || resolving ? null : withSource(input.content, source, input.request_id);
   if (content?.length > 2000) throw new Error(`正文加来源信息超过 2000 个 UTF-16 码元（当前 ${content.length}，正文 ${input.content.length}，来源 ${content.length - input.content.length}）；请缩短正文或发送摘要与文件路径，未发送`);
   let config;
@@ -122,6 +136,7 @@ export async function sendMessage(input, { env = process.env, home = homedir() }
     throw new Error('本机凭证格式无效，请在前置安装接入重新生成');
   const body = resolving ? { agent: targetAgent, session_name: input.session_name } : query ? { request_id: input.request_id } : {
     agent: targetAgent, external_session_id: input.external_session_id, request_id: input.request_id, content,
+    ...(input.deep_think === true ? { deep_think: true } : {}),
   };
   let response;
   try {
@@ -153,12 +168,15 @@ export async function sendMessage(input, { env = process.env, home = homedir() }
     const clean = value => typeof value === 'string' ? value.replaceAll(config.token, '[已隐藏]') : null;
     return { agent: result.agent, external_session_id: result.external_session_id, message_id: result.message_id,
       delivery_status: result.delivery_status, observed_at: result.observed_at,
+      ...(targetAgent === 'doubao' && validTargetSessionId(result.external_session_id)
+        ? { view_url: `https://www.doubao.com/chat/${result.external_session_id}` }
+        : {}),
       progress: { status: p.status, turn_id: p.turn_id ?? null, reply: clean(p.reply), truncated: p.truncated === true, note: clean(p.note) },
       acked_at: result.acked_at ?? null, ack_summary: clean(result.ack_summary) };
   }
   if (resolving) {
     if (result.agent !== targetAgent || !['unique', 'ambiguous', 'not_found', 'incomplete'].includes(result.status)
-      || !Array.isArray(result.candidates) || result.candidates.some(item => !item || typeof item.id !== 'string' || !sessionId.test(item.id))
+      || !Array.isArray(result.candidates) || result.candidates.some(item => !item || !validTargetSessionId(item.id))
       || (result.status === 'unique' && result.candidates.length !== 1))
       throw new Error('查找响应无法确认目标；不要猜测会话 ID');
     return { agent: targetAgent, status: result.status, candidates: result.candidates.map(item => ({
@@ -173,7 +191,12 @@ export async function sendMessage(input, { env = process.env, home = homedir() }
   // 仅输出回执字段；不回显配置、正文或未知响应字段。
   return {
     accepted: true, duplicate: result.duplicate === true, message_id: result.message_id, status: result.status,
-    ...(!query ? { source, ...(!source && !input.omit_source ? { source_warning: '未取得来源会话 ID；本次未附来源，需回传时请补充已核实的来源信息' } : {}) } : {}),
+    ...(!query && targetAgent !== 'doubao' ? { source, ...(!source && !input.omit_source ? { source_warning: '未取得来源会话 ID；本次未附来源，需回传时请补充已核实的来源信息' } : {}) } : {}),
+    ...(!query && targetAgent === 'doubao' ? {
+      deep_think: input.deep_think === true,
+      view_url: `https://www.doubao.com/chat/${input.external_session_id}`,
+      view_hint: `已在豆包原会话继续发送消息，可在豆包网页或客户端查看：https://www.doubao.com/chat/${input.external_session_id}`,
+    } : {}),
     ...(typeof result.external_ref === 'string' ? { external_ref: result.external_ref } : {}),
     ...(typeof result.error === 'string' ? { error: result.error.replaceAll(config.token, '[已隐藏]') } : {}),
     ...(typeof result.acked_at === 'number' ? { acked_at: result.acked_at } : {}),
@@ -196,6 +219,7 @@ if (process.argv[1] && (import.meta.url === pathToFileURL(resolve(process.argv[1
       if (key === 'progress') { input.progress = true; continue; }
       if (key === 'resolve') { input.resolve = true; continue; }
       if (key === 'omit-source') { input.omit_source = true; continue; }
+      if (key === 'deep-think') { input.deep_think = true; continue; }
       if (key === 'stdin') { input.stdin = true; continue; }
       if (!allowed.has(key) || args[i + 1] === undefined) throw new Error('参数无效：发送需 --external-session-id、--request-id 和正文（--stdin、--content 或 --content-file）；查询用 --status --request-id');
       input[key.replaceAll('-', '_')] = args[++i];

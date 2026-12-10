@@ -4,6 +4,7 @@ import type { ClaudeRunner } from "../../adapters/claude/runner.js";
 import { connectCodexDaemon } from "../../adapters/codex/reader.js";
 import type { AgentAdapter } from "../../adapters/types.js";
 import { createProviderRegistry } from "../../providers/registry.js";
+import type { DoubaoTransport } from "../../providers/doubao/index.js";
 import { createDoubaoProvider } from "../../providers/doubao/index.js";
 import {
   createDoubaoHttpTransport,
@@ -23,6 +24,10 @@ import type { DoubaoAccessPort } from "./types.js";
 export interface TeamRelayBootstrap {
   teamRelay: TeamRelayService;
   dispatcher: TeamDispatcher;
+  /** 懒加载的豆包登录态端口，供前置安装校验按需复用且不提前初始化豆包目录。 */
+  doubaoAccess: DoubaoAccessPort;
+  /** 懒加载的豆包传输代理，供 DoubaoAdapter 复用且不提前初始化豆包目录。 */
+  doubaoTransport: DoubaoTransport;
   stop(): void;
   /** 仅用于诊断与单测确认豆包是否在首次访问前保持未初始化。 */
   isDoubaoInitialized(): boolean;
@@ -72,11 +77,13 @@ export function createTeamRelayBootstrap({
     logout: () => ensureDoubao().access.logout(),
   };
 
+  const lazyDoubaoTransport: DoubaoTransport = {
+    chat: (input) => ensureDoubao().transport.chat(input),
+  };
+
   const providers = createProviderRegistry([
     createDoubaoProvider({
-      transport: {
-        chat: (input) => ensureDoubao().transport.chat(input),
-      },
+      transport: lazyDoubaoTransport,
     }),
   ]);
 
@@ -112,6 +119,8 @@ export function createTeamRelayBootstrap({
   return {
     teamRelay,
     dispatcher,
+    doubaoAccess: lazyDoubaoAccess,
+    doubaoTransport: lazyDoubaoTransport,
     stop() {
       disposed = true;
       dispatcher.stop();

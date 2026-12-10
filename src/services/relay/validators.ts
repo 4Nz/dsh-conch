@@ -10,7 +10,7 @@ import {
 export const UUID_ID =
   /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
-const BUILTIN_AGENTS = new Set<string>(["claude", "codex", "agy"]);
+const BUILTIN_AGENTS = new Set<string>(["claude", "codex", "agy", "doubao"]);
 
 export function object(value: unknown): Record<string, unknown> {
   if (!value || typeof value !== "object" || Array.isArray(value))
@@ -84,7 +84,7 @@ export function parseAgent(
   const supported =
     typeof adapters?.ids === "function" && adapters.ids().length > 0
       ? adapters.ids().join("、")
-      : "claude、codex 或 agy";
+      : "claude、codex、agy 或 doubao";
   throw new TypeError(`Agent 必须为 ${supported}`);
 }
 
