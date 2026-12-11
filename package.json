@@ -1,6 +1,6 @@
 {
   "name": "@nz_in_dva/dsh-conch",
-  "version": "0.3.5",
+  "version": "0.4.0",
   "description": "One conch from the big fish summons Claude Code, Codex, Antigravity, Hermes, Doubao, and more: quiet when nothing's new, bubbles up when it matters, less window-switching and copy-pasting — heavy work runs on your desk while you chat from your phone.",
   "icon": "./assets/plugin-icon.png",
   "keywords": [
