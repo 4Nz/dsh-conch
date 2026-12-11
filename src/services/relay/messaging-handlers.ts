@@ -167,9 +167,10 @@ export function createMessagingHandlers(
                 await subscriptions.closeSession(selected, external);
                 await notifications.drain();
               }
+              const reason = snapshot.send_reason ?? "外部会话不存在或已归档";
               sendResult = {
                 status: "rejected",
-                reason: snapshot.send_reason ?? "外部会话不存在或已归档",
+                reason: `${reason}。请询问用户要改用可接力的已有会话，还是新建会话。确认目标后再发起接力。`,
               };
             } else if (snapshot.check_error) {
               sendResult = {
