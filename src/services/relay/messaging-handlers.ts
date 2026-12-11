@@ -51,6 +51,16 @@ export function createMessagingHandlers(
         throw new TypeError("deep_think 必须为布尔值");
       if (deepThink && selected !== "doubao")
         throw new TypeError("仅 doubao 支持深度思考开关（deep_think）");
+      const cliDelivery =
+        args.cli_delivery === undefined || args.cli_delivery === null
+          ? undefined
+          : args.cli_delivery === "rex"
+            ? ("rex" as const)
+            : (() => {
+                throw new TypeError("cli_delivery 仅支持 rex");
+              })();
+      if (cliDelivery && selected !== "agy")
+        throw new TypeError("仅 agy 支持 cli_delivery=rex 终端投递");
       const requestMessageId =
         args.request_id === undefined ? null : externalMessageId(args.request_id);
       if (requestMessageId && (args.subscribe_after_send || args.subscription_id))
@@ -189,10 +199,11 @@ export function createMessagingHandlers(
             } else {
               baselineSnapshot = snapshot;
               const sendOpts =
-                args.visible_only === true || selected === "doubao" || deepThink
+                args.visible_only === true || selected === "doubao" || deepThink || cliDelivery
                   ? {
                       ...(args.visible_only === true ? { visibleOnly: true } : {}),
                       ...(deepThink ? { deepThink: true } : {}),
+                      ...(cliDelivery ? { cliDelivery } : {}),
                       ...(selected === "doubao" ? { messageId: message.id } : {}),
                     }
                   : undefined;
