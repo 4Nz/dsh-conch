@@ -1,5 +1,18 @@
 # 变更记录
 
+## 0.4.0 - 2026-12-11
+
+- **Hermes Agent 无头接入（合入 #39）**：
+  - 新增 `HermesAdapter` 与只读 `$HERMES_HOME/state.db` 会话解析，无需打开桌面端或终端交互会话即可支持会话发现、进度订阅、增量游标与原消息进度关联；支持通过串行队列保护的无头 `hermes chat -Q --resume` 续接已有会话。
+  - 前置安装接入新增 Hermes 页签（检测 `hermes --version` 并向 `$HERMES_HOME/skills/` 安装 `dsh-notify`、`create-agent-notify` 与选装接力 Skill，提供模型配置、本地终端与会话加密等环境提示）；`dsh-notify` 新增 `--agent hermes` 支持。
+  - 新增 `hermes-notify` 跨 Agent 接力 Skill，支持无头后台新建与已有会话直发，自动识别 `HERMES_SESSION_ID` 来源身份。
+- **豆包单向外部 Agent 接力与前置安装登录（合入 #40）**：
+  - **升级与回滚注意（SQLite v13 迁移）**：追加 v13 迁移新增 `relay_doubao_session` 与 `relay_doubao_turn` 两张本地登记表，不重建既有表并完整保留历史数据；如需回滚至 v12 及以下旧版插件，须先停止宿主并恢复升级前离线备份。
+  - 升级豆包 HTTP/SSE 传输层支持同会话持续多轮续聊与可选深度思考开关（`--deep-think`，默认关闭），保持 TeamRelay 既有无状态调用与懒加载不变。
+  - 新增 `DoubaoAdapter` 与单向接力 Skill `doubao-notify`（无需工作目录，首次创建返回豆包 `session_id` 与网页链接，后续复用同一会话持续多轮追问并支持 `--status` / `--progress` / `--resolve`；仅续聊本插件创建的豆包会话）。
+  - 在「前置安装接入」抽屉按需校验豆包登录态（仅勾选或已安装 `doubao-notify` 时触发），直接提供扫码/短信登录、检测连接与退出入口，与 TeamRelay 共用私有凭据、无需启用 TeamRelay。
+- **双语文档与插件描述更新**：更新中英文 README 能力矩阵、开场白与插件市场元信息（`locale/*.json`、`package.json`），完整覆盖 Claude Code、Codex、Antigravity、Hermes、豆包等各路 Agent。
+
 ## 0.3.5 - 2026-12-09
 
 - **Codex 未加载长会话唤醒修复（合入 #37）**：向未加载的 Codex 长会话入队并唤醒消费时，显式排除历史轮次，避免超大会话历史响应触发协议中断。
