@@ -7,7 +7,7 @@ export function createBridgeHandlers(
   "routes" | "batch" | "events" | "current" | "plan" | "decide" | "mute",
   EndpointHandler
 > {
-  const { store, bridge, agent } = ctx;
+  const { store, bridge, agent, deviceId } = ctx;
   return {
     routes(args) {
       if (!bridge) throw new Error("桥梁未就绪");
@@ -16,6 +16,9 @@ export function createBridgeHandlers(
           ? ""
           : text(args.cursor, "cursor"),
         args.limit === undefined ? 20 : integer(args.limit, "limit", 1, 100),
+        args.device_id === undefined || args.device_id === null || args.device_id === ""
+          ? undefined
+          : deviceId(args.device_id),
       );
     },
     batch(args) {
@@ -27,10 +30,15 @@ export function createBridgeHandlers(
         ? store.subscriptions.get(text(args.subscription_id, "subscription_id"))
         : null;
       const route = selected
-        ? store.bridge.route(selected.agent, selected.external_session_id)
+        ? store.bridge.route(
+            selected.agent,
+            selected.external_session_id,
+            selected.device_id,
+          )
         : store.bridge.route(
             agent(args.agent),
             text(args.external_session_id, "external_session_id"),
+            deviceId(args.device_id),
           );
       if (!route) return fail("not_found", "会话路由不存在");
       return store.bridge.eventPage(
@@ -50,6 +58,7 @@ export function createBridgeHandlers(
       const route = store.bridge.route(
         agent(args.agent),
         text(args.external_session_id, "external_session_id"),
+        deviceId(args.device_id),
       );
       const current = route ? store.bridge.live(route) : null;
       return {
@@ -109,6 +118,7 @@ export function createBridgeHandlers(
         agent(args.agent),
         text(args.external_session_id, "external_session_id"),
         args.muted,
+        deviceId(args.device_id),
       );
       if (!result.ok) return fail(result.code!, result.message!);
       return result;

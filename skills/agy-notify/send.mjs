@@ -144,17 +144,21 @@ export async function sendMessage(input, { env = process.env, home = homedir() }
   let config;
   try { config = JSON.parse(await readFile(configPath(env, home), 'utf8')); }
   catch { throw new Error('未找到有效的本机配置，请在 DSH 前置安装接入生成凭证；自定义位置使用 DSH_AGENT_RELAY_CONFIG'); }
+  const deviceId = typeof input.device === 'string' && input.device.trim() ? input.device.trim() : null;
+  if (deviceId === 'local') throw new Error('发往本机请省略 --device，不要传 local');
   let endpoint;
   try {
     endpoint = new URL(config.endpoint);
     if (endpoint.protocol !== 'http:' || endpoint.hostname !== '127.0.0.1' || endpoint.username || endpoint.password
       || endpoint.pathname !== '/api/agent-relay/notifications' || endpoint.search || endpoint.hash) throw new Error();
-    endpoint.pathname = resolving ? '/api/agent-relay/sessions/resolve' : progress ? '/api/agent-relay/messages/progress' : query ? '/api/agent-relay/messages/status' : '/api/agent-relay/messages';
+    const prefix = deviceId ? '/api/agent-relay/remote' : '/api/agent-relay';
+    endpoint.pathname = resolving ? `${prefix}/sessions/resolve` : progress ? `${prefix}/messages/progress` : query ? `${prefix}/messages/status` : `${prefix}/messages`;
   } catch { throw new Error('配置必须指向本机 127.0.0.1 的 HTTP 通知入口'); }
   if (typeof config.token !== 'string' || !/^[A-Za-z0-9_-]{43}$/.test(config.token))
     throw new Error('本机凭证格式无效，请在前置安装接入重新生成');
-  const body = resolving ? { agent: targetAgent, session_name: input.session_name } : query ? { request_id: input.request_id } : {
+  const body = resolving ? { agent: targetAgent, session_name: input.session_name, ...(deviceId ? { device_id: deviceId } : {}) } : query ? { request_id: input.request_id, ...(deviceId ? { device_id: deviceId } : {}) } : {
     agent: targetAgent, external_session_id: input.external_session_id, request_id: input.request_id, content,
+    ...(deviceId ? { device_id: deviceId } : {}),
     ...(input.deep_think === true ? { deep_think: true } : {}),
   };
   let response;
@@ -168,7 +172,7 @@ export async function sendMessage(input, { env = process.env, home = homedir() }
     throw new Error(resolving ? '会话查找失败；请确认 DSH 已启动，不代表没有匹配会话' : '连接失败或结果未知；确认 DSH 已启动，先用 --status 和原 request_id 查询，不要生成新 ID 重发');
   }
   if (response.status === 401) throw new Error('凭证已失效，请核对 DSH_HOME 或重新生成凭证');
-  if (response.status === 404) throw new Error('未找到请求记录或当前插件尚未提供接力入口；核对版本与原请求，不要盲目重发');
+  if (response.status === 404) throw new Error(deviceId ? '未找到目标远程设备、原请求记录，或当前插件尚未升级支持跨设备接力入口（不会静默回退到本机）' : '未找到请求记录或当前插件尚未提供接力入口；核对版本与原请求，不要盲目重发');
   if (response.status !== (query || resolving ? 200 : 202)) {
     let detail = '';
     try {
@@ -227,7 +231,7 @@ if (process.argv[1] && (import.meta.url === pathToFileURL(resolve(process.argv[1
   || import.meta.url === pathToFileURL(realpathSync(process.argv[1])).href)) {
   try {
     const input = {};
-    const allowed = new Set(['external-session-id', 'request-id', 'content', 'content-file', 'session-name', 'source-agent', 'source-session-id']);
+    const allowed = new Set(['device', 'external-session-id', 'request-id', 'content', 'content-file', 'session-name', 'source-agent', 'source-session-id']);
     const seen = new Set();
     const args = process.argv.slice(2);
     for (let i = 0; i < args.length; i++) {

@@ -28,6 +28,17 @@ export function externalMessageId(requestId: unknown): string {
   return `external:${createHash("sha256").update(text(requestId, "request_id")).digest("hex")}`;
 }
 
+export function remoteMessageId(deviceId: string, requestId: unknown): string {
+  return `remote:${text(deviceId, "device_id", 128)}:${createHash("sha256").update(text(requestId, "request_id")).digest("hex")}`;
+}
+
+export function parseDeviceId(value: unknown): string {
+  if (value === undefined || value === null || value === "") return "local";
+  const normalized = text(value, "device_id", 128).trim();
+  if (!normalized) return "local";
+  return normalized;
+}
+
 export function messageContent(value: unknown): string {
   if (typeof value !== "string" || !value.trim())
     throw new TypeError("content 必须为非空字符串");

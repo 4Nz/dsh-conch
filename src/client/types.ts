@@ -136,6 +136,7 @@ export interface SubscriptionView extends Subscription {
 
 export interface RouteView {
   id: string;
+  device_id?: string;
   kind: "route";
   agent: string;
   external_session_id: string;
@@ -146,15 +147,23 @@ export interface RouteView {
   decision_batch: BridgeBatch | null;
 }
 
+export interface RemoteDeviceOption {
+  device_id: string;
+  name: string;
+  status: string;
+}
+
 export type PanelTarget = SubscriptionView | RouteView;
 
 export interface SnapshotState {
+  device_id?: string;
   agent: string;
   external_session_id: string;
   value: Snapshot;
 }
 
 export interface SubscribePayload {
+  device_id?: string;
   type?: "poll" | "push";
   agent: string;
   external_session_id: string;

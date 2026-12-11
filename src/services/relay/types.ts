@@ -1,4 +1,4 @@
-import type { BridgeService } from "../bridge.js";
+import type { BridgeService, AdapterResolver } from "../bridge/index.js";
 import type { TeamRelayService } from "../team-relay/index.js";
 import type { AdapterRegistry } from "../../adapters/registry.js";
 import type { RelayStore, Agent } from "../../storage/index.js";
@@ -64,6 +64,17 @@ export const endpoints = [
   "check",
   "delete_subscription",
   "cleanup_subscriptions",
+  "remote_devices",
+  "remote_probe",
+  "remote_config",
+  "remote_access_status",
+  "remote_access_toggle",
+  "remote_pair_code",
+  "remote_pair_approve",
+  "remote_pair_reject",
+  "remote_grant_update",
+  "remote_grant_revoke",
+  "remote_audit",
 ] as const;
 
 export type Endpoint = (typeof endpoints)[number];
@@ -75,9 +86,36 @@ export interface RelayServiceOptions {
   teamRelay?: TeamRelayService;
   agentAliases?: AgentAliasStore;
   bridge?: BridgeService;
-  observeTitle?: (agent: Agent, external: string, title: string | null) => void;
+  observeTitle?: (agent: Agent, external: string, title: string | null, deviceId?: string) => void;
   store: RelayStore;
   adapters: AdapterRegistry;
+  resolveAdapter?: AdapterResolver;
+  remoteManager?: {
+    listDevices(): unknown;
+    probe(args: Record<string, unknown>): Promise<unknown>;
+    configure(args: Record<string, unknown>): Promise<unknown>;
+    accessStatus(): unknown;
+    toggleAccess(args: Record<string, unknown>): Promise<unknown>;
+    generatePairingCode(args: Record<string, unknown>): unknown;
+    approvePairing(args: Record<string, unknown>): Promise<unknown>;
+    rejectPairing(args: Record<string, unknown>): unknown;
+    updateGrant(args: Record<string, unknown>): unknown;
+    revokeGrant(args: Record<string, unknown>): Promise<unknown>;
+    listAudit(args: Record<string, unknown>): unknown;
+    reconcileRemoteMessageStatus?(
+      deviceId: string,
+      requestId: string,
+      createdAt: number,
+    ): Promise<{
+      found: boolean;
+      status?: string;
+      external_ref?: string | null;
+      error?: string | null;
+      acked_at?: number | null;
+      ack_summary?: string | null;
+      outside_replay_window?: boolean;
+    } | null>;
+  };
   subscriptions: SubscriptionService;
   checks: CheckService;
   notifications: NotificationService;
@@ -94,6 +132,8 @@ export interface RelayServiceOptions {
 
 export interface RelayContext extends RelayServiceOptions {
   agent: (value: unknown) => Agent;
+  deviceId: (value: unknown) => string;
+  getAdapter: AdapterResolver;
   sending: Set<string>;
 }
 

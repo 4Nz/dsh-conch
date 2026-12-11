@@ -68,7 +68,7 @@ test("客户端面板注入 RPC 和会话跳转，卸载回收注册", () => {
   assert.equal(rowText(statusRow, "unknown"), "豆包结果待确认");
   assert.equal(rowText(statusRow, "failed"), "豆包执行失败");
   for (const cleanup of cleanups.reverse()) cleanup();
-  assert.equal(disposed, 8);
+  assert.equal(disposed, 9);
 });
 
 test("新建订阅选择已有 Codex 会话，不展示专用会话创建和过时发送限制",async()=>{

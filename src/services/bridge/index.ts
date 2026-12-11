@@ -1,6 +1,14 @@
 import { randomUUID } from "node:crypto";
 import type { AdapterRegistry } from "../../adapters/registry.js";
-import type { Agent, RelayStore, Subscription } from "../../storage/index.js";
+import type { AgentAdapter } from "../../adapters/types.js";
+import {
+  LOCAL_DEVICE_ID,
+  type Agent,
+  type EndReason,
+  type RelayStore,
+  type Result,
+  type Subscription,
+} from "../../storage/index.js";
 import { cursor } from "../checks.js";
 import {
   DshTargetError,
@@ -19,19 +27,32 @@ import { createBridgeDeliveryDrain } from "./delivery-drain.js";
 import { DEFAULT_TOPIC, buildBatchFacts } from "./prompts.js";
 import { createBridgeSchedulerSync } from "./scheduler-sync.js";
 
+export type AdapterResolver = (deviceId: string, agent: Agent) => AgentAdapter;
+
+function remoteErrorCode(error: unknown): string | null {
+  if (typeof error === "object" && error !== null && "code" in error) {
+    const code = (error as { code: unknown }).code;
+    return typeof code === "string" ? code : null;
+  }
+  return null;
+}
+
 export function createBridgeService({
   store,
   adapters,
+  resolveAdapter,
   scheduler,
   transport,
   createSession,
   observeTitle,
+  onLocalPush,
   dshSessions,
   now = Date.now,
 }: {
   dshSessions?: ReturnType<typeof createDshSessions>;
   store: RelayStore;
   adapters: AdapterRegistry;
+  resolveAdapter?: AdapterResolver;
   scheduler: Scheduler;
   transport: DeliveryTransport & {
     idle(session: string): Promise<boolean>;
@@ -39,6 +60,8 @@ export function createBridgeService({
     archived?(session: string): boolean;
   };
   createSession: (context: {
+    deviceId?: string;
+    deviceName?: string | null;
     agent: Agent;
     externalSessionId: string;
     externalSessionTitle: string | null;
@@ -48,11 +71,28 @@ export function createBridgeService({
     agent: Agent,
     external: string,
     title: string | null | undefined,
+    deviceId?: string,
   ) => void;
+  onLocalPush?: (input: {
+    event_id: string;
+    agent: Agent;
+    external_session_id: string;
+    summary: string;
+    result: Result;
+    external_ref: string | null;
+  }) => void;
   now?: () => number;
 }) {
   const db = store.bridge;
   const subs = store.subscriptions;
+  const getAdapter: AdapterResolver = (deviceId, agent) =>
+    resolveAdapter
+      ? resolveAdapter(deviceId, agent)
+      : deviceId === LOCAL_DEVICE_ID
+        ? adapters.get(agent)
+        : (() => {
+            throw new Error(`未配置远程设备传输代理：${deviceId}`);
+          })();
   const targeted = dshSessions
     ? createTargetedNotifications({
         store: store.targetedNotifications,
@@ -68,7 +108,11 @@ export function createBridgeService({
     | undefined;
   let reconcileAgain = false;
 
-  const routeKey = (agent: Agent, external: string) => `${agent}/${external}`;
+  const routeKey = (
+    agent: Agent,
+    external: string,
+    deviceId = LOCAL_DEVICE_ID,
+  ) => `${deviceId}/${agent}/${external}`;
 
   function serial<T>(key: string, fn: () => Promise<T>): Promise<T> {
     const pending = locks.get(key) ?? Promise.resolve();
@@ -89,9 +133,11 @@ export function createBridgeService({
   });
 
   function view(s: Subscription) {
-    const b = db.route(s.agent, s.external_session_id);
+    const deviceId = s.device_id ?? LOCAL_DEVICE_ID;
+    const b = db.route(s.agent, s.external_session_id, deviceId);
     return {
       ...s,
+      device_id: deviceId,
       muted: !!b?.muted,
       check_interval_seconds: s.selected_interval_seconds,
       pending_events: b ? db.pending(b.id).length : 0,
@@ -117,19 +163,26 @@ export function createBridgeService({
     session?: string | null,
     kind: "poll" | "push" = "push",
     title: string | null = null,
+    deviceId = LOCAL_DEVICE_ID,
   ) {
-    let b = db.ensure(agent, external, session ?? null);
+    let b = db.ensure(agent, external, session ?? null, deviceId);
     if (!b.dsh_session_id) {
+      const deviceName =
+        deviceId !== LOCAL_DEVICE_ID
+          ? (store.remote.peers.getByRemoteDeviceId(deviceId)?.name ?? deviceId)
+          : null;
       const id =
         session ??
         (await createSession({
+          deviceId,
+          deviceName,
           agent,
           externalSessionId: external,
           externalSessionTitle: title,
           type: kind,
         }));
       db.bind(b.id, id);
-      b = db.route(agent, external)!;
+      b = db.route(agent, external, deviceId)!;
     }
     return b;
   }
@@ -155,7 +208,9 @@ export function createBridgeService({
       patch: {
         selected_interval_seconds: seconds,
         check_interval_seconds: s.type === "poll" ? seconds : null,
-        planning_state: db.open(db.route(s.agent, s.external_session_id)!.id)
+        planning_state: db.open(
+          db.route(s.agent, s.external_session_id, s.device_id)!.id,
+        )
           ? "deciding"
           : "ready",
         updated_at: now(),
@@ -167,8 +222,8 @@ export function createBridgeService({
 
   const service = {
     view,
-    routes(after: string, limit: number) {
-      const page = db.routePage(after, limit);
+    routes(after: string, limit: number, deviceId?: string) {
+      const page = db.routePage(after, limit, deviceId);
       return {
         ...page,
         items: page.items.map((route) => ({
@@ -184,15 +239,16 @@ export function createBridgeService({
     async subscribe(
       input: SubscribeInput & { topic?: string; request_planning?: boolean },
     ): Promise<SubscribeResult> {
+      const deviceId = input.device_id ?? LOCAL_DEVICE_ID;
       let shouldDrain = false;
       const outcome: SubscribeResult = await serial(
-        routeKey(input.agent, input.external_session_id),
+        routeKey(input.agent, input.external_session_id, deviceId),
         async (): Promise<SubscribeResult> => {
           const topic = input.topic?.trim() || DEFAULT_TOPIC;
           if (topic.length > 1000) throw new TypeError("关注主题最多1000字");
           if (input.check_interval_seconds !== undefined)
             validateInterval(input.check_interval_seconds);
-          let b = db.route(input.agent, input.external_session_id);
+          let b = db.route(input.agent, input.external_session_id, deviceId);
           let current = b ? db.live(b) : null;
           if (current && (await expire(current))) current = null;
           if (current) {
@@ -215,7 +271,7 @@ export function createBridgeService({
             db.mute(b!.id, false);
             return { ok: true as const, subscription: subs.get(current.id)! };
           }
-          const adapter = adapters.get(input.agent);
+          const adapter = getAdapter(deviceId, input.agent);
           if (!adapter.capabilities().snapshot)
             return {
               ok: false as const,
@@ -238,21 +294,23 @@ export function createBridgeService({
             input.dsh_session_id,
             input.type,
             base.title,
+            deviceId,
           );
           if (input.dsh_session_id && input.dsh_session_id !== b.dsh_session_id) {
             db.bind(b.id, input.dsh_session_id);
-            b = db.route(input.agent, input.external_session_id)!;
+            b = db.route(input.agent, input.external_session_id, deviceId)!;
           }
           const time = now();
           const sub = subs.create({
             id: input.id ?? randomUUID(),
+            device_id: deviceId,
             owner: "local",
             type: input.type,
             agent: input.agent,
             external_session_id: input.external_session_id,
             dsh_session_id: b.dsh_session_id,
             external_session_title: base.title,
-            external_cwd: base.cwd,
+            external_cwd: deviceId === LOCAL_DEVICE_ID ? base.cwd : null,
             topic,
             planning_state: input.check_interval_seconds ? "ready" : "pending",
             selected_interval_seconds: input.check_interval_seconds ?? null,
@@ -304,8 +362,9 @@ export function createBridgeService({
       const initial = subs.get(id);
       if (!initial)
         return { ok: false as const, code: "not_found", message: "订阅不存在" };
-      return serial(routeKey(initial.agent, initial.external_session_id), () =>
-        planUnlocked(id, seconds),
+      return serial(
+        routeKey(initial.agent, initial.external_session_id, initial.device_id),
+        () => planUnlocked(id, seconds),
       );
     },
     async check(id: string, deliveredToModel = true) {
@@ -313,15 +372,35 @@ export function createBridgeService({
       if (!initial) return { status: "not_found" };
       let shouldDrain = false;
       const result = await serial(
-        routeKey(initial.agent, initial.external_session_id),
+        routeKey(initial.agent, initial.external_session_id, initial.device_id),
         async () => {
           let s = subs.get(id);
           if (!s) return { status: "not_found" };
           if (await expire(s)) return { status: "inactive" };
           if (s.status !== "active") return { status: "inactive" };
-          const b = db.route(s.agent, s.external_session_id)!;
+          const deviceId = s.device_id ?? LOCAL_DEVICE_ID;
+          const b = db.route(s.agent, s.external_session_id, deviceId)!;
+          // 远程设备手动断开或暂时不可达时暂停检查，不递增 consecutive_failures，保留 24h 硬截止。
+          if (deviceId !== LOCAL_DEVICE_ID) {
+            const peer = store.remote.peers.getByRemoteDeviceId(deviceId);
+            if (!peer || peer.status === "credential_revoked") {
+              await end(
+                s,
+                "credential_revoked",
+                "远程设备配对凭证已失效，已停止关注。",
+              );
+              shouldDrain = true;
+              return { status: "credential_revoked" };
+            }
+            if (peer.status === "disconnected") {
+              return {
+                status: "device_unreachable",
+                error: "远程设备已手动断开，暂停检查（保留原游标与 24h 截止）",
+              };
+            }
+          }
           try {
-            const adapter = adapters.get(s.agent);
+            const adapter = getAdapter(deviceId, s.agent);
             if (!adapter.incremental)
               throw new Error("Adapter 不支持完整增量读取");
             const page = await adapter.incremental(
@@ -336,7 +415,8 @@ export function createBridgeService({
               shouldDrain = true;
               return { status: "closed" };
             }
-            observeTitle?.(s.agent, s.external_session_id, page.title);
+            if (deviceId === LOCAL_DEVICE_ID) observeTitle?.(s.agent, s.external_session_id, page.title);
+            else observeTitle?.(s.agent, s.external_session_id, page.title, deviceId);
             db.commitRead(
               id,
               page.cursor ? { ...page.cursor } : null,
@@ -377,9 +457,43 @@ export function createBridgeService({
             s = subs.get(id)!;
             if ((await expire(s)) || s.status !== "active")
               return { status: "inactive" };
-            const count = s.consecutive_failures + 1;
+            const code = remoteErrorCode(error);
             const message =
               error instanceof Error ? error.message : String(error);
+            if (deviceId !== LOCAL_DEVICE_ID && code === "credential_revoked") {
+              await end(
+                s,
+                "credential_revoked",
+                `远程设备配对已撤销：${message}`,
+              );
+              shouldDrain = true;
+              return { status: "credential_revoked", error: message };
+            }
+            if (
+              deviceId !== LOCAL_DEVICE_ID &&
+              (code === "remote_unreachable" ||
+                code === "gate_closed_or_tunnel_down" ||
+                code === "timeout" ||
+                code === "connection_refused" ||
+                code === "dns_error" ||
+                code === "unreachable_need_tunnel")
+            ) {
+              subs.update({
+                id,
+                expected_status: "active",
+                patch: {
+                  last_check_status: "error",
+                  last_check_error: `远程设备暂时不可达（不计入失败阈值）：${message}`.slice(
+                    0,
+                    1000,
+                  ),
+                  last_checked_at: now(),
+                  updated_at: now(),
+                },
+              });
+              return { status: "device_unreachable", error: message };
+            }
+            const count = s.consecutive_failures + 1;
             subs.update({
               id,
               expected_status: "active",
@@ -421,7 +535,7 @@ export function createBridgeService({
       if (!initialRoute) return conflict("批次路由不存在");
       let shouldDrain = false;
       const result = await serial(
-        routeKey(initialRoute.agent, initialRoute.external_session_id),
+        routeKey(initialRoute.agent, initialRoute.external_session_id, initialRoute.device_id),
         async () => {
           const batch = db.batch(input.batch_id);
           if (
@@ -551,7 +665,14 @@ export function createBridgeService({
               )
                 throw new TypeError("request_id 已绑定其他外部会话");
             }
-            const b = await ensureRoute(input.agent, input.external_session_id);
+            const b = await ensureRoute(
+              input.agent,
+              input.external_session_id,
+              undefined,
+              "push",
+              null,
+              LOCAL_DEVICE_ID,
+            );
             const sub = db.live(b);
             const created = db.append(
               b,
@@ -567,6 +688,20 @@ export function createBridgeService({
               },
               now(),
             );
+            if (created && onLocalPush) {
+              try {
+                onLocalPush({
+                  event_id: input.request_id,
+                  agent: input.agent,
+                  external_session_id: input.external_session_id,
+                  summary: input.summary,
+                  result: input.result as Result,
+                  external_ref: input.external_ref ?? null,
+                });
+              } catch {
+                /* 远端 Outbox 扇出失败不影响本机通知接收。 */
+              }
+            }
             if (sub && created && !b.muted) {
               await cancel(sub);
               if (!(await expire(sub)))
@@ -596,12 +731,93 @@ export function createBridgeService({
         };
       });
     },
+    // 主控 A 领取远端 Outbox 通知落入本机桥梁（带 remote_outbox 命名空间防重，绝不触发本机 Outbox 扇出以防回环）。
+    async pushRemoteOutbox(input: {
+      device_id: string;
+      epoch: string;
+      event_id: string;
+      agent: Agent;
+      external_session_id: string;
+      summary: string;
+      result: string;
+      external_ref?: string | null;
+      gap_warning?: string | null;
+    }) {
+      const eventKey = `remote_outbox:${input.device_id}:${input.epoch}:${input.event_id}`;
+      const outcome = await serial(
+        routeKey(input.agent, input.external_session_id, input.device_id),
+        async () => {
+          const b = await ensureRoute(
+            input.agent,
+            input.external_session_id,
+            undefined,
+            "push",
+            null,
+            input.device_id,
+          );
+          const sub = db.live(b);
+          const created = db.append(
+            b,
+            {
+              id: eventKey,
+              subscription_id: sub?.id,
+              kind: "push",
+              body: JSON.stringify({
+                remote_device_id: input.device_id,
+                summary: input.summary,
+                result: input.result,
+                external_ref: input.external_ref ?? null,
+                ...(input.gap_warning ? { gap_warning: input.gap_warning } : {}),
+              }),
+            },
+            now(),
+          );
+          if (sub && created && !b.muted) {
+            await cancel(sub);
+            if (!(await expire(sub)))
+              subs.update({
+                id: sub.id,
+                expected_status: sub.status,
+                patch: { planning_state: "deciding", updated_at: now() },
+              });
+          }
+          return {
+            accepted: true,
+            duplicate: !created,
+            bridge_id: b.id,
+            dsh_session_id: b.dsh_session_id,
+          };
+        },
+      );
+      await service.drain();
+      return outcome;
+    },
+    async revokeDevice(
+      deviceId: string,
+      reason: EndReason = "credential_revoked",
+      summary = "远程设备配对已撤销或移除，已停止对应远程关注。",
+    ) {
+      const list = subs.listLiveByDevice(deviceId);
+      for (const s of list) {
+        await serial(
+          routeKey(s.agent, s.external_session_id, s.device_id),
+          async () => {
+            const current = subs.get(s.id);
+            if (current && current.status !== "ended") {
+              await end(current, reason, summary);
+            }
+          },
+        );
+      }
+      if (list.length > 0) await service.drain();
+      return list.length;
+    },
     async stop(id: string) {
       const initial = subs.get(id);
       if (!initial)
         return { ok: false as const, code: "not_found", message: "订阅不存在" };
       return serial(
-        routeKey(initial.agent, initial.external_session_id),
+        routeKey(initial.agent, initial.external_session_id, initial.device_id),
         async () => {
           const s = subs.get(id);
           if (!s)
@@ -620,7 +836,7 @@ export function createBridgeService({
       if (!initial)
         return { ok: false as const, code: "not_found", message: "订阅不存在" };
       return serial(
-        routeKey(initial.agent, initial.external_session_id),
+        routeKey(initial.agent, initial.external_session_id, initial.device_id),
         async () => {
           const s = subs.get(id);
           if (!s)
@@ -646,7 +862,7 @@ export function createBridgeService({
       if (!initial)
         return { ok: false as const, code: "not_found", message: "订阅不存在" };
       const updated = await serial(
-        routeKey(initial.agent, initial.external_session_id),
+        routeKey(initial.agent, initial.external_session_id, initial.device_id),
         async () => {
           const s = subs.get(id);
           if (!s)
@@ -666,7 +882,7 @@ export function createBridgeService({
               updated_at: now(),
             },
           });
-          db.mute(db.route(s.agent, s.external_session_id)!.id, false);
+          db.mute(db.route(s.agent, s.external_session_id, s.device_id)!.id, false);
           return { ok: true as const, subscription: subs.get(id)! };
         },
       );
@@ -674,9 +890,14 @@ export function createBridgeService({
       await service.reconcile();
       return { ok: true as const, subscription: subs.get(id)! };
     },
-    async mute(agent: Agent, external: string, muted: boolean) {
-      return serial(routeKey(agent, external), async () => {
-        const b = db.route(agent, external);
+    async mute(
+      agent: Agent,
+      external: string,
+      muted: boolean,
+      deviceId = LOCAL_DEVICE_ID,
+    ) {
+      return serial(routeKey(agent, external, deviceId), async () => {
+        const b = db.route(agent, external, deviceId);
         if (!b) return conflict("会话路由不存在");
         db.mute(b.id, muted);
         if (muted)
@@ -694,9 +915,13 @@ export function createBridgeService({
         return { ok: true as const, muted };
       });
     },
-    async closeSession(agent: Agent, external: string) {
-      const closed = await serial(routeKey(agent, external), async () => {
-        const b = db.route(agent, external);
+    async closeSession(
+      agent: Agent,
+      external: string,
+      deviceId = LOCAL_DEVICE_ID,
+    ) {
+      const closed = await serial(routeKey(agent, external, deviceId), async () => {
+        const b = db.route(agent, external, deviceId);
         if (!b) return 0;
         const s = db.live(b);
         if (!s) return 0;
@@ -710,14 +935,20 @@ export function createBridgeService({
       if (closed > 0) await service.drain();
       return closed;
     },
-    async inspect(agent: Agent, external: string) {
-      const snapshot = await adapters.get(agent).snapshot(external);
+    async inspect(
+      agent: Agent,
+      external: string,
+      deviceId = LOCAL_DEVICE_ID,
+    ) {
+      const snapshot = await getAdapter(deviceId, agent).snapshot(external);
       if (snapshot.check_error) throw new Error(snapshot.check_error);
-      if (snapshot.closed) await service.closeSession(agent, external);
-      else observeTitle?.(agent, external, snapshot.title);
+      if (snapshot.closed) await service.closeSession(agent, external, deviceId);
+      else if (deviceId === LOCAL_DEVICE_ID) observeTitle?.(agent, external, snapshot.title);
+      else observeTitle?.(agent, external, snapshot.title, deviceId);
       const observedAt = now();
       return {
         ...snapshot,
+        device_id: deviceId,
         observed_at: observedAt,
         last_activity_age_seconds:
           snapshot.closed || snapshot.last_activity_at == null
@@ -736,7 +967,7 @@ export function createBridgeService({
       if (!initial)
         return { ok: false, code: "not_found", message: "订阅不存在" };
       return serial(
-        routeKey(initial.agent, initial.external_session_id),
+        routeKey(initial.agent, initial.external_session_id, initial.device_id),
         async () => {
           const current = subs.get(id);
           if (!current)
@@ -759,7 +990,7 @@ export function createBridgeService({
       if (!initial)
         return { ok: false, code: "not_found", message: "订阅不存在" };
       return serial(
-        routeKey(initial.agent, initial.external_session_id),
+        routeKey(initial.agent, initial.external_session_id, initial.device_id),
         async () => {
           const current = subs.get(id);
           if (!current)

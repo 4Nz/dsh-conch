@@ -47,7 +47,7 @@ function settingsHarness() {
   plugin.apply({
     slots: {
       inject(_name, run) { return run(); },
-      register(options, view) { if (options.name === "settings.section") component = view; return () => {}; },
+      register(options, view) { if (options.name === "settings.section" && options.id === "agent-relay.team-relay") component = view; return () => {}; },
     },
     connection: { rpc: { call() {} } },
     uiWorkspace: { openSession() {} },

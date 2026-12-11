@@ -14,6 +14,10 @@ import {
   TeamRelaySettings,
   TEAM_RELAY_SETTINGS_TITLE,
 } from "./client/team-settings.js";
+import {
+  RemoteDeviceSettings,
+  REMOTE_SETTINGS_TITLE,
+} from "./client/remote-settings.js";
 import { TeamTaskRow } from "./client/team-task-row.js";
 import {
   agentName,
@@ -82,7 +86,10 @@ export function AgentRelayPanel({ rpc, openSession }: PanelProps) {
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
   const [busy, setBusy] = useState(false);
-  const [filter, setFilter] = useState({ agent: "", status: "", type: "" });
+  const [filter, setFilter] = useState({ device_id: "", agent: "", status: "", type: "" });
+  const [remoteDevices, setRemoteDevices] = useState<
+    { device_id: string; name: string; status: string }[]
+  >([]);
   const [cursor, setCursor] = useState<PageCursor | null>(null);
   const [cursorStack, setCursorStack] = useState<(PageCursor | null)[]>([]);
   const [next, setNext] = useState<PageCursor | null>(null);
@@ -251,6 +258,20 @@ export function AgentRelayPanel({ rpc, openSession }: PanelProps) {
     void call<SetupOverview>("setup_overview", {})
       .then(setup.setSetupOverview)
       .catch(() => {});
+    void call<{ peers?: { remote_device_id: string; name: string; status: string }[] }>(
+      "remote_devices",
+      {},
+    )
+      .then((res) =>
+        setRemoteDevices(
+          (res?.peers ?? []).map((p) => ({
+            device_id: p.remote_device_id,
+            name: p.name,
+            status: p.status,
+          })),
+        ),
+      )
+      .catch(() => {});
   }, []);
 
   async function retryRuntime() {
@@ -312,6 +333,9 @@ export function AgentRelayPanel({ rpc, openSession }: PanelProps) {
     setError("");
     try {
       await call("mute", {
+        ...(sub.device_id && sub.device_id !== "local"
+          ? { device_id: sub.device_id }
+          : {}),
         agent: sub.agent,
         external_session_id: sub.external_session_id,
         muted: !sub.muted,
@@ -378,7 +402,7 @@ export function AgentRelayPanel({ rpc, openSession }: PanelProps) {
   }
 
   const setFilterField = (
-    key: "agent" | "status" | "type",
+    key: "device_id" | "agent" | "status" | "type",
     value: string,
   ) => {
     setFilter({ ...filter, [key]: value });
@@ -508,6 +532,13 @@ export function AgentRelayPanel({ rpc, openSession }: PanelProps) {
         h(
           "div",
           { className: "agent-stack" },
+          sub.device_id &&
+            sub.device_id !== "local" &&
+            h(
+              "span",
+              { className: "badge", title: `远程设备：${sub.device_id}` },
+              remoteDevices.find((d) => d.device_id === sub.device_id)?.name ?? sub.device_id,
+            ),
           h("span", { className: "agent-label" }, agentName(sub.agent)),
           h("span", { className: "type-label" }, typeLabel(sub.type)),
         ),
@@ -666,6 +697,17 @@ export function AgentRelayPanel({ rpc, openSession }: PanelProps) {
       h(
         "div",
         { className: "filters row" },
+        remoteDevices.length > 0 &&
+          filterSelect(
+            "设备筛选",
+            filter.device_id,
+            (v) => setFilterField("device_id", v),
+            [
+              ["", "全部设备"],
+              ["local", "本机"],
+              ...remoteDevices.map((d) => [d.device_id, d.name] as [string, string]),
+            ],
+          ),
         filterSelect(
           "Agent 筛选",
           filter.agent,
@@ -699,12 +741,12 @@ export function AgentRelayPanel({ rpc, openSession }: PanelProps) {
             ["ended", "已结束"],
           ],
         ),
-        (filter.agent || filter.type || filter.status) &&
+        (filter.device_id || filter.agent || filter.type || filter.status) &&
           h(
             "button",
             {
               onClick: () => {
-                setFilter({ agent: "", status: "", type: "" });
+                setFilter({ device_id: "", agent: "", status: "", type: "" });
                 setCursorStack([]);
                 setCursor(null);
               },
@@ -830,6 +872,9 @@ export function AgentRelayPanel({ rpc, openSession }: PanelProps) {
     !create.conflict &&
       drawer === "create" &&
       renderCreateDrawer({
+        deviceId: create.deviceId,
+        remoteDevices,
+        onChangeDevice: create.changeDevice,
         agent: create.agent,
         external: create.external,
         target: create.target,
@@ -1003,6 +1048,18 @@ export function apply(ctx: RelayClientContext): void {
         inject: () => ({ rpc: ctx.connection.rpc }),
       },
       TeamRelaySettings,
+    ),
+  );
+  ctx.slots.inject("settings.section", () =>
+    ctx.slots.register(
+      {
+        name: "settings.section",
+        id: "agent-relay.remote-devices",
+        order: 85,
+        label: () => REMOTE_SETTINGS_TITLE,
+        inject: () => ({ rpc: ctx.connection.rpc }),
+      },
+      RemoteDeviceSettings,
     ),
   );
   const unread = createUnreadController(ctx.connection.rpc, {

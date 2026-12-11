@@ -102,7 +102,13 @@ export function useDetailDrawer({
         next_sequence: number | null;
       }>("events", {
         ...(sub.kind === "route"
-          ? { agent: sub.agent, external_session_id: sub.external_session_id }
+          ? {
+              ...(sub.device_id && sub.device_id !== "local"
+                ? { device_id: sub.device_id }
+                : {}),
+              agent: sub.agent,
+              external_session_id: sub.external_session_id,
+            }
           : { subscription_id: sub.id }),
         after_sequence: after,
         limit: 20,
@@ -134,19 +140,25 @@ export function useDetailDrawer({
     }
   }
 
-  async function inspect(sub: Pick<PanelTarget, "agent" | "external_session_id">) {
+  async function inspect(sub: Pick<PanelTarget, "agent" | "external_session_id" | "device_id">) {
     const gen = ++inspectGen.current;
-    const t = { agent: sub.agent, external_session_id: sub.external_session_id };
+    const t = {
+      device_id: sub.device_id,
+      agent: sub.agent,
+      external_session_id: sub.external_session_id,
+    };
     setInspecting(true);
     setError("");
     setSnapshot(null);
     try {
       const value = await call<Snapshot>("inspect", {
+        ...(t.device_id && t.device_id !== "local" ? { device_id: t.device_id } : {}),
         agent: t.agent,
         external_session_id: t.external_session_id,
       });
       if (gen === inspectGen.current) {
         setSnapshot({
+          device_id: t.device_id,
           agent: t.agent,
           external_session_id: t.external_session_id,
           value,
@@ -185,6 +197,9 @@ export function useDetailDrawer({
       const value = await call<{
         message: { status: string; error?: string | null };
       }>("send", {
+        ...(sub.device_id && sub.device_id !== "local"
+          ? { device_id: sub.device_id }
+          : {}),
         agent: sub.agent,
         external_session_id: sub.external_session_id,
         subscription_id: sub.id,

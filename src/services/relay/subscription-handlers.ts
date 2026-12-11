@@ -1,4 +1,4 @@
-import type { SubscriptionFilter, SubscriptionStatus } from "../../storage/index.js";
+import { LOCAL_DEVICE_ID, type SubscriptionFilter, type SubscriptionStatus } from "../../storage/index.js";
 import { fail, type EndpointHandler, type RelayContext } from "./types.js";
 import { integer, object, text } from "./validators.js";
 
@@ -27,6 +27,7 @@ export function createSubscriptionHandlers(
     hasDshSession,
     createDshSession,
     agent,
+    deviceId,
   } = ctx;
 
   async function lifecycleAction(
@@ -57,17 +58,18 @@ export function createSubscriptionHandlers(
 
   return {
     async subscribe(args, currentSession) {
+      const targetDevice = deviceId(args.device_id);
       const type = args.type === undefined ? "poll" : args.type;
       if (type !== "poll" && type !== "push")
         throw new TypeError("订阅类型无效");
       const selected = agent(args.agent);
       const external = text(args.external_session_id, "external_session_id");
-      if (setup) await setup.requireReady(selected);
+      if (targetDevice === LOCAL_DEVICE_ID && setup) await setup.requireReady(selected);
       let session =
         type === "poll"
           ? args.dsh_session_id === undefined || args.dsh_session_id === null
             ? ((bridge
-                ? store.bridge.route(selected, external)?.dsh_session_id
+                ? store.bridge.route(selected, external, targetDevice)?.dsh_session_id
                 : null) ??
               currentSession ??
               null)
@@ -89,6 +91,7 @@ export function createSubscriptionHandlers(
             );
       // 新建接收会话在所有配置校验后、取到有效基线后进行。
       const result = await (bridge ?? subscriptions).subscribe({
+        device_id: targetDevice,
         ...(bridge
           ? {
               topic:
@@ -246,6 +249,8 @@ export function createSubscriptionHandlers(
         limit:
           args.limit === undefined ? 50 : integer(args.limit, "limit", 1, 100),
       };
+      if (args.device_id !== undefined && args.device_id !== null && args.device_id !== "")
+        options.device_id = deviceId(args.device_id);
       if (args.agent !== undefined) options.agent = agent(args.agent);
       if (args.type !== undefined) {
         if (args.type !== "poll" && args.type !== "push")

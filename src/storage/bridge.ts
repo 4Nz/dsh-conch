@@ -2,9 +2,10 @@ import type { DatabaseSync } from "node:sqlite";
 import { randomUUID } from "node:crypto";
 import { transaction } from "./database.js";
 import { decode } from "./records.js";
-import type { Agent, Subscription } from "./types.js";
+import { LOCAL_DEVICE_ID, type Agent, type Subscription } from "./types.js";
 export interface Bridge {
   id: string;
+  device_id: string;
   agent: Agent;
   external_session_id: string;
   dsh_session_id: string | null;
@@ -37,21 +38,21 @@ export interface BridgeBatch {
   error: string | null;
 }
 export function createBridgeStore(db: DatabaseSync) {
-  const route = (agent: Agent, external: string) =>
+  const route = (agent: Agent, external: string, deviceId = LOCAL_DEVICE_ID) =>
     decode<Bridge>(
       db
         .prepare(
-          "SELECT * FROM relay_bridge WHERE agent=? AND external_session_id=?",
+          "SELECT * FROM relay_bridge WHERE device_id=? AND agent=? AND external_session_id=?",
         )
-        .get(agent, external),
+        .get(deviceId, agent, external),
     );
   const live = (b: Bridge) =>
     decode<Subscription>(
       db
         .prepare(
-          "SELECT * FROM relay_subscription WHERE agent=? AND external_session_id=? AND status!=\u0027ended\u0027",
+          "SELECT * FROM relay_subscription WHERE device_id=? AND agent=? AND external_session_id=? AND status!=\u0027ended\u0027",
         )
-        .get(b.agent, b.external_session_id),
+        .get(b.device_id ?? LOCAL_DEVICE_ID, b.agent, b.external_session_id),
     );
   const batch = (id: string) =>
     decode<BridgeBatch>(
@@ -62,10 +63,14 @@ export function createBridgeStore(db: DatabaseSync) {
     routeById(id: string) {
       return decode<Bridge>(db.prepare("SELECT * FROM relay_bridge WHERE id=?").get(id));
     },
-    routePage(after: string, limit: number) {
-      const rows = db
-        .prepare("SELECT * FROM relay_bridge WHERE id>? ORDER BY id LIMIT ?")
-        .all(after, limit + 1) as unknown as Bridge[];
+    routePage(after: string, limit: number, deviceId?: string) {
+      const rows = (deviceId
+        ? db
+            .prepare("SELECT * FROM relay_bridge WHERE device_id=? AND id>? ORDER BY id LIMIT ?")
+            .all(deviceId, after, limit + 1)
+        : db
+            .prepare("SELECT * FROM relay_bridge WHERE id>? ORDER BY id LIMIT ?")
+            .all(after, limit + 1)) as unknown as Bridge[];
       return {
         items: rows.slice(0, limit),
         next_cursor: rows.length > limit ? rows[limit - 1]!.id : null,
@@ -90,9 +95,9 @@ export function createBridgeStore(db: DatabaseSync) {
       const rows = db
         .prepare(
           `SELECT * FROM (
-        SELECT n.id,n.subscription_id,n.source,n.result,n.summary,n.delivery_status,n.created_at,r.id route_id,COALESCE(s.dsh_session_id,r.dsh_session_id) dsh_session_id,r.agent,r.external_session_id FROM relay_notification n LEFT JOIN relay_subscription s ON s.id=n.subscription_id LEFT JOIN relay_bridge r ON r.agent=s.agent AND r.external_session_id=s.external_session_id
+        SELECT n.id,n.subscription_id,n.source,n.result,n.summary,n.delivery_status,n.created_at,r.id route_id,COALESCE(s.dsh_session_id,r.dsh_session_id) dsh_session_id,COALESCE(r.device_id,s.device_id,'local') device_id,r.agent,r.external_session_id FROM relay_notification n LEFT JOIN relay_subscription s ON s.id=n.subscription_id LEFT JOIN relay_bridge r ON r.device_id=s.device_id AND r.agent=s.agent AND r.external_session_id=s.external_session_id
         UNION ALL
-        SELECT b.id,b.subscription_id,'bridge' source,'progress' result,(SELECT substr(group_concat(body,char(10)),1,1000) FROM relay_bridge_event e WHERE e.batch_id=b.id) summary,b.state delivery_status,b.created_at,r.id route_id,COALESCE(b.dsh_session_id,r.dsh_session_id) dsh_session_id,r.agent,r.external_session_id FROM relay_bridge_batch b JOIN relay_bridge r ON r.id=b.bridge_id
+        SELECT b.id,b.subscription_id,'bridge' source,'progress' result,(SELECT substr(group_concat(body,char(10)),1,1000) FROM relay_bridge_event e WHERE e.batch_id=b.id) summary,b.state delivery_status,b.created_at,r.id route_id,COALESCE(b.dsh_session_id,r.dsh_session_id) dsh_session_id,r.device_id,r.agent,r.external_session_id FROM relay_bridge_batch b JOIN relay_bridge r ON r.id=b.bridge_id
       ) WHERE created_at>? OR (created_at=? AND ? IS NOT NULL AND id>?) ORDER BY created_at,id LIMIT ?`,
         )
         .all(
@@ -106,6 +111,7 @@ export function createBridgeStore(db: DatabaseSync) {
         subscription_id: string | null;
         route_id: string | null;
         dsh_session_id: string | null;
+        device_id: string;
         agent: Agent | null;
         external_session_id: string | null;
         source: string;
@@ -123,14 +129,14 @@ export function createBridgeStore(db: DatabaseSync) {
     batch,
     routes: () =>
       db.prepare("SELECT * FROM relay_bridge").all() as unknown as Bridge[],
-    ensure(agent: Agent, external: string, session: string | null) {
+    ensure(agent: Agent, external: string, session: string | null, deviceId = LOCAL_DEVICE_ID) {
       return transaction(db, () => {
-        let b = route(agent, external);
+        let b = route(agent, external, deviceId);
         if (!b) {
           db.prepare(
-            "INSERT INTO relay_bridge(id,agent,external_session_id,dsh_session_id) VALUES(?,?,?,?)",
-          ).run(randomUUID(), agent, external, session);
-          b = route(agent, external)!;
+            "INSERT INTO relay_bridge(id,device_id,agent,external_session_id,dsh_session_id) VALUES(?,?,?,?,?)",
+          ).run(randomUUID(), deviceId, agent, external, session);
+          b = route(agent, external, deviceId)!;
         }
         return b;
       });
@@ -258,7 +264,7 @@ export function createBridgeStore(db: DatabaseSync) {
             .get(b.id),
         );
         if (existing) return existing;
-        const routeState = route(b.agent, b.external_session_id)!;
+        const routeState = route(b.agent, b.external_session_id, b.device_id)!;
         if (!routeState.muted) {
           const suspended = decode<BridgeBatch>(
             db

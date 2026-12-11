@@ -1,3 +1,4 @@
+import { LOCAL_DEVICE_ID } from "../../storage/index.js";
 import {
   defaultAgentAliasConfig,
   formatAgentAliasSummary,
@@ -34,6 +35,8 @@ export function createSessionHandlers(
     setup,
     agentAliases,
     agent,
+    deviceId,
+    getAdapter,
   } = ctx;
 
   return {
@@ -50,6 +53,9 @@ export function createSessionHandlers(
     },
     runtime_retry: () => ({ active: true }),
     async create_session(args) {
+      const targetDevice = deviceId(args.device_id);
+      if (targetDevice !== LOCAL_DEVICE_ID)
+        throw new TypeError("首版不支持跨设备新建会话，仅支持向远端已有可见会话发送或订阅");
       const selected = agent(args.agent);
       if (setup) await setup.requireReady(selected);
       const adapter = adapters.get(selected);
@@ -58,9 +64,10 @@ export function createSessionHandlers(
       return adapter.createSession({ cwd: text(args.cwd, "cwd") });
     },
     async resolve_session(args) {
+      const targetDevice = deviceId(args.device_id);
       const selected = agent(args.agent);
       const name = text(args.session_name, "session_name").trim();
-      const adapter = adapters.get(selected);
+      const adapter = getAdapter(targetDevice, selected);
       if (!adapter.capabilities().listSessions)
         throw new TypeError("该 Agent 不支持查找会话");
       const sessions = await adapter.listSessions({ limit: 1000 });
@@ -73,10 +80,11 @@ export function createSessionHandlers(
       ].map(({ id, title, cwd, last_activity_at }) => ({
         id,
         title,
-        cwd,
+        cwd: targetDevice === LOCAL_DEVICE_ID ? cwd : null,
         last_activity_at,
       }));
       return {
+        device_id: targetDevice,
         agent: selected,
         status:
           sessions.length >= 1000
@@ -90,7 +98,8 @@ export function createSessionHandlers(
       };
     },
     async sessions(args) {
-      const adapter = adapters.get(agent(args.agent));
+      const targetDevice = deviceId(args.device_id);
+      const adapter = getAdapter(targetDevice, agent(args.agent));
       if (!adapter.capabilities().listSessions)
         throw new TypeError("该 Agent 不支持列出会话");
       return adapter.listSessions({
@@ -99,14 +108,19 @@ export function createSessionHandlers(
       });
     },
     async inspect(args) {
+      const targetDevice = deviceId(args.device_id);
       const selected = agent(args.agent);
       const external = text(args.external_session_id, "external_session_id");
-      if (!adapters.get(selected).capabilities().snapshot)
+      if (!getAdapter(targetDevice, selected).capabilities().snapshot)
         throw new TypeError("该 Agent 不支持查阅会话");
-      if (bridge) return bridge.inspect(selected, external);
+      if (bridge) return bridge.inspect(selected, external, targetDevice);
+      if (targetDevice !== LOCAL_DEVICE_ID)
+        throw new TypeError("跨设备查阅需要启用会话桥梁");
       const snapshot = await subscriptions.inspect(selected, external);
-      if (!snapshot.closed && !snapshot.check_error)
-        observeTitle?.(selected, external, snapshot.title);
+      if (!snapshot.closed && !snapshot.check_error) {
+        if (targetDevice === LOCAL_DEVICE_ID) observeTitle?.(selected, external, snapshot.title);
+        else observeTitle?.(selected, external, snapshot.title, targetDevice);
+      }
       await notifications.drain();
       return snapshot;
     },

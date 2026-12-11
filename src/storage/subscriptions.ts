@@ -1,17 +1,10 @@
 import type { DatabaseSync, SQLInputValue } from "node:sqlite";
-import type {
-  Subscription,
-  SubscriptionInput,
-  SubscriptionPatch,
-  SubscriptionFilter,
-  Message,
-  MessageInput,
-  MessageFilter,
-  TransitionInput,
-  Notification,
-  NotificationInput,
-  RecordOutcome,
-  FinishInput,
+import {
+  LOCAL_DEVICE_ID,
+  type Subscription,
+  type SubscriptionInput,
+  type SubscriptionPatch,
+  type SubscriptionFilter,
 } from "./types.js";
 import {
   text,
@@ -36,11 +29,19 @@ export function createSubscriptions(db: DatabaseSync) {
     get,
     list: (options: SubscriptionFilter = {}) =>
       list<Subscription>(db, table, options, [
+        "device_id",
         "owner",
         "agent",
         "type",
         "status",
       ]),
+    listLiveByDevice(deviceId: string): Subscription[] {
+      text(deviceId, "device_id");
+      return db
+        .prepare(`SELECT * FROM ${table} WHERE device_id=? AND status!='ended'`)
+        .all(deviceId)
+        .map((row) => decode<Subscription>(row)!);
+    },
     create(input: SubscriptionInput) {
       if (input.status && input.status !== "active")
         throw new TypeError("新订阅必须 active");
@@ -53,6 +54,7 @@ export function createSubscriptions(db: DatabaseSync) {
       if ("hard_expires_at" in input)
         throw new TypeError("hard_expires_at 由 max_lifetime_seconds 计算");
       const record: Record<string, unknown> = {
+        device_id: LOCAL_DEVICE_ID,
         status: "active",
         end_reason: null,
         ended_at: null,
@@ -148,23 +150,26 @@ export function createSubscriptions(db: DatabaseSync) {
     },
     // 按外部会话顺延所有未结束订阅，返回顺延的条数。
     touchSession({
+      device_id = LOCAL_DEVICE_ID,
       agent,
       external_session_id,
       now,
     }: {
+      device_id?: string;
       agent: Subscription["agent"];
       external_session_id: string;
       now: number;
     }) {
+      text(device_id, "device_id");
       text(agent, "agent");
       text(external_session_id, "external_session_id");
       integer(now, "now");
       return Number(
         db
           .prepare(
-            `UPDATE ${table} SET expires_at=max(expires_at,min(?+idle_timeout_seconds*1000,hard_expires_at)),updated_at=? WHERE agent=? AND external_session_id=? AND status!='ended'`,
+            `UPDATE ${table} SET expires_at=max(expires_at,min(?+idle_timeout_seconds*1000,hard_expires_at)),updated_at=? WHERE device_id=? AND agent=? AND external_session_id=? AND status!='ended'`,
           )
-          .run(now, now, agent, external_session_id).changes,
+          .run(now, now, device_id, agent, external_session_id).changes,
       );
     },
   };

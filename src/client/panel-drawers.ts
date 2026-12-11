@@ -14,6 +14,9 @@ import {
 } from "./format.js";
 
 export function renderCreateDrawer(ctx: {
+  deviceId?: string;
+  remoteDevices?: { device_id: string; name: string; status: string }[];
+  onChangeDevice?: (v: string) => void;
   agent: string;
   external: string;
   target: string;
@@ -34,6 +37,9 @@ export function renderCreateDrawer(ctx: {
   onChangeFailures: (v: string) => void;
 }) {
   const {
+    deviceId = "local",
+    remoteDevices = [],
+    onChangeDevice,
     agent,
     external,
     target,
@@ -60,6 +66,18 @@ export function renderCreateDrawer(ctx: {
       "form",
       { className: "fields", onSubmit },
       h("p", { className: "muted" }, "选择需要关注的外部会话，结果将通知到 DSH。"),
+      remoteDevices.length > 0 &&
+        onChangeDevice &&
+        fieldSelect("设备", deviceId, onChangeDevice, [
+          ["local", "本机（默认）"],
+          ...remoteDevices.map(
+            (d) =>
+              [
+                d.device_id,
+                `${d.name}${d.status === "connected" ? "" : `（${d.status}）`}`,
+              ] as [string, string],
+          ),
+        ]),
       fieldSelect("Agent", agent, onChangeAgent, [
         ["claude", "Claude"],
         ["codex", "Codex"],

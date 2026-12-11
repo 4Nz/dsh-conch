@@ -8,6 +8,8 @@ export const RELAY_GROUP_TITLE = 'Agent 通知';
 export const RELAY_SESSION_PRESET = 'standard';
 
 export interface ReceiveSessionContext {
+  deviceId?: string;
+  deviceName?: string | null;
   agent: Agent;
   externalSessionId: string;
   externalSessionTitle?: string | null;
@@ -24,11 +26,12 @@ export interface ReceiveSessionHost {
 
 const AGENT_LABELS: Record<Agent, string> = { claude: 'Claude', codex: 'Codex', agy: 'Antigravity', hermes: 'Hermes', doubao: '豆包' };
 
-// 接收会话默认命名：<Agent名>-<外部会话标题或ID>-<通知|订阅>，便于在 DSH 会话列表里区分。
+// 接收会话默认命名：[<设备名>] <Agent名>-<外部会话标题或ID>-<通知|订阅>，便于在 DSH 会话列表里区分。
 export function receiveSessionTitle(context: ReceiveSessionContext): string {
   const sessionLabel = context.externalSessionTitle?.trim() || context.externalSessionId;
   const kind = context.type === 'push' ? '通知' : '订阅';
-  return `${AGENT_LABELS[context.agent]}-${sessionLabel}-${kind}`;
+  const devicePrefix = context.deviceName?.trim() ? `[${context.deviceName.trim()}] ` : '';
+  return `${devicePrefix}${AGENT_LABELS[context.agent]}-${sessionLabel}-${kind}`;
 }
 
 // cwd 只确定会话目录；宿主要求显式 workspaceId 才会登记侧栏分组成员。

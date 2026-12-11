@@ -1,5 +1,5 @@
 import { AdapterError } from "../../adapters/types.js";
-import type { Agent } from "../../storage/index.js";
+import { LOCAL_DEVICE_ID, type Agent } from "../../storage/index.js";
 import { createBridgeHandlers } from "./bridge-handlers.js";
 import { createMessagingHandlers } from "./messaging-handlers.js";
 import { createSessionHandlers } from "./session-handlers.js";
@@ -16,7 +16,7 @@ import {
   type RelayServiceOptions,
   type DshSessionOption,
 } from "./types.js";
-import { isConflict, object, parseAgent } from "./validators.js";
+import { isConflict, object, parseAgent, parseDeviceId } from "./validators.js";
 
 export {
   endpoints,
@@ -27,11 +27,77 @@ export {
   type RelayServiceOptions,
 };
 
+function createRemotePlaceholderHandlers(ctx: RelayContext): Record<
+  | "remote_devices"
+  | "remote_probe"
+  | "remote_config"
+  | "remote_access_status"
+  | "remote_access_toggle"
+  | "remote_pair_code"
+  | "remote_pair_approve"
+  | "remote_pair_reject"
+  | "remote_grant_update"
+  | "remote_grant_revoke"
+  | "remote_audit",
+  EndpointHandler
+> {
+  const requireManager = () => {
+    if (!ctx.remoteManager) {
+      throw new Error("跨设备连接服务尚未就绪");
+    }
+    return ctx.remoteManager;
+  };
+  return {
+    remote_devices: () =>
+      ctx.remoteManager
+        ? ctx.remoteManager.listDevices()
+        : {
+            local: { device_id: LOCAL_DEVICE_ID, name: "本机", status: "connected" },
+            peers: ctx.store.remote.peers.list(),
+            max_peers: 3,
+          },
+    remote_probe: (args) => requireManager().probe(args),
+    remote_config: (args) => requireManager().configure(args),
+    remote_access_status: () => requireManager().accessStatus(),
+    remote_access_toggle: (args) => requireManager().toggleAccess(args),
+    remote_pair_code: (args) => requireManager().generatePairingCode(args),
+    remote_pair_approve: (args) => requireManager().approvePairing(args),
+    remote_pair_reject: (args) => requireManager().rejectPairing(args),
+    remote_grant_update: (args) => requireManager().updateGrant(args),
+    remote_grant_revoke: (args) => requireManager().revokeGrant(args),
+    remote_audit: (args) => requireManager().listAudit(args),
+  };
+}
+
 export function createRelayService(options: RelayServiceOptions) {
+  const resolveDeviceId = (value: unknown): string => {
+    const raw = parseDeviceId(value);
+    if (raw === LOCAL_DEVICE_ID) return LOCAL_DEVICE_ID;
+    const byRemoteId = options.store.remote.peers.getByRemoteDeviceId(raw);
+    if (byRemoteId) return byRemoteId.remote_device_id;
+    const byPeerId = options.store.remote.peers.get(raw);
+    if (byPeerId) return byPeerId.remote_device_id;
+    const byName = options.store.remote.peers.findByName(raw);
+    if (byName.length === 1) return byName[0]!.remote_device_id;
+    if (byName.length > 1) {
+      throw new TypeError(`存在多个名为「${raw}」的远程设备，请指定具体 device_id`);
+    }
+    throw new TypeError(`未找到远程设备：${raw}（不会静默回退到本机）`);
+  };
+
   const ctx: RelayContext = {
     ...options,
     agent: (value: unknown): Agent =>
       parseAgent(value, options.agentAliases, options.adapters),
+    deviceId: resolveDeviceId,
+    getAdapter: (deviceId, selected) =>
+      options.resolveAdapter
+        ? options.resolveAdapter(deviceId, selected)
+        : deviceId === LOCAL_DEVICE_ID
+          ? options.adapters.get(selected)
+          : (() => {
+              throw new Error(`未配置远程设备传输代理：${deviceId}`);
+            })(),
     sending: new Set<string>(),
   };
 
@@ -41,6 +107,7 @@ export function createRelayService(options: RelayServiceOptions) {
     ...createSessionHandlers(ctx),
     ...createSubscriptionHandlers(ctx),
     ...createMessagingHandlers(ctx),
+    ...createRemotePlaceholderHandlers(ctx),
   };
 
   return {

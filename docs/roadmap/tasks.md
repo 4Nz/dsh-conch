@@ -22,7 +22,7 @@ T3/T6/T7 增量：`dsh-notify --status` 只读查询原通知投递；`create-ag
 - WorkBuddy 接入。
 - 多用户鉴权。第一版按本机单用户设计，表里保留所有者字段。
 
-部署前提：DSH 和外部 Agent 在同一台机器上。跨机器以后再做。
+第一版部署要求 DSH 和外部 Agent 在同一台机器上。跨设备能力见 [T9 跨设备接力调研](../research/T9-cross-device-relay-research.md)，尚未排期。
 
 ## 核心模型
 

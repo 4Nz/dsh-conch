@@ -9,6 +9,7 @@ import type { ReceiveSessionContext } from "./receive-session.js";
 
 export interface SubscribeInput {
   id?: string;
+  device_id?: string;
   type: SubscriptionType;
   agent: Agent;
   external_session_id: string;

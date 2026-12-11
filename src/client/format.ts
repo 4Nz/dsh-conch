@@ -25,6 +25,8 @@ export const labels: Record<string, string> = {
   session_closed: "会话已关闭",
   unreachable: "无法访问",
   user_stopped: "手动停止",
+  credential_revoked: "配对已撤销",
+  device_unreachable: "远程设备暂时不可达（暂停检查）",
   sent: "已发送",
   queued: "排队中",
   rejected: "被拒绝",

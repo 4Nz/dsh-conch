@@ -25,7 +25,7 @@ test("建库重开、版本与事务回滚", () => {
           "SELECT count(*) n FROM sqlite_master WHERE type='table' AND name LIKE 'relay_%'",
         )
         .get().n,
-      16,
+      22,
     );
     assert.throws(() =>
       transaction(db, () => {
@@ -154,11 +154,15 @@ test('版本 6 升级允许多个外部路由共用接收会话，保留批次�
     assert.equal(db.prepare('PRAGMA user_version').get().user_version, 6);
     assert.throws(() => db.exec("INSERT INTO relay_bridge VALUES('b','codex','external-b','dsh',0)"), /UNIQUE/);
     migrate(db);
-    for (const [i, table] of ['relay_bridge', 'relay_bridge_batch', 'relay_bridge_event'].entries()) {
-      assert.deepEqual(db.prepare(`SELECT * FROM ${table}`).all(), before[i]);
-    }
-    db.exec("INSERT INTO relay_bridge VALUES('b','codex','external-b','dsh',0)");
-    assert.throws(() => db.exec("INSERT INTO relay_bridge VALUES('c','codex','external-a','other',0)"), /UNIQUE/);
+    assert.deepEqual(
+      db.prepare('SELECT id,agent,external_session_id,dsh_session_id,muted FROM relay_bridge').all(),
+      before[0],
+    );
+    assert.equal(db.prepare("SELECT device_id FROM relay_bridge WHERE id='route-a'").get().device_id, 'local');
+    assert.deepEqual(db.prepare('SELECT * FROM relay_bridge_batch').all(), before[1]);
+    assert.deepEqual(db.prepare('SELECT * FROM relay_bridge_event').all(), before[2]);
+    db.exec("INSERT INTO relay_bridge(id,agent,external_session_id,dsh_session_id,muted) VALUES('b','codex','external-b','dsh',0)");
+    assert.throws(() => db.exec("INSERT INTO relay_bridge(id,agent,external_session_id,dsh_session_id,muted) VALUES('c','codex','external-a','other',0)"), /UNIQUE/);
     assert.throws(() => db.exec("INSERT INTO relay_bridge_event(id,bridge_id,kind,body,created_at) VALUES('bad','missing','turn','x',101)"), /FOREIGN KEY/);
     db.exec("INSERT INTO relay_bridge_event(id,bridge_id,kind,body,created_at) VALUES('next','b','turn','下一条',101)");
     assert.equal(db.prepare("SELECT seq FROM relay_bridge_event WHERE id='next'").get().seq, 42);
@@ -201,7 +205,11 @@ test('版本 9 定向通知升级 TeamRelay 保留原投递记录与未知状态
     assert.deepEqual(db.prepare('SELECT * FROM relay_targeted_notification ORDER BY request_id').all(), before);
     migrate(db);
     assert.equal(db.prepare('PRAGMA user_version').get().user_version, migrations.length);
-    assert.deepEqual(db.prepare('SELECT * FROM relay_targeted_notification ORDER BY request_id').all(), before);
+    assert.deepEqual(
+      db.prepare('SELECT request_id,agent,external_session_id,dsh_session_id,summary,result,external_ref,delivery_key,state,attempts,retry_at,error,created_at FROM relay_targeted_notification ORDER BY request_id').all(),
+      before,
+    );
+    assert.equal(db.prepare("SELECT device_id FROM relay_targeted_notification WHERE request_id='sent'").get().device_id, 'local');
     assert.equal(db.prepare("SELECT count(*) n FROM sqlite_master WHERE type='table' AND name LIKE 'relay_team_%'").get().n, 4);
     assert.deepEqual(db.prepare('PRAGMA foreign_key_check').all(), []);
   } finally { db.close(); }
@@ -278,6 +286,69 @@ test('版本 11 升级至版本 12 解除静态 Agent 枚举锁死并保留格�
     assert.throws(() => db.exec("INSERT INTO relay_message(id,agent,external_session_id,content,status,created_at) VALUES('bad-upper','Claude','ext','x','sending',1)"));
     assert.throws(() => db.exec("INSERT INTO relay_message(id,agent,external_session_id,content,status,created_at) VALUES('bad-space','bad agent','ext','x','sending',1)"));
     assert.throws(() => db.exec("INSERT INTO relay_message(id,agent,external_session_id,subscription_id,content,status,created_at) VALUES('bad-route','claude','ext-wb','sub-ext','路由错配','sending',301)"), /消息路由不匹配/);
+    assert.deepEqual(db.prepare('PRAGMA foreign_key_check').all(), []);
+  } finally { db.close(); }
+});
+
+test('版本 13 升级至版本 14 支持跨设备同 ID 会话隔离、容量触发器、复合主键与 credential_revoked', () => {
+  const db = new DatabaseSync(':memory:');
+  try {
+    db.exec('PRAGMA foreign_keys=ON');
+    migrate(db, migrations.slice(0, 13));
+    db.exec(`
+      INSERT INTO relay_bridge(id,agent,external_session_id,dsh_session_id,muted)
+        VALUES('bridge-local','codex','same-ext-id','dsh-1',0);
+      INSERT INTO relay_subscription(id,owner,type,agent,external_session_id,dsh_session_id,status,check_interval_seconds,idle_timeout_seconds,max_lifetime_seconds,max_consecutive_failures,expires_at,hard_expires_at,created_at,updated_at)
+        VALUES('sub-local','local','poll','codex','same-ext-id','dsh-1','active',60,86400,86400,3,86400100,86400100,100,100);
+      INSERT INTO relay_bridge_batch(id,bridge_id,subscription_id,dsh_session_id,version,state,created_at)
+        VALUES('batch-1','bridge-local','sub-local','dsh-1',1,'delivered',100);
+      INSERT INTO relay_bridge_event(id,bridge_id,subscription_id,kind,body,created_at,batch_id)
+        VALUES('evt-1','bridge-local','sub-local','turn','本地事件',100,'batch-1');
+      INSERT INTO relay_message(id,agent,external_session_id,subscription_id,content,status,created_at,sent_at)
+        VALUES('msg-local','codex','same-ext-id','sub-local','本机消息','sent',100,101);
+      INSERT INTO relay_targeted_notification(request_id,agent,external_session_id,dsh_session_id,summary,result,delivery_key,state,attempts,created_at)
+        VALUES('req-same','codex','same-ext-id','dsh-1','本机定向','completed','key-local','pending',0,100);
+      INSERT INTO relay_receipt(dsh_session_id,delivery_key) VALUES('dsh-1','key-local');
+    `);
+    assert.throws(() => migrate(db, [...migrations.slice(0, 13), 'INVALID SQL;']));
+    assert.equal(db.prepare('PRAGMA user_version').get().user_version, 13);
+    migrate(db);
+    assert.equal(db.prepare('PRAGMA user_version').get().user_version, migrations.length);
+    // 存量数据归属 local 且完整保留外键与未读
+    assert.equal(db.prepare("SELECT device_id FROM relay_bridge WHERE id='bridge-local'").get().device_id, 'local');
+    assert.equal(db.prepare("SELECT device_id FROM relay_subscription WHERE id='sub-local'").get().device_id, 'local');
+    assert.equal(db.prepare("SELECT delivery_key FROM relay_receipt WHERE dsh_session_id='dsh-1'").get().delivery_key, 'key-local');
+    // 远端设备 B 可与本机共存相同 (agent, external_session_id) 与相同 request_id
+    db.exec(`
+      INSERT INTO relay_bridge(id,device_id,agent,external_session_id,dsh_session_id,muted)
+        VALUES('bridge-remote','dev-B','codex','same-ext-id','dsh-2',0);
+      INSERT INTO relay_subscription(id,device_id,owner,type,agent,external_session_id,dsh_session_id,status,check_interval_seconds,idle_timeout_seconds,max_lifetime_seconds,max_consecutive_failures,expires_at,hard_expires_at,created_at,updated_at)
+        VALUES('sub-remote','dev-B','local','poll','codex','same-ext-id','dsh-2','active',60,86400,86400,3,86400200,86400200,200,200);
+      INSERT INTO relay_message(id,device_id,agent,external_session_id,subscription_id,content,status,created_at)
+        VALUES('remote:dev-B:msg-1','dev-B','codex','same-ext-id','sub-remote','远端消息','sending',200);
+      INSERT INTO relay_targeted_notification(device_id,request_id,agent,external_session_id,dsh_session_id,summary,result,delivery_key,state,attempts,created_at)
+        VALUES('dev-B','req-same','codex','same-ext-id','dsh-2','远端定向','completed','remote:dev-B:key','pending',0,200);
+    `);
+    // 跨设备消息不能引用本机订阅
+    assert.throws(
+      () => db.exec("INSERT INTO relay_message(id,device_id,agent,external_session_id,subscription_id,content,status,created_at) VALUES('bad-cross','dev-B','codex','same-ext-id','sub-local','跨设备错绑','sending',201)"),
+      /消息路由不匹配/,
+    );
+    // 支持 credential_revoked 终态
+    db.exec("UPDATE relay_subscription SET status='ended',end_reason='credential_revoked',ended_at=300 WHERE id='sub-remote'");
+    // 远程连接最多 3 条 + remote_device_id 唯一
+    const insertPeer = db.prepare("INSERT INTO relay_remote_peer(id,name,endpoint_url,remote_device_id,remote_sign_public_key,created_at,updated_at) VALUES(?,?,?,?,?,100,100)");
+    insertPeer.run('p1', '公司机', 'https://a.example', 'dev-1', 'pub-1');
+    assert.throws(() => insertPeer.run('p1-dup', '公司机2', 'https://a2.example', 'dev-1', 'pub-1'), /UNIQUE/);
+    insertPeer.run('p2', '家里机', 'https://b.example', 'dev-2', 'pub-2');
+    insertPeer.run('p3', '测试机', 'https://c.example', 'dev-3', 'pub-3');
+    assert.throws(() => insertPeer.run('p4', '第四台', 'https://d.example', 'dev-4', 'pub-4'), /最多保存 3 个远程连接配置/);
+    // 授权设备最多 5 台活跃，revoked 不占名额
+    const insertGrant = db.prepare("INSERT INTO relay_remote_grant(id,peer_device_id,peer_name,peer_sign_public_key,key_fingerprint,status,created_at,updated_at) VALUES(?,?,?,?,?,'active',100,100)");
+    for (let i = 1; i <= 5; i++) insertGrant.run(`g${i}`, `ctrl-${i}`, `主控${i}`, `pk-${i}`, `fp-${i}`);
+    assert.throws(() => insertGrant.run('g6', 'ctrl-6', '主控6', 'pk-6', 'fp-6'), /最多授权 5 台远程主控设备/);
+    db.exec("UPDATE relay_remote_grant SET status='revoked',revoked_at=200 WHERE id='g5'");
+    insertGrant.run('g6', 'ctrl-6', '主控6', 'pk-6', 'fp-6');
     assert.deepEqual(db.prepare('PRAGMA foreign_key_check').all(), []);
   } finally { db.close(); }
 });

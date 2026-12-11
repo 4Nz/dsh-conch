@@ -51,6 +51,8 @@ import { createTeamRelayBootstrap } from "./services/team-relay/bootstrap.js";
 import type {} from "./team-mode.js";
 import { createChannelRoutes } from "./services/channel-http.js";
 import { createMessageRoutes } from "./services/message-http.js";
+import { createRemoteMessageRoutes } from "./services/remote-message-http.js";
+import { createRemoteManager } from "./services/remote/manager.js";
 import { createClaudeAgentList } from "./adapters/claude/agents.js";
 import {
   createRunner,
@@ -356,15 +358,26 @@ function startFullRuntime(
     onError: (error) => ctx.logger.warn("[agent-relay] session title sync failed: %s", error),
   });
   const dshSessions = createDshSessions(host.sessionQuery, host.workspaceRegistry);
+  let bridgeRef: ReturnType<typeof createBridgeService> | null = null;
+  const remoteManager = createRemoteManager({
+    dataDir,
+    store,
+    adapters,
+    getBridge: () => bridgeRef,
+    log: (text) => ctx.logger.info("[agent-relay] remote: %s", text),
+  });
   const bridge = createBridgeService({
     dshSessions,
     observeTitle: titleSync.observe,
+    onLocalPush: (input) => remoteManager.host.onLocalPush(input),
     store,
     adapters,
+    resolveAdapter: remoteManager.resolveAdapter,
     scheduler,
     transport: createDshDelivery(host, store.unread),
     createSession: createReceiveSession,
   });
+  bridgeRef = bridge;
   // 生产环境全部通知经 bridge 投递；旧表排空后短路，避免每 30 秒空轮询旧表。
   let legacyNotificationsDrained = false;
   const combinedNotifications = {
@@ -387,6 +400,8 @@ function startFullRuntime(
     bridge,
     store,
     adapters,
+    resolveAdapter: remoteManager.resolveAdapter,
+    remoteManager,
     subscriptions,
     checks,
     notifications,
@@ -455,11 +470,13 @@ function startFullRuntime(
       ...createChannelRoutes({ channel, credentials: channelCredentials }),
       ...createAgyBridgeRoutes({ agyBridge, credentials: agyBridgeCredentials }),
       ...createMessageRoutes({ relay, credentials: notificationCredentials }),
+      ...createRemoteMessageRoutes({ relay, store, credentials: notificationCredentials }),
       ...createNotificationStatusRoutes({ store, credentials: notificationCredentials }),
     },
   });
   getPushStatus = () => pushServer.status();
   const stopChannel = channel.start();
+  remoteManager.startBackground();
   const stop = async () => {
     teamBootstrap.stop();
     stopCleanup();
@@ -467,6 +484,7 @@ function startFullRuntime(
     channel.dispose();
     agyBridge.dispose();
     try {
+      await remoteManager.stop().catch(() => {});
       await pushServer.stop().catch(() => {});
       await runtime.stop();
     } finally {

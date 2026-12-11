@@ -18,6 +18,8 @@ export function createBridgeDeliveryDrain({
     archived?(session: string): boolean;
   };
   createSession: (context: {
+    deviceId?: string;
+    deviceName?: string | null;
     agent: Agent;
     externalSessionId: string;
     externalSessionTitle: string | null;
@@ -88,6 +90,11 @@ export function createBridgeDeliveryDrain({
         try {
           if (transport.archived(previousSession)) {
             const replacement = await createSession({
+              deviceId: b.device_id,
+              deviceName:
+                b.device_id !== "local"
+                  ? (store.remote.peers.getByRemoteDeviceId(b.device_id)?.name ?? b.device_id)
+                  : null,
               agent: b.agent,
               externalSessionId: b.external_session_id,
               externalSessionTitle: null,

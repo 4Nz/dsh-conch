@@ -43,6 +43,7 @@ export function validatePackage(pkg, files, tag) {
   if (registered.some(entry => entry.files.length === 0)) throw new Error("接力 Skill 登记文件无效");
   const senderFiles = ["skills/dsh-notify/SKILL.md", "skills/dsh-notify/send.mjs", ...registered.flatMap(entry => entry.files.map(file => `skills/${entry.name}/${file}`))];
   senderFiles.push("skills/create-agent-notify/SKILL.md", "skills/create-agent-notify/references/contract.md", "skills/create-agent-notify/scripts/install.mjs", "skills/create-agent-notify/scripts/register.mjs");
+  senderFiles.push("skills/remote-tunnel-ngrok/SKILL.md", "skills/remote-tunnel-ngrok/helper.mjs");
   required.push(...senderFiles, "README.en.md", ...showcaseFiles);
   for (const path of required) if (!files.includes(path)) throw new Error(`安装包缺少：${path}`);
   for (const path of files) {

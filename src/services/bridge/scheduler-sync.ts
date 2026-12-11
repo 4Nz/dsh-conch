@@ -52,7 +52,7 @@ export function createBridgeSchedulerSync({
       },
     });
     if (summary) {
-      const b = db.route(current.agent, current.external_session_id);
+      const b = db.route(current.agent, current.external_session_id, current.device_id);
       if (b) {
         db.append(
           b,
@@ -86,7 +86,7 @@ export function createBridgeSchedulerSync({
       (!recovery &&
         (s.planning_state !== "ready" ||
           !s.selected_interval_seconds ||
-          db.open(db.route(s.agent, s.external_session_id)!.id))) ||
+          db.open(db.route(s.agent, s.external_session_id, s.device_id)!.id))) ||
       !s.dsh_session_id ||
       now() >= s.hard_expires_at
     )

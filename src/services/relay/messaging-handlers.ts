@@ -5,7 +5,7 @@ import {
   type Snapshot,
   type StartVisibleSessionResult,
 } from "../../adapters/types.js";
-import type { MessageFilter } from "../../storage/types.js";
+import { LOCAL_DEVICE_ID, type MessageFilter } from "../../storage/types.js";
 import type { EndpointHandler, RelayContext } from "./types.js";
 import {
   UUID_ID,
@@ -13,6 +13,7 @@ import {
   integer,
   messageContent,
   messageOf,
+  remoteMessageId,
   startContent,
   text,
 } from "./validators.js";
@@ -37,11 +38,16 @@ export function createMessagingHandlers(
     hasDshSession,
     onQueued,
     agent,
+    deviceId,
+    getAdapter,
+    remoteManager,
     sending,
   } = ctx;
 
   return {
     async send(args, currentSession) {
+      const targetDevice = deviceId(args.device_id);
+      const isRemote = targetDevice !== LOCAL_DEVICE_ID;
       const selected = agent(args.agent);
       const external = text(args.external_session_id, "external_session_id");
       const content = messageContent(args.content);
@@ -51,8 +57,13 @@ export function createMessagingHandlers(
         throw new TypeError("deep_think 必须为布尔值");
       if (deepThink && selected !== "doubao")
         throw new TypeError("仅 doubao 支持深度思考开关（deep_think）");
-      const requestMessageId =
-        args.request_id === undefined ? null : externalMessageId(args.request_id);
+      const rawRequestId =
+        args.request_id === undefined ? null : text(args.request_id, "request_id");
+      const requestMessageId = rawRequestId
+        ? isRemote
+          ? remoteMessageId(targetDevice, rawRequestId)
+          : externalMessageId(rawRequestId)
+        : null;
       if (requestMessageId && (args.subscribe_after_send || args.subscription_id))
         throw new TypeError("外部接力请求不能绑定关注");
       // 重试先查落库记录，即使当前环境不可用，也不重复投递。
@@ -61,6 +72,7 @@ export function createMessagingHandlers(
         : null;
       if (previous) {
         if (
+          previous.device_id !== targetDevice ||
           previous.agent !== selected ||
           previous.external_session_id !== external ||
           previous.content !== content
@@ -68,7 +80,7 @@ export function createMessagingHandlers(
           throw new TypeError("request_id 已用于不同目标或内容");
         return { message: previous, duplicate: true };
       }
-      if (setup) await setup.requireReady(selected);
+      if (!isRemote && setup) await setup.requireReady(selected);
       const subscribeAfterSend =
         args.subscribe_after_send === undefined
           ? false
@@ -81,7 +93,7 @@ export function createMessagingHandlers(
         receiveSession = text(
           args.dsh_session_id ??
             (bridge
-              ? store.bridge.route(selected, external)?.dsh_session_id
+              ? store.bridge.route(selected, external, targetDevice)?.dsh_session_id
               : null) ??
             currentSession,
           "dsh_session_id",
@@ -93,8 +105,9 @@ export function createMessagingHandlers(
       let subscriptionId: string | null =
         bridge && !requestMessageId
           ? (store.bridge.live(
-              store.bridge.route(selected, external) ?? {
+              store.bridge.route(selected, external, targetDevice) ?? {
                 id: "",
+                device_id: targetDevice,
                 agent: selected,
                 external_session_id: external,
                 dsh_session_id: null,
@@ -107,19 +120,21 @@ export function createMessagingHandlers(
         const subscription = store.subscriptions.get(subscriptionId);
         if (
           !subscription ||
+          subscription.device_id !== targetDevice ||
           subscription.agent !== selected ||
           subscription.external_session_id !== external
         )
           throw new TypeError("订阅与消息目标不匹配");
       }
 
-      const route = JSON.stringify([selected, external]);
+      const route = JSON.stringify([targetDevice, selected, external]);
       // requireReady 会让出执行权；在创建前再次检查，覆盖并发重试。
       const concurrent = requestMessageId
         ? store.messages.get(requestMessageId)
         : null;
       if (concurrent) {
         if (
+          concurrent.device_id !== targetDevice ||
           concurrent.agent !== selected ||
           concurrent.external_session_id !== external ||
           concurrent.content !== content
@@ -131,15 +146,19 @@ export function createMessagingHandlers(
       const ownsLock = !sending.has(route);
       if (ownsLock) sending.add(route);
       try {
+        const messageId =
+          requestMessageId ??
+          (isRemote ? `remote:${targetDevice}:${randomUUID()}` : randomUUID());
         const message = store.messages.create({
-          id: requestMessageId ?? randomUUID(),
+          id: messageId,
+          device_id: targetDevice,
           agent: selected,
           external_session_id: external,
           subscription_id: subscriptionId,
           content,
           created_at: Date.now(),
         });
-        const adapter = adapters.get(selected);
+        const adapter = getAdapter(targetDevice, selected);
         let sendResult: SendResult;
         // 发送前快照：发送成功后作为订阅基线，避免重新读取已发送后的历史。
         let baselineSnapshot: Snapshot | null = null;
@@ -151,19 +170,19 @@ export function createMessagingHandlers(
         } else if (!adapter.capabilities().sendMessage) {
           sendResult = {
             status: "rejected",
-            reason: `${selected} 不支持发送消息`,
+            reason: `${isRemote ? "远程设备 " : ""}${selected} 不支持发送消息`,
           };
         } else {
           try {
             const snapshot = await adapter.snapshot(
               external,
               null,
-              args.visible_only === true ? { fresh: true } : undefined,
+              args.visible_only === true || isRemote ? { fresh: true } : undefined,
             );
             if (snapshot.closed) {
               if (bridge) {
-                await bridge.closeSession(selected, external);
-              } else {
+                await bridge.closeSession(selected, external, targetDevice);
+              } else if (!isRemote) {
                 await subscriptions.closeSession(selected, external);
                 await notifications.drain();
               }
@@ -177,6 +196,7 @@ export function createMessagingHandlers(
                 reason: snapshot.check_error,
               };
             } else if (
+              !isRemote &&
               args.visible_only === true &&
               selected === "claude" &&
               snapshot.held !== true
@@ -188,12 +208,17 @@ export function createMessagingHandlers(
               };
             } else {
               baselineSnapshot = snapshot;
+              const visibleOnly = args.visible_only === true || isRemote;
               const sendOpts =
-                args.visible_only === true || selected === "doubao" || deepThink
+                visibleOnly || selected === "doubao" || deepThink || isRemote
                   ? {
-                      ...(args.visible_only === true ? { visibleOnly: true } : {}),
+                      ...(visibleOnly ? { visibleOnly: true } : {}),
                       ...(deepThink ? { deepThink: true } : {}),
-                      ...(selected === "doubao" ? { messageId: message.id } : {}),
+                      ...(isRemote
+                        ? { messageId: rawRequestId ?? message.id }
+                        : selected === "doubao"
+                          ? { messageId: message.id }
+                          : {}),
                     }
                   : undefined;
               sendResult = sendOpts
@@ -201,7 +226,9 @@ export function createMessagingHandlers(
                 : await adapter.sendMessage(external, content);
             }
           } catch (error) {
-            sendResult = { status: "failed", error: messageOf(error) };
+            sendResult = isRemote
+              ? { status: "unknown", error: `跨设备发送结果待核对：${messageOf(error)}` }
+              : { status: "failed", error: messageOf(error) };
           }
         }
         const transitioned =
@@ -224,8 +251,8 @@ export function createMessagingHandlers(
                     }),
               });
         if (!transitioned) throw new Error("消息状态更新失败");
-        // 排队的消息尝试立即推送；若目标正忙或队头已有未确认/更早排队消息，则非阻塞唤醒后台调度，避免拖慢发送响应。
-        if (sendResult.status === "queued") {
+        // 排队的消息仅在本机尝试唤醒 channel 调度；远端队列由工作机 B 自行处理。
+        if (!isRemote && sendResult.status === "queued") {
           const deferred =
             baselineSnapshot?.runtime === "busy" ||
             store.messages.inFlight(selected, external).length > 0 ||
@@ -240,11 +267,12 @@ export function createMessagingHandlers(
         let createdSubscription = null;
         let subscriptionError: string | null = null;
         if (saved.status === "sent" || saved.status === "queued") {
-          if (!bridge && !requestMessageId) subscriptions.touch(selected, external);
+          if (!isRemote && !bridge && !requestMessageId)
+            subscriptions.touch(selected, external);
           if (subscribeAfterSend) {
             try {
               const existingRoute = bridge
-                ? store.bridge.route(selected, external)
+                ? store.bridge.route(selected, external, targetDevice)
                 : null;
               const existingWatch = existingRoute
                 ? store.bridge.live(existingRoute)
@@ -252,6 +280,7 @@ export function createMessagingHandlers(
               const subscribed = existingWatch
                 ? { ok: true as const, subscription: existingWatch }
                 : await (bridge ?? subscriptions).subscribe({
+                    device_id: targetDevice,
                     type: "poll",
                     agent: selected,
                     external_session_id: external,
@@ -287,6 +316,8 @@ export function createMessagingHandlers(
     },
 
     async start_visible_session(args) {
+      if (deviceId(args.device_id) !== LOCAL_DEVICE_ID)
+        throw new TypeError("首版不支持跨设备新建会话，仅支持向远端已有可见会话发送");
       const selected = agent(args.agent);
       if (selected !== "codex" && selected !== "agy" && selected !== "doubao")
         throw new TypeError("仅 codex、agy 与 doubao 支持可见新建入口");
@@ -405,10 +436,17 @@ export function createMessagingHandlers(
     },
 
     async message_progress(args) {
-      const message = store.messages.get(externalMessageId(args.request_id));
-      if (!message) return null;
+      const targetDevice = deviceId(args.device_id);
+      const rawRequestId = text(args.request_id, "request_id");
+      const lookupId =
+        targetDevice === LOCAL_DEVICE_ID
+          ? externalMessageId(rawRequestId)
+          : remoteMessageId(targetDevice, rawRequestId);
+      const message = store.messages.get(lookupId) ?? store.messages.get(rawRequestId);
+      if (!message || message.device_id !== targetDevice) return null;
       if (message.external_session_id.startsWith("pending:")) {
         return {
+          device_id: message.device_id,
           agent: message.agent,
           external_session_id: null,
           message_id: message.id,
@@ -428,20 +466,21 @@ export function createMessagingHandlers(
           ack_summary: null,
         };
       }
-      const adapter = adapters.get(message.agent);
+      const adapter = getAdapter(message.device_id, message.agent);
       if (!adapter.messageProgress)
         throw new TypeError("该 Agent 不支持消息进度查询");
       // 直接只读 Adapter；不经 inspect 的订阅触碰和通知排空。
       const progress = await adapter.messageProgress(
         message.external_session_id,
         {
-          message_id: message.id,
+          message_id: targetDevice === LOCAL_DEVICE_ID ? message.id : rawRequestId,
           content: message.content,
           external_ref: message.external_ref,
           created_at: message.created_at,
         },
       );
       return {
+        device_id: message.device_id,
         agent: message.agent,
         external_session_id: message.external_session_id,
         message_id: message.id,
@@ -453,8 +492,37 @@ export function createMessagingHandlers(
       };
     },
 
-    message_status(args) {
-      const message = store.messages.get(externalMessageId(args.request_id));
+    async message_status(args) {
+      const targetDevice = deviceId(args.device_id);
+      const rawRequestId = text(args.request_id, "request_id");
+      const lookupId =
+        targetDevice === LOCAL_DEVICE_ID
+          ? externalMessageId(rawRequestId)
+          : remoteMessageId(targetDevice, rawRequestId);
+      let message = store.messages.get(lookupId) ?? store.messages.get(rawRequestId);
+      if (message && message.device_id !== targetDevice) message = null;
+      if (
+        message &&
+        targetDevice !== LOCAL_DEVICE_ID &&
+        (message.status === "unknown" || message.status === "queued" || message.status === "sending") &&
+        remoteManager?.reconcileRemoteMessageStatus
+      ) {
+        const reconciled = await remoteManager
+          .reconcileRemoteMessageStatus(targetDevice, rawRequestId, message.created_at)
+          .catch(() => null);
+        if (reconciled?.found && reconciled.status) {
+          return {
+            message,
+            remote_reconciliation: reconciled,
+          };
+        }
+        if (reconciled && !reconciled.found) {
+          return {
+            message,
+            remote_reconciliation: reconciled,
+          };
+        }
+      }
       return { message };
     },
 
@@ -463,6 +531,8 @@ export function createMessagingHandlers(
         limit:
           args.limit === undefined ? 50 : integer(args.limit, "limit", 1, 100),
       };
+      if (args.device_id !== undefined && args.device_id !== null && args.device_id !== "")
+        options.device_id = deviceId(args.device_id);
       if (args.agent !== undefined) options.agent = agent(args.agent);
       if (args.external_session_id !== undefined)
         options.external_session_id = text(

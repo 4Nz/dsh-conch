@@ -1,17 +1,10 @@
 import type { DatabaseSync, SQLInputValue } from "node:sqlite";
-import type {
-  Subscription,
-  SubscriptionInput,
-  SubscriptionPatch,
-  SubscriptionFilter,
-  Message,
-  MessageInput,
-  MessageFilter,
-  TransitionInput,
-  Notification,
-  NotificationInput,
-  RecordOutcome,
-  FinishInput,
+import {
+  LOCAL_DEVICE_ID,
+  type Message,
+  type MessageInput,
+  type MessageFilter,
+  type TransitionInput,
 } from "./types.js";
 import { text, validate, decode, insert, list, fields } from "./records.js";
 export function createMessages(db: DatabaseSync) {
@@ -27,6 +20,7 @@ export function createMessages(db: DatabaseSync) {
     get,
     list: (options: MessageFilter = {}) =>
       list<Message>(db, table, options, [
+        "device_id",
         "agent",
         "external_session_id",
         "subscription_id",
@@ -35,7 +29,7 @@ export function createMessages(db: DatabaseSync) {
       if ("status" in input && input.status !== "sending" && input.status !== "queued")
         throw new TypeError("新消息必须 sending 或 queued");
       text(input.content, "content");
-      insert(db, table, { status: "sending", ...input }, allowed);
+      insert(db, table, { device_id: LOCAL_DEVICE_ID, status: "sending", ...input }, allowed);
       return get(input.id)!;
     },
     // 只能从 sending 或 queued 结算一次；返回 false 表示状态已被其他路径改变。
@@ -94,51 +88,51 @@ export function createMessages(db: DatabaseSync) {
           .run(error, id).changes === 1
       );
     },
-    // 按创建顺序列出某会话的待投递消息。
-    queued(agent: string, external_session_id: string) {
+    // 按创建顺序列出本机某会话的待投递消息（仅限 local，防止本机 channel 队列误投远端消息）。
+    queued(agent: string, external_session_id: string, deviceId = LOCAL_DEVICE_ID) {
       text(external_session_id, "external_session_id");
       return db
         .prepare(
-          `SELECT * FROM ${table} WHERE status='queued' AND agent=? AND external_session_id=? ORDER BY created_at,id`,
+          `SELECT * FROM ${table} WHERE status='queued' AND device_id=? AND agent=? AND external_session_id=? ORDER BY created_at,id`,
         )
-        .all(agent, external_session_id)
+        .all(deviceId, agent, external_session_id)
         .map((row) => decode<Message>(row)!);
     },
-    // 列出某 Agent 当前存在待投递消息的外部会话 ID，避免无队列时轮询外部进程状态。
-    queuedSessions(agent: string) {
+    // 列出本机某 Agent 当前存在待投递消息的外部会话 ID，避免无队列时轮询外部进程状态。
+    queuedSessions(agent: string, deviceId = LOCAL_DEVICE_ID) {
       return db
         .prepare(
-          `SELECT DISTINCT external_session_id FROM ${table} WHERE status='queued' AND agent=?`,
+          `SELECT DISTINCT external_session_id FROM ${table} WHERE status='queued' AND device_id=? AND agent=?`,
         )
-        .all(agent)
+        .all(deviceId, agent)
         .map((row) => String((row as { external_session_id: string }).external_session_id));
     },
-    // 某会话已推送、未 ack 且未超时的 channel 消息；存在时不推送下一条。
-    inFlight(agent: string, external_session_id: string) {
+    // 本机某会话已推送、未 ack 且未超时的 channel 消息；存在时不推送下一条。
+    inFlight(agent: string, external_session_id: string, deviceId = LOCAL_DEVICE_ID) {
       text(external_session_id, "external_session_id");
       return db
         .prepare(
-          `SELECT * FROM ${table} WHERE status='sent' AND acked_at IS NULL AND external_ref LIKE 'channel:%' AND agent=? AND external_session_id=? ORDER BY sent_at`,
+          `SELECT * FROM ${table} WHERE status='sent' AND acked_at IS NULL AND external_ref LIKE 'channel:%' AND device_id=? AND agent=? AND external_session_id=? ORDER BY sent_at`,
         )
-        .all(agent, external_session_id)
+        .all(deviceId, agent, external_session_id)
         .map((row) => decode<Message>(row)!);
     },
-    // 入队早于 before 仍未推送的消息，用于等待超时判定。
-    queuedBefore(before: number) {
+    // 本机入队早于 before 仍未推送的消息，用于等待超时判定。
+    queuedBefore(before: number, deviceId = LOCAL_DEVICE_ID) {
       validate({ created_at: before });
       return db
-        .prepare(`SELECT * FROM ${table} WHERE status='queued' AND created_at<=? ORDER BY created_at,id`)
-        .all(before)
+        .prepare(`SELECT * FROM ${table} WHERE status='queued' AND device_id=? AND created_at<=? ORDER BY created_at,id`)
+        .all(deviceId, before)
         .map((row) => decode<Message>(row)!);
     },
-    // 已推送但尚未 ack 的消息，用于 ack 超时判定。
-    awaitingAck(before: number) {
+    // 本机已推送但尚未 ack 的消息，用于 ack 超时判定。
+    awaitingAck(before: number, deviceId = LOCAL_DEVICE_ID) {
       validate({ sent_at: before });
       return db
         .prepare(
-          `SELECT * FROM ${table} WHERE status='sent' AND acked_at IS NULL AND external_ref LIKE 'channel:%' AND sent_at<=? ORDER BY sent_at`,
+          `SELECT * FROM ${table} WHERE status='sent' AND acked_at IS NULL AND external_ref LIKE 'channel:%' AND device_id=? AND sent_at<=? ORDER BY sent_at`,
         )
-        .all(before)
+        .all(deviceId, before)
         .map((row) => decode<Message>(row)!);
     },
   };

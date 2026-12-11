@@ -8,6 +8,7 @@ import { createSubscriptions } from "./subscriptions.js";
 import { createMessages } from "./messages.js";
 import { createNotifications } from "./notifications.js";
 import { createTeamRelayStore } from "./team-relay.js";
+import { createRemoteStore } from "./remote.js";
 import { recoverInterrupted, cleanupHistory, deleteSubscription, cleanupSubscriptions } from "./maintenance.js";
 
 export function openRelayStore({ dataDir }: { dataDir: string }) {
@@ -22,6 +23,7 @@ export function openRelayStore({ dataDir }: { dataDir: string }) {
     messages: createMessages(db),
     notifications: createNotifications(db),
     teamRelay: createTeamRelayStore(db),
+    remote: createRemoteStore(db),
     recoverInterrupted: (options: { now: number }) =>
       recoverInterrupted(db, options),
     cleanupHistory: (options: { now: number; retention_days?: number }) =>
@@ -36,6 +38,8 @@ export function openRelayStore({ dataDir }: { dataDir: string }) {
 }
 
 export type RelayStore = ReturnType<typeof openRelayStore>;
+export { LOCAL_DEVICE_ID } from "./types.js";
 export type * from "./types.js";
 export type * from "./team-relay.js";
 export type * from "./doubao-sessions.js";
+export type * from "./remote.js";

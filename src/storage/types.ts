@@ -1,3 +1,4 @@
+export const LOCAL_DEVICE_ID = "local";
 export type Agent = "claude" | "codex" | "agy" | "hermes" | "doubao";
 export type SubscriptionType = "poll" | "push";
 export type SubscriptionStatus = "active" | "paused" | "ended";
@@ -8,7 +9,7 @@ export type Result =
   | "expired"
   | "session_closed"
   | "unreachable";
-export type EndReason = Result | "delivered" | "user_stopped";
+export type EndReason = Result | "delivered" | "user_stopped" | "credential_revoked";
 export type MessageStatus =
   "queued" | "sending" | "sent" | "rejected" | "failed" | "unknown";
 export type DeliveryStatus =
@@ -16,6 +17,7 @@ export type DeliveryStatus =
 export type Json =
   null | boolean | number | string | Json[] | { [key: string]: Json };
 export interface Subscription {
+  device_id: string;
   topic: string;
   planning_state: string;
   decision_version: number;
@@ -76,6 +78,7 @@ export type SubscriptionPatch = Partial<
   Omit<
     Subscription,
     | "id"
+    | "device_id"
     | "owner"
     | "type"
     | "agent"
@@ -87,6 +90,7 @@ export type SubscriptionPatch = Partial<
 >;
 export interface Message {
   id: string;
+  device_id: string;
   agent: Agent;
   external_session_id: string;
   subscription_id: string | null;
@@ -104,7 +108,7 @@ export type MessageInput = Pick<
   Message,
   "id" | "agent" | "external_session_id" | "content" | "created_at"
 > &
-  Partial<Pick<Message, "subscription_id">> & {
+  Partial<Pick<Message, "subscription_id" | "device_id">> & {
     // 默认 sending；channel 投递先以 queued 入队，等会话空闲。
     status?: "sending" | "queued";
   };
@@ -144,9 +148,9 @@ export interface Page<T> {
   next_cursor: PageCursor | null;
 }
 export type SubscriptionFilter = PageOptions &
-  Partial<Pick<Subscription, "owner" | "agent" | "type" | "status">>;
+  Partial<Pick<Subscription, "device_id" | "owner" | "agent" | "type" | "status">>;
 export type MessageFilter = PageOptions &
-  Partial<Pick<Message, "agent" | "external_session_id" | "subscription_id">>;
+  Partial<Pick<Message, "device_id" | "agent" | "external_session_id" | "subscription_id">>;
 export type RecordOutcome =
   | { outcome: "created" | "duplicate"; notification: Notification }
   | { outcome: "inactive"; notification: null };

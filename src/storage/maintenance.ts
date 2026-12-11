@@ -19,6 +19,9 @@ export function recoverInterrupted(db: DatabaseSync, { now }: { now: number }) {
     db.prepare(
       "UPDATE relay_doubao_turn SET status='unknown',error='上次执行中断，豆包回复结果未知',updated_at=? WHERE status='running'",
     ).run(now);
+    db.prepare(
+      "UPDATE relay_remote_inbound SET status='unknown',error='上次执行中断，远程入站发送结果未知',updated_at=? WHERE status='sending'",
+    ).run(now);
     return { messages_unknown, notifications_unknown };
   });
 }
@@ -69,6 +72,26 @@ export function cleanupHistory(
         SELECT 1 FROM relay_read_cursor c
         WHERE c.dsh_session_id=relay_receipt.dsh_session_id AND relay_receipt.sequence<c.sequence
       )`,
+    ).run();
+    // 清理超期远程入站记录（30天）、Outbox（72小时与每设备1000条上限）与安全审计（30天与2000条上限）。
+    db.prepare("DELETE FROM relay_remote_inbound WHERE created_at<=?").run(cutoff);
+    const outboxCutoff = now - 72 * 3600 * 1000;
+    db.prepare("DELETE FROM relay_remote_outbox_item WHERE created_at<=?").run(outboxCutoff);
+    const outboxGrants = db
+      .prepare("SELECT DISTINCT grant_id FROM relay_remote_outbox_item")
+      .all() as { grant_id: string }[];
+    for (const { grant_id } of outboxGrants) {
+      db.prepare(
+        `DELETE FROM relay_remote_outbox_item WHERE grant_id=? AND seq NOT IN (
+           SELECT seq FROM relay_remote_outbox_item WHERE grant_id=? ORDER BY seq DESC LIMIT 1000
+         )`,
+      ).run(grant_id, grant_id);
+    }
+    db.prepare("DELETE FROM relay_remote_audit WHERE created_at<=?").run(cutoff);
+    db.prepare(
+      `DELETE FROM relay_remote_audit WHERE id NOT IN (
+         SELECT id FROM relay_remote_audit ORDER BY id DESC LIMIT 2000
+       )`,
     ).run();
     return { messages_deleted, notifications_deleted };
   });

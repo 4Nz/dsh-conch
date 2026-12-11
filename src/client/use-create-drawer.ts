@@ -37,6 +37,7 @@ export function useCreateDrawer({
   closeDrawer: () => void;
   openReceiver: (id: string) => Promise<void>;
 }) {
+  const [deviceId, setDeviceId] = useState("local");
   const [agent, setAgent] = useState("claude");
   const [external, setExternal] = useState("");
   const [target, setTarget] = useState("");
@@ -58,7 +59,11 @@ export function useCreateDrawer({
     setTargets([]);
     setExternal("");
     void Promise.allSettled([
-      call<SessionInfo[]>("sessions", { agent, limit: 100 }),
+      call<SessionInfo[]>("sessions", {
+        ...(deviceId !== "local" ? { device_id: deviceId } : {}),
+        agent,
+        limit: 100,
+      }),
       call<DshSessionOption[]>("dsh_sessions"),
     ])
       .then(([sessions, dsh]) => {
@@ -84,9 +89,10 @@ export function useCreateDrawer({
     return () => {
       live = false;
     };
-  }, [creating, agent, candidateRevision]);
+  }, [creating, deviceId, agent, candidateRevision]);
 
   function openCreate() {
+    setDeviceId("local");
     setTopic("");
     setFailures("3");
     setTarget("");
@@ -100,6 +106,9 @@ export function useCreateDrawer({
         route: RouteView | null;
         subscription: SubscriptionView | null;
       }>("current", {
+        ...(payload.device_id && payload.device_id !== "local"
+          ? { device_id: payload.device_id }
+          : {}),
         agent: payload.agent,
         external_session_id: payload.external_session_id,
       });
@@ -146,6 +155,9 @@ export function useCreateDrawer({
         route: RouteView | null;
         subscription: SubscriptionView | null;
       }>("current", {
+        ...(payload.device_id && payload.device_id !== "local"
+          ? { device_id: payload.device_id }
+          : {}),
         agent: payload.agent,
         external_session_id: payload.external_session_id,
       });
@@ -164,6 +176,9 @@ export function useCreateDrawer({
         await call("resume", { subscription_id: sub.id });
       else if (sub.muted)
         await call("mute", {
+          ...(sub.device_id && sub.device_id !== "local"
+            ? { device_id: sub.device_id }
+            : {}),
           agent: sub.agent,
           external_session_id: sub.external_session_id,
           muted: false,
@@ -198,6 +213,9 @@ export function useCreateDrawer({
     setError("");
     try {
       await createSubscription({
+        ...(sub.device_id && sub.device_id !== "local"
+          ? { device_id: sub.device_id }
+          : {}),
         type: "poll",
         agent: sub.agent,
         external_session_id: sub.external_session_id,
@@ -217,6 +235,7 @@ export function useCreateDrawer({
     setError("");
     try {
       await createSubscription({
+        ...(deviceId !== "local" ? { device_id: deviceId } : {}),
         agent,
         external_session_id: external,
         ...(target ? { dsh_session_id: target } : {}),
@@ -231,6 +250,7 @@ export function useCreateDrawer({
   }
 
   return {
+    deviceId,
     agent,
     external,
     target,
@@ -246,6 +266,10 @@ export function useCreateDrawer({
     setTopic,
     setFailures,
     setConflict,
+    changeDevice(value: string) {
+      setDeviceId(value);
+      setExternal("");
+    },
     changeAgent(value: string) {
       setAgent(value);
       setExternal("");
