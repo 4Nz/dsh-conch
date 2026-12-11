@@ -1,3 +1,4 @@
+import { spawn } from "node:child_process";
 import { createReadStream, existsSync, readdirSync, readFileSync, realpathSync } from "node:fs";
 import { readdir, readFile, realpath, stat } from "node:fs/promises";
 import { homedir } from "node:os";
@@ -8,6 +9,7 @@ import { setTimeout as sleep } from "node:timers/promises";
 import { AdapterError } from "../types.js";
 import type {
   AgentAdapter,
+  AgyCliDeliveryMode,
   RunPromptResult,
   RuntimeStatus,
   SendResult,
@@ -16,8 +18,14 @@ import type {
   Snapshot,
   StartVisibleSessionResult,
 } from "../types.js";
-import { createResolvedRunner, type ClaudeRunner } from "../claude/runner.js";
+import type { ClaudeRunner } from "../claude/runner.js";
 import type { AgyBridgeService } from "../../services/agy-bridge.js";
+import {
+  createCliPresenceChecker,
+  type CliPresenceChecker,
+  type CliSessionPresence,
+} from "./cli-presence.js";
+import { createAgyRexDeliverer, type AgyRexDeliverer } from "./rex.js";
 import {
   resolveAgyCommand,
   resolveAgyConfigDir,
@@ -46,9 +54,12 @@ export interface AgyAdapterOptions {
   dataDirs?: string[];
   configDir?: string;
   runner?: ClaudeRunner;
+  presence?: CliPresenceChecker;
+  rex?: AgyRexDeliverer;
   bridge?: Pick<AgyBridgeService, "isOnline" | "getConversation" | "sendMessage"> &
     Partial<Pick<AgyBridgeService, "createConversation">>;
   acceptTimeoutMs?: number;
+  rexAcceptTimeoutMs?: number;
   pollIntervalMs?: number;
 }
 
@@ -56,6 +67,7 @@ interface SummaryRecord {
   id: string;
   surface: "antigravity" | "antigravity-ide" | "antigravity-cli";
   dataDir: string;
+  source: string;
   title: string | null;
   cwd: string | null;
   lastActivityAt: number | null;
@@ -65,20 +77,92 @@ interface SummaryRecord {
   archived: boolean;
 }
 
+function isCliMirroredSummary(record: Pick<SummaryRecord, "surface" | "source">): boolean {
+  return record.surface !== "antigravity-cli" && /_CLI\b|\bCLI\b/i.test(record.source);
+}
+
+function cleanAgyChildEnv(baseEnv: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
+  const next: NodeJS.ProcessEnv = { ...baseEnv };
+  for (const key of Object.keys(next)) {
+    if (key.startsWith("ANTIGRAVITY_") && key !== "ANTIGRAVITY_GEMINI_DIR") {
+      delete next[key];
+    }
+  }
+  delete next.CLAUDE_CODE_SESSION_ID;
+  delete next.CODEX_THREAD_ID;
+  delete next.CODEX_SESSION_ID;
+  delete next.HERMES_SESSION_ID;
+  return next;
+}
+
+interface StreamJsonAcceptance {
+  identityMismatch: string | null;
+  userInputRef: string | null;
+  resultOk: boolean;
+  resultError: string | null;
+}
+
+function parseStreamJsonLine(
+  line: string,
+  expectedSessionId: string,
+  baselineStep: number,
+  state: StreamJsonAcceptance,
+) {
+  const trimmed = line.trim();
+  if (!trimmed.startsWith("{")) return;
+  let parsed: Record<string, any>;
+  try {
+    parsed = JSON.parse(trimmed) as Record<string, any>;
+  } catch {
+    return;
+  }
+  const expected = expectedSessionId.toLowerCase();
+  const candidates = [
+    parsed.conversation_id,
+    parsed.step_update?.conversation_id,
+    parsed.result?.conversation_id,
+  ];
+  for (const candidate of candidates) {
+    if (typeof candidate === "string" && SESSION_ID.test(candidate)) {
+      if (candidate.toLowerCase() !== expected) {
+        state.identityMismatch = candidate;
+      }
+    }
+  }
+  if (
+    parsed.event === "step_update" &&
+    parsed.step_update?.step_type === "user_input" &&
+    typeof parsed.step_update?.step_index === "number" &&
+    Number.isSafeInteger(parsed.step_update.step_index) &&
+    parsed.step_update.step_index > baselineStep &&
+    !state.identityMismatch &&
+    !state.userInputRef
+  ) {
+    state.userInputRef = `agy:${parsed.step_update.step_index}`;
+  }
+  if (parsed.event === "result" && parsed.result && typeof parsed.result === "object") {
+    if (parsed.result.status === "SUCCESS") {
+      state.resultOk = true;
+    } else if (typeof parsed.result.status === "string" && parsed.result.status) {
+      state.resultError =
+        typeof parsed.result.error === "string" && parsed.result.error.trim()
+          ? parsed.result.error.trim()
+          : `Antigravity CLI 返回状态 ${parsed.result.status}`;
+    }
+  }
+}
+
 export function createAgyAdapter(options: AgyAdapterOptions = {}): AgentAdapter {
   const homeDir = options.homeDir ?? homedir();
   const env = options.env ?? process.env;
   const platform = options.platform ?? process.platform;
   const configDir = options.configDir ?? resolveAgyConfigDir({ env, homeDir, platform });
   const surfaces = resolveAgyDataDirs({ env, homeDir, platform, dataDirs: options.dataDirs });
-  const run =
-    options.runner ??
-    createResolvedRunner((args) => {
-      const resolved = resolveAgyCommand({ cliArgs: args, env, homeDir, platform });
-      return { command: resolved.command, args: resolved.args };
-    });
-  const acceptTimeoutMs = options.acceptTimeoutMs ?? 120_000;
-  const pollIntervalMs = options.pollIntervalMs ?? 500;
+  const presenceChecker = options.presence ?? createCliPresenceChecker({ platform });
+  const rexDeliverer = options.rex ?? createAgyRexDeliverer({ env, platform, homeDir });
+  const acceptTimeoutMs = options.acceptTimeoutMs ?? 35_000;
+  const rexAcceptTimeoutMs = options.rexAcceptTimeoutMs ?? 15_000;
+  const pollIntervalMs = options.pollIntervalMs ?? 300;
   const sending = new Map<string, Promise<unknown>>();
 
   function checkId(sessionId: string) {
@@ -192,17 +276,25 @@ export function createAgyAdapter(options: AgyAdapterOptions = {}): AgentAdapter 
           .prepare("SELECT 1 FROM sqlite_master WHERE name='conversations_fts'")
           .get(),
       );
+      const columns = new Set(
+        (
+          db.prepare("PRAGMA table_info(conversation_summaries)").all() as { name?: string }[]
+        )
+          .map((col) => col.name)
+          .filter((name): name is string => typeof name === "string"),
+      );
+      const sourceSelect = columns.has("source") ? "source" : "'' AS source";
       const rows = (
         filterId
           ? db
               .prepare(
-                `SELECT conversation_id, title, preview, last_modified_time, workspace_uris, status, project_id, parent_conversation_id, nesting_depth, not_fully_idle, killed
+                `SELECT conversation_id, title, preview, last_modified_time, workspace_uris, status, ${sourceSelect}, project_id, parent_conversation_id, nesting_depth, not_fully_idle, killed
                  FROM conversation_summaries WHERE conversation_id = ?`,
               )
               .all(filterId)
           : db
               .prepare(
-                `SELECT conversation_id, title, preview, last_modified_time, workspace_uris, status, project_id, parent_conversation_id, nesting_depth, not_fully_idle, killed
+                `SELECT conversation_id, title, preview, last_modified_time, workspace_uris, status, ${sourceSelect}, project_id, parent_conversation_id, nesting_depth, not_fully_idle, killed
                  FROM conversation_summaries
                  WHERE parent_conversation_id = '' AND nesting_depth = 0
                  ORDER BY last_modified_time DESC LIMIT ?`,
@@ -240,6 +332,7 @@ export function createAgyAdapter(options: AgyAdapterOptions = {}): AgentAdapter 
           id,
           surface,
           dataDir,
+          source: typeof row.source === "string" ? row.source : "",
           title: titleRaw,
           cwd: parseWorkspaceCwd(row.workspace_uris, typeof row.project_id === "string" ? row.project_id : null),
           lastActivityAt: parseDbTime(row.last_modified_time),
@@ -348,6 +441,16 @@ export function createAgyAdapter(options: AgyAdapterOptions = {}): AgentAdapter 
     dataDir: string;
   } | null> {
     const normalized = sessionId.toLowerCase();
+    const candidates: {
+      summary: SummaryRecord | null;
+      transcript: AgyTranscript | null;
+      surface: SummaryRecord["surface"];
+      dataDir: string;
+      score: number;
+    }[] = [];
+
+    // 扫描全部运行面：Antigravity 2.0 桌面库会镜像 CLI 摘要行（source=CORTEX_TRAJECTORY_SOURCE_CLI），
+    // 须优先命中真正持有 transcript.jsonl 或 presence 锁的权威运行面。
     for (const { dir, surface } of surfaces) {
       const dbMatch =
         readDbSummaries(dir, surface, sessionId, 1)[0] ??
@@ -356,22 +459,82 @@ export function createAgyAdapter(options: AgyAdapterOptions = {}): AgentAdapter 
       const transcript =
         (await loadTranscript(dir, sessionId)) ??
         (normalized !== sessionId ? await loadTranscript(dir, normalized) : null);
-      if (dbMatch || transcript) {
-        return { summary: dbMatch, transcript, surface, dataDir: dir };
-      }
+      const hasPresenceLock =
+        surface === "antigravity-cli" &&
+        existsSync(join(dir, "presence", `${normalized}.lock`));
+      if (!dbMatch && !transcript && !hasPresenceLock) continue;
+      const mirrored = Boolean(dbMatch && isCliMirroredSummary(dbMatch));
+      const score =
+        (transcript ? 100 : 0) +
+        (hasPresenceLock ? 40 : 0) +
+        (dbMatch && !mirrored ? 20 : 0) +
+        (surface === "antigravity-cli" ? 5 : 0);
+      candidates.push({ summary: dbMatch, transcript, surface, dataDir: dir, score });
     }
-    return null;
+
+    if (candidates.length === 0) return null;
+    candidates.sort((a, b) => b.score - a.score);
+    const best = candidates[0]!;
+
+    // 若仅在桌面库看到 CLI 镜像摘要行，仍归类为 CLI 会话并指向 CLI 数据目录，避免误走桌面 Sidecar。
+    if (best.summary && isCliMirroredSummary(best.summary)) {
+      const cliDir =
+        surfaces.find((item) => item.surface === "antigravity-cli")?.dir ?? best.dataDir;
+      return {
+        summary: { ...best.summary, surface: "antigravity-cli", dataDir: cliDir },
+        transcript: best.transcript,
+        surface: "antigravity-cli",
+        dataDir: cliDir,
+      };
+    }
+
+    return {
+      summary: best.summary,
+      transcript: best.transcript,
+      surface: best.surface,
+      dataDir: best.dataDir,
+    };
   }
 
-  function sendPermission(surface: SummaryRecord["surface"], bridgeOnline: boolean): {
+  function formatHolderPids(pids: number[]): string {
+    return pids.length > 0 ? `（PID ${pids.join(", ")}）` : "";
+  }
+
+  function isDbBusy(summary: SummaryRecord | null): boolean {
+    return Boolean(
+      summary && (summary.status === "CASCADE_RUN_STATUS_RUNNING" || summary.notFullyIdle),
+    );
+  }
+
+  function sendPermission(
+    surface: SummaryRecord["surface"],
+    bridgeOnline: boolean,
+    cliPresence?: CliSessionPresence | null,
+    dbBusy = false,
+  ): {
     send_allowed: boolean;
     send_reason?: string;
   } {
     if (surface === "antigravity-cli") {
+      if (cliPresence?.state === "unknown") {
+        return {
+          send_allowed: false,
+          send_reason: `无法确认 Antigravity CLI 会话锁状态（${cliPresence.detail ?? "锁检查失败"}），为避免并发 resume 已禁止默认续发`,
+        };
+      }
+      if (cliPresence?.state === "held" || dbBusy) {
+        const pidNote = formatHolderPids(cliPresence?.holderPids ?? []);
+        return {
+          send_allowed: false,
+          send_reason: dbBusy
+            ? `目标 Antigravity CLI 会话正在运行或被终端持有${pidNote}，严禁并发 resume；请等待本轮结束（若运行在 Rex 终端中可显式加 --rex，或先退出原 CLI 终端后再续发）`
+            : `目标 Antigravity CLI 会话正被终端进程持有${pidNote}；Antigravity CLI 当前未运行 Sidecar 桥接，严禁并发执行 agy --conversation resume。若该会话运行在 Rex 终端中，可显式加 --rex 投递，或先退出原 CLI 终端后再续发`,
+        };
+      }
       const cli = resolveAgyCommand({ env, homeDir, platform });
       return cli.found || Boolean(options.runner)
         ? { send_allowed: true }
-        : { send_allowed: false, send_reason: "未检测到可用的 agy CLI，无法续发 CLI 会话" };
+        : { send_allowed: false, send_reason: "未检测到可用的 agy CLI，无法续发已退出的 CLI 会话" };
     }
     return bridgeOnline
       ? { send_allowed: true }
@@ -380,11 +543,245 @@ export function createAgyAdapter(options: AgyAdapterOptions = {}): AgentAdapter 
 
   function deriveHistoricalRuntime(summary: SummaryRecord | null): RuntimeStatus {
     if (!summary) return "unknown";
+    if (summary.status === "CASCADE_RUN_STATUS_RUNNING" || summary.notFullyIdle) return "busy";
     if (summary.status === "CASCADE_RUN_STATUS_IDLE" && !summary.notFullyIdle) return "idle";
     return "unknown";
   }
 
-  async function send(sessionId: string, text: string, visibleOnly = false): Promise<SendResult> {
+  async function waitForTranscriptPrompt(
+    dataDir: string,
+    sessionId: string,
+    baselineStep: number,
+    text: string,
+    timeoutMs: number,
+  ): Promise<string | null> {
+    const deadline = Date.now() + timeoutMs;
+    let lastStatKey = "";
+    while (true) {
+      const files = await findBrainTranscript(dataDir, sessionId).catch(() => null);
+      const statKey = files ? `${files.mtimeMs}:${files.size}` : "";
+      if (statKey && statKey !== lastStatKey) {
+        lastStatKey = statKey;
+        const latest = await loadTranscript(dataDir, sessionId).catch(() => null);
+        const ref = latest ? agyFindPrompt(latest, baselineStep, text) : null;
+        if (ref) return ref;
+      }
+      if (Date.now() >= deadline) return null;
+      await sleep(pollIntervalMs);
+    }
+  }
+
+  async function resumeExitedCliSession(
+    located: { summary: SummaryRecord | null; dataDir: string },
+    sessionId: string,
+    baselineStep: number,
+    text: string,
+  ): Promise<SendResult> {
+    const cliArgs = ["--conversation", sessionId, "--output-format", "stream-json", "-p", text];
+    const cwd =
+      located.summary?.cwd && existsSync(located.summary.cwd)
+        ? located.summary.cwd
+        : undefined;
+
+    // 注入测试 runner 时走同步回调，并同样校验 stream-json 原会话 ID 与落盘证据。
+    if (options.runner) {
+      const child = options.runner(cliArgs, { cwd }).then(
+        (result) => ({ result }),
+        (error: unknown) => ({ error: error instanceof Error ? error.message : String(error) }),
+      );
+      const deadline = Date.now() + acceptTimeoutMs;
+      const state: { exited: Awaited<typeof child> | null } = { exited: null };
+      void child.then((res) => {
+        state.exited = res;
+      });
+      let lastStatKey = "";
+      while (true) {
+        const files = await findBrainTranscript(located.dataDir, sessionId).catch(() => null);
+        const statKey = files ? `${files.mtimeMs}:${files.size}` : "";
+        if (statKey && statKey !== lastStatKey) {
+          lastStatKey = statKey;
+          const latest = await loadTranscript(located.dataDir, sessionId).catch(() => null);
+          const ref = latest ? agyFindPrompt(latest, baselineStep, text) : null;
+          if (ref) return { status: "sent", external_ref: ref };
+        }
+        if (state.exited) {
+          if ("error" in state.exited) {
+            return { status: "failed", error: `无法执行 agy：${state.exited.error}` };
+          }
+          const { code, stdout, stderr } = state.exited.result;
+          const streamState: StreamJsonAcceptance = {
+            identityMismatch: null,
+            userInputRef: null,
+            resultOk: false,
+            resultError: null,
+          };
+          for (const line of stdout.split(/\r?\n/)) {
+            parseStreamJsonLine(line, sessionId, baselineStep, streamState);
+          }
+          if (streamState.identityMismatch) {
+            return {
+              status: "failed",
+              error: `agy --conversation 返回了不匹配的会话 ID（期望 ${sessionId}，实际 ${streamState.identityMismatch}），未确认写入原会话`,
+            };
+          }
+          const afterExitTranscript = await loadTranscript(located.dataDir, sessionId).catch(() => null);
+          const finalRef = afterExitTranscript
+            ? agyFindPrompt(afterExitTranscript, baselineStep, text)
+            : null;
+          if (finalRef) return { status: "sent", external_ref: finalRef };
+          if (streamState.userInputRef && code === 0) {
+            return { status: "sent", external_ref: streamState.userInputRef };
+          }
+          if (code !== 0) {
+            return {
+              status: "failed",
+              error: (
+                streamState.resultError ||
+                stderr.trim() ||
+                stdout.trim() ||
+                `退出码 ${code}`
+              ).slice(0, 500),
+            };
+          }
+          return {
+            status: "sent",
+            external_ref: streamState.userInputRef ?? `agy-after:${baselineStep}`,
+          };
+        }
+        if (Date.now() >= deadline) {
+          return {
+            status: "unknown",
+            error: "等待 Antigravity CLI 确认接收消息超时，结果未知；请核对原会话记录，不要更换 request_id 重发",
+          };
+        }
+        await sleep(pollIntervalMs);
+      }
+    }
+
+    const resolved = resolveAgyCommand({ cliArgs, env, homeDir, platform });
+    if (!resolved.found) {
+      return { status: "rejected", reason: "未检测到可用的 agy CLI，无法续发已退出的 CLI 会话" };
+    }
+
+    const streamState: StreamJsonAcceptance = {
+      identityMismatch: null,
+      userInputRef: null,
+      resultOk: false,
+      resultError: null,
+    };
+    let stdoutBuf = "";
+    let stderrBuf = "";
+    let lineBuffer = "";
+    let spawnError: string | null = null;
+    let exitedCode: number | null | undefined = undefined;
+    let settled = false;
+
+    const child = spawn(resolved.command, resolved.args, {
+      cwd,
+      env: cleanAgyChildEnv(env),
+      stdio: ["ignore", "pipe", "pipe"],
+    });
+
+    child.stdout.setEncoding("utf8").on("data", (chunk: string) => {
+      if (!settled && stdoutBuf.length < 512 * 1024) stdoutBuf += chunk;
+      if (settled) return;
+      lineBuffer += chunk;
+      let idx = lineBuffer.indexOf("\n");
+      while (idx >= 0) {
+        const line = lineBuffer.slice(0, idx);
+        lineBuffer = lineBuffer.slice(idx + 1);
+        parseStreamJsonLine(line, sessionId, baselineStep, streamState);
+        idx = lineBuffer.indexOf("\n");
+      }
+    });
+    child.stderr.setEncoding("utf8").on("data", (chunk: string) => {
+      if (!settled && stderrBuf.length < 256 * 1024) stderrBuf += chunk;
+    });
+    child.once("error", (error) => {
+      spawnError = error.message;
+    });
+    child.once("close", (code) => {
+      if (!settled && lineBuffer.trim()) {
+        parseStreamJsonLine(lineBuffer, sessionId, baselineStep, streamState);
+        lineBuffer = "";
+      }
+      exitedCode = code;
+    });
+
+    const deadline = Date.now() + acceptTimeoutMs;
+    let lastStatKey = "";
+    while (true) {
+      if (streamState.identityMismatch) {
+        settled = true;
+        child.unref();
+        return {
+          status: "failed",
+          error: `agy --conversation 返回了不匹配的会话 ID（期望 ${sessionId}，实际 ${streamState.identityMismatch}），未确认写入原会话`,
+        };
+      }
+      if (streamState.userInputRef) {
+        settled = true;
+        // 保持子进程在后台完成本轮回复，并继续消费管道避免 SIGPIPE。
+        child.unref();
+        return { status: "sent", external_ref: streamState.userInputRef };
+      }
+      const files = await findBrainTranscript(located.dataDir, sessionId).catch(() => null);
+      const statKey = files ? `${files.mtimeMs}:${files.size}` : "";
+      if (statKey && statKey !== lastStatKey) {
+        lastStatKey = statKey;
+        const latest = await loadTranscript(located.dataDir, sessionId).catch(() => null);
+        const ref = latest ? agyFindPrompt(latest, baselineStep, text) : null;
+        if (ref) {
+          settled = true;
+          child.unref();
+          return { status: "sent", external_ref: ref };
+        }
+      }
+      if (spawnError !== null) {
+        settled = true;
+        return { status: "failed", error: `无法执行 agy：${spawnError}` };
+      }
+      if (exitedCode !== undefined) {
+        settled = true;
+        const afterExitTranscript = await loadTranscript(located.dataDir, sessionId).catch(() => null);
+        const finalRef = afterExitTranscript
+          ? agyFindPrompt(afterExitTranscript, baselineStep, text)
+          : null;
+        if (finalRef) return { status: "sent", external_ref: finalRef };
+        if (exitedCode !== 0) {
+          return {
+            status: "failed",
+            error: (
+              streamState.resultError ||
+              stderrBuf.trim() ||
+              stdoutBuf.trim() ||
+              `退出码 ${exitedCode}`
+            ).slice(0, 500),
+          };
+        }
+        return {
+          status: "sent",
+          external_ref: streamState.userInputRef ?? `agy-after:${baselineStep}`,
+        };
+      }
+      if (Date.now() >= deadline) {
+        settled = true;
+        child.unref();
+        return {
+          status: "unknown",
+          error: "等待 Antigravity CLI 确认接收消息超时，结果未知；请核对原会话记录，不要更换 request_id 重发",
+        };
+      }
+      await sleep(pollIntervalMs);
+    }
+  }
+
+  async function send(
+    sessionId: string,
+    text: string,
+    sendOptions?: { visibleOnly?: boolean; cliDelivery?: AgyCliDeliveryMode },
+  ): Promise<SendResult> {
+    const cliDelivery = sendOptions?.cliDelivery;
     const located = await locateSession(sessionId);
     const bridgeOnline = options.bridge?.isOnline() === true;
 
@@ -393,6 +790,12 @@ export function createAgyAdapter(options: AgyAdapterOptions = {}): AgentAdapter 
         const live = await options.bridge.getConversation(sessionId);
         if (!live || !live.found) return { status: "rejected", reason: "外部会话不存在" };
         if (live.archived) return { status: "rejected", reason: "外部会话已归档" };
+        if (cliDelivery === "rex") {
+          return {
+            status: "rejected",
+            reason: "--rex 仅用于已打开的 Antigravity CLI 终端会话；当前目标为桌面/IDE 会话，请去掉 --rex 后发送",
+          };
+        }
         const sent = await options.bridge.sendMessage(sessionId, text);
         if (sent.status === "sent") return { status: "sent", external_ref: "agy-after:-1" };
         return sent;
@@ -406,8 +809,14 @@ export function createAgyAdapter(options: AgyAdapterOptions = {}): AgentAdapter 
 
     const baselineStep = located.transcript?.maxStepIndex ?? -1;
 
-    // 桌面与 IDE 会话统一走 Antigravity Sidecar 的 agentapi send-message。
+    // 桌面与 IDE 会话保持原有 Sidecar agentapi send-message 投递路径不变。
     if (located.surface !== "antigravity-cli") {
+      if (cliDelivery === "rex") {
+        return {
+          status: "rejected",
+          reason: "--rex 仅用于已打开的 Antigravity CLI 终端会话；当前目标为桌面/IDE 会话，请去掉 --rex 后发送",
+        };
+      }
       if (!bridgeOnline || !options.bridge) {
         return { status: "rejected", reason: BRIDGE_OFFLINE_NOTE };
       }
@@ -420,58 +829,73 @@ export function createAgyAdapter(options: AgyAdapterOptions = {}): AgentAdapter 
       return outcome;
     }
 
-    // CLI 会话：外部 HTTP 接力要求可见会话在线，不对已退出的 CLI 会话静默后台恢复。
-    if (visibleOnly) {
+    // Antigravity CLI 会话：通过 presence 锁与摘要库严格区分在线持有与已退出状态，严禁对持有会话并发 resume。
+    const presence = await presenceChecker.inspect(located.dataDir, sessionId);
+    const busy = isDbBusy(located.summary);
+    const pidNote = formatHolderPids(presence.holderPids);
+
+    if (presence.state === "unknown") {
       return {
         status: "rejected",
-        reason: "目标为 Antigravity CLI 离线会话；外部接力仅向启用桥接的桌面会话投递，或改用 start.mjs 新建任务",
+        reason: `无法确认 Antigravity CLI 会话锁状态（${presence.detail ?? "锁检查失败"}），严禁并发 resume，已拒绝发送`,
       };
     }
 
-    if (located.summary?.status === "CASCADE_RUN_STATUS_RUNNING" || located.summary?.notFullyIdle) {
-      return { status: "rejected", reason: "CLI 会话正在运行或被终端持有，暂不并发执行 --conversation" };
+    if (presence.state === "held" || busy) {
+      if (cliDelivery !== "rex") {
+        return {
+          status: "rejected",
+          reason: busy
+            ? `目标 Antigravity CLI 会话正被终端进程持有且正在运行中${pidNote}，严禁并发 resume；请等待本轮结束后再试（若运行在 Rex 终端中可显式加 --rex，或先退出原 CLI 终端后再续发）`
+            : `目标 Antigravity CLI 会话正被终端进程持有${pidNote}；Antigravity CLI 当前未运行 Sidecar 桥接，严禁并发执行 agy --conversation resume。若该会话运行在 Rex 终端中，可显式加 --rex 尝试投递到原终端，或先退出原 CLI 终端后再续发`,
+        };
+      }
+
+      if (busy) {
+        return {
+          status: "rejected",
+          reason: `目标 Antigravity CLI 会话正在运行中${pidNote}，为避免打断执行或误触交互弹窗，已拒绝通过 --rex 注入输入；请等待其回到空闲输入提示符后再试`,
+        };
+      }
+      if (presence.holderPids.length === 0) {
+        return {
+          status: "rejected",
+          reason:
+            "检测到目标 Antigravity CLI 会话处于持有状态，但未能获取持有进程 PID，无法安全匹配唯一 Rex 终端面板；严禁并发 resume，请先退出原 CLI 终端后再续发",
+        };
+      }
+
+      const rexOutcome = await rexDeliverer.deliver({
+        holderPids: presence.holderPids,
+        text,
+      });
+      if (rexOutcome.status !== "injected") {
+        return rexOutcome;
+      }
+
+      const ref = await waitForTranscriptPrompt(
+        located.dataDir,
+        sessionId,
+        baselineStep,
+        text,
+        rexAcceptTimeoutMs,
+      );
+      if (ref) return { status: "sent", external_ref: ref };
+      return {
+        status: "unknown",
+        error: `已向 Rex 终端面板（${rexOutcome.blockId}）注入消息，但在超时内未在 Antigravity CLI 会话记录中确认落盘，结果未知；请核对原终端后再决定，不要更换 request_id 重发`,
+      };
     }
 
-    const child = run(
-      ["--conversation", sessionId, "--output-format", "json", "-p", text],
-      { cwd: located.summary?.cwd ?? undefined },
-    ).then(
-      (result) => ({ result }),
-      (error: unknown) => ({ error: error instanceof Error ? error.message : String(error) }),
-    );
-
-    const deadline = Date.now() + acceptTimeoutMs;
-    const state: { exited: Awaited<typeof child> | null } = { exited: null };
-    void child.then((res) => {
-      state.exited = res;
-    });
-
-    let lastStatKey = "";
-    while (true) {
-      const files = await findBrainTranscript(located.dataDir, sessionId).catch(() => null);
-      const statKey = files ? `${files.mtimeMs}:${files.size}` : "";
-      if (statKey && statKey !== lastStatKey) {
-        lastStatKey = statKey;
-        const latest = await loadTranscript(located.dataDir, sessionId).catch(() => null);
-        const ref = latest ? agyFindPrompt(latest, baselineStep, text) : null;
-        if (ref) return { status: "sent", external_ref: ref };
-      }
-      if (state.exited) {
-        const afterExitTranscript = await loadTranscript(located.dataDir, sessionId).catch(() => null);
-        const finalRef = afterExitTranscript ? agyFindPrompt(afterExitTranscript, baselineStep, text) : null;
-        if (finalRef) return { status: "sent", external_ref: finalRef };
-        if ("error" in state.exited) return { status: "failed", error: `无法执行 agy：${state.exited.error}` };
-        const { code, stdout, stderr } = state.exited.result;
-        if (code !== 0) {
-          return { status: "failed", error: (stderr.trim() || stdout.trim() || `退出码 ${code}`).slice(0, 500) };
-        }
-        return { status: "sent", external_ref: `agy-after:${baselineStep}` };
-      }
-      if (Date.now() >= deadline) {
-        return { status: "unknown", error: "等待消息写入 Antigravity 会话记录超时，结果未知" };
-      }
-      await sleep(pollIntervalMs);
+    if (cliDelivery === "rex") {
+      return {
+        status: "rejected",
+        reason:
+          "目标 Antigravity CLI 会话已退出（未被终端持有），无需也不能通过 --rex 向运行中的终端注入；请去掉 --rex 后重新发送以通过 agy --conversation 续发原会话",
+      };
     }
+
+    return resumeExitedCliSession(located, sessionId, baselineStep, text);
   }
 
   return {
@@ -487,10 +911,17 @@ export function createAgyAdapter(options: AgyAdapterOptions = {}): AgentAdapter 
       const bridgeOnline = options.bridge?.isOnline() === true;
       const byId = new Map<string, SummaryRecord>();
 
+      const cliSurfaceDir = surfaces.find((item) => item.surface === "antigravity-cli")?.dir ?? null;
       for (const { dir, surface } of surfaces) {
         for (const rec of readDbSummaries(dir, surface, undefined, limit)) {
           if (rec.archived || rec.killed) continue;
-          if (!byId.has(rec.id)) byId.set(rec.id, rec);
+          const existing = byId.get(rec.id);
+          if (!existing) {
+            byId.set(rec.id, rec);
+          } else if (isCliMirroredSummary(existing) && rec.surface === "antigravity-cli") {
+            // 权威 CLI 摘要优先覆盖桌面库中的 CLI 镜像行。
+            byId.set(rec.id, rec);
+          }
         }
         // 兼容仅有 brain/<uuid> 目录而无摘要库的环境或测试夹具。
         const brainDir = join(dir, "brain");
@@ -500,7 +931,9 @@ export function createAgyAdapter(options: AgyAdapterOptions = {}): AgentAdapter 
         });
         for (const name of names) {
           const normalized = name.toLowerCase();
-          if (!SESSION_ID.test(normalized) || byId.has(normalized)) continue;
+          if (!SESSION_ID.test(normalized)) continue;
+          const existing = byId.get(normalized);
+          if (existing && !(isCliMirroredSummary(existing) && surface === "antigravity-cli")) continue;
           const files = await findBrainTranscript(dir, name);
           if (!files) continue;
           const transcript = await loadTranscript(dir, name).catch(() => null);
@@ -509,14 +942,24 @@ export function createAgyAdapter(options: AgyAdapterOptions = {}): AgentAdapter 
             id: normalized,
             surface,
             dataDir: dir,
-            title: firstPrompt ? firstPrompt.slice(0, 80) : null,
-            cwd: null,
-            lastActivityAt: transcript?.last_activity_at ?? Math.floor(files.mtimeMs),
-            status: "",
-            notFullyIdle: false,
+            source: existing?.source ?? "",
+            title: existing?.title ?? (firstPrompt ? firstPrompt.slice(0, 80) : null),
+            cwd: existing?.cwd ?? null,
+            lastActivityAt: existing?.lastActivityAt ?? transcript?.last_activity_at ?? Math.floor(files.mtimeMs),
+            status: existing?.status ?? "",
+            notFullyIdle: existing?.notFullyIdle ?? false,
             killed: false,
             archived: false,
           });
+        }
+      }
+
+      // 仅存在于桌面库镜像行的 CLI 会话也归类为 antigravity-cli，避免误判为桌面会话。
+      if (cliSurfaceDir) {
+        for (const [id, rec] of byId) {
+          if (isCliMirroredSummary(rec)) {
+            byId.set(id, { ...rec, surface: "antigravity-cli", dataDir: cliSurfaceDir });
+          }
         }
       }
 
@@ -524,15 +967,34 @@ export function createAgyAdapter(options: AgyAdapterOptions = {}): AgentAdapter 
         .sort((a, b) => (b.lastActivityAt ?? 0) - (a.lastActivityAt ?? 0))
         .slice(0, limit);
 
+      const cliIdsByDir = new Map<string, string[]>();
+      for (const rec of sorted) {
+        if (rec.surface !== "antigravity-cli") continue;
+        const list = cliIdsByDir.get(rec.dataDir) ?? [];
+        list.push(rec.id);
+        cliIdsByDir.set(rec.dataDir, list);
+      }
+      const cliPresenceById = new Map<string, CliSessionPresence>();
+      for (const [dir, ids] of cliIdsByDir) {
+        const inspected = await presenceChecker.inspectMany(dir, ids);
+        for (const [id, presence] of inspected) cliPresenceById.set(id, presence);
+      }
+
       return sorted.map((rec) => {
-        const perm = sendPermission(rec.surface, bridgeOnline);
+        const cliPresence = rec.surface === "antigravity-cli" ? cliPresenceById.get(rec.id) : null;
+        const busy = isDbBusy(rec);
+        const perm = sendPermission(rec.surface, bridgeOnline, cliPresence, busy);
+        const held =
+          rec.surface !== "antigravity-cli"
+            ? bridgeOnline
+            : cliPresence?.state === "held" || busy;
         return {
           id: rec.id,
           title: rec.title,
           cwd: rec.cwd,
           last_activity_at: rec.lastActivityAt,
           runtime: deriveHistoricalRuntime(rec),
-          held: rec.surface !== "antigravity-cli" ? bridgeOnline : rec.notFullyIdle,
+          held,
           ...perm,
         };
       });
@@ -660,7 +1122,16 @@ export function createAgyAdapter(options: AgyAdapterOptions = {}): AgentAdapter 
 
       const transcript = located?.transcript ?? null;
       const finished = runtime === "busy" || !transcript ? null : agyFinishedTurn(transcript, baseline);
-      const perm = sendPermission(surface, bridgeOnline);
+      const cliPresence =
+        surface === "antigravity-cli" && located
+          ? await presenceChecker.inspect(located.dataDir, sessionId)
+          : null;
+      const cliBusy = surface === "antigravity-cli" && isDbBusy(located?.summary ?? null);
+      const perm = sendPermission(surface, bridgeOnline, cliPresence, cliBusy);
+      const held =
+        surface !== "antigravity-cli"
+          ? bridgeOnline
+          : cliPresence?.state === "held" || cliBusy;
       const liveTime = liveMeta?.updateTime ? Date.parse(liveMeta.updateTime) : NaN;
       const lastActivity =
         transcript?.last_activity_at ??
@@ -678,12 +1149,18 @@ export function createAgyAdapter(options: AgyAdapterOptions = {}): AgentAdapter 
         cursor: transcript?.cursor ?? baseline ?? null,
         last_activity_at: lastActivity,
         runtime,
-        held: surface !== "antigravity-cli" ? bridgeOnline : Boolean(located?.summary?.notFullyIdle),
+        held,
         runtime_error: null,
         runtime_note:
           runtimeSource === "agy_bridge"
             ? "运行状态来自在线 Antigravity 桌面桥接 Sidecar。"
-            : "当前通过本机历史记录只读观测；未连接桌面桥接 Sidecar 时实时运行状态可能为 unknown，不影响订阅与通知。",
+            : surface === "antigravity-cli"
+              ? cliPresence?.state === "held"
+                ? `当前 Antigravity CLI 会话正被终端进程持有${formatHolderPids(cliPresence.holderPids)}；默认禁止并发 resume，若运行在 Rex 中可显式使用 --rex，或退出终端后直接续发。`
+                : cliPresence?.state === "unknown"
+                  ? `无法确认 Antigravity CLI 会话锁状态（${cliPresence.detail ?? "锁检查失败"}）；为避免并发 resume 默认拒绝发送。`
+                  : "当前 Antigravity CLI 会话已退出，可通过 agy --conversation 续发原会话；历史进展来自本地 transcript.jsonl。"
+              : "当前通过本机历史记录只读观测；未连接桌面桥接 Sidecar 时实时运行状态可能为 unknown，不影响订阅与通知。",
         status_context: {
           runtime_source: runtimeSource,
           turn_status_source: "persisted_history",
@@ -691,7 +1168,9 @@ export function createAgyAdapter(options: AgyAdapterOptions = {}): AgentAdapter 
           note:
             runtimeSource === "agy_bridge"
               ? "运行状态由在线 Sidecar 查询宿主 ConversationService，历史回复来自本地 transcript.jsonl。"
-              : "未启用桌面桥接 Sidecar 时仅从本地只读索引与 transcript.jsonl 读取历史进展。",
+              : surface === "antigravity-cli"
+                ? "Antigravity CLI 会话持有状态来自 presence 文件锁与摘要库，历史回复来自本地 transcript.jsonl。"
+                : "未启用桌面桥接 Sidecar 时仅从本地只读索引与 transcript.jsonl 读取历史进展。",
         },
         ...perm,
         check_error: null,
@@ -758,7 +1237,7 @@ export function createAgyAdapter(options: AgyAdapterOptions = {}): AgentAdapter 
         throw new AdapterError("invalid_input", "消息内容不能为空");
       }
       const previous = sending.get(sessionId) ?? Promise.resolve();
-      const current = previous.then(() => send(sessionId, text, sendOptions?.visibleOnly));
+      const current = previous.then(() => send(sessionId, text, sendOptions));
       const settled = current.catch(() => undefined);
       sending.set(sessionId, settled);
       void settled.then(() => {
