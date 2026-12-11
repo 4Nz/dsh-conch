@@ -77,7 +77,6 @@ export function createMessageRoutes({ relay, credentials }: {
             content: input.content,
             visible_only: true,
             ...(input.deep_think !== undefined ? { deep_think: input.deep_think } : {}),
-            ...(input.cli_delivery !== undefined ? { cli_delivery: input.cli_delivery } : {}),
           });
       if (!result.ok) return Response.json({ error: result.error.message }, { status: result.error.code === "invalid_input" ? 400 : 503 });
       const { message, duplicate } = result.value as { message: Message | null; duplicate?: boolean };

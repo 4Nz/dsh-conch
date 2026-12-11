@@ -397,7 +397,7 @@ test("CliPresenceChecker：解析 lsof 持有 PID，区分在线持有、已退�
   assert.equal(unknown.state, "unknown");
 });
 
-test("AgyAdapter CLI 路由：区分在线持有与已退出，严禁并发 resume，支持显式 Rex 投递与原会话校验", async (t) => {
+test("AgyAdapter CLI 路由：区分在线持有与已退出，严禁并发 resume，并校验原会话 ID", async (t) => {
   const root = mkdtempSync(join(tmpdir(), "relay-agy-cli-send-"));
   t.after(() => rmSync(root, { recursive: true, force: true }));
 
@@ -413,7 +413,7 @@ test("AgyAdapter CLI 路由：区分在线持有与已退出，严禁并发 resu
     { step_index: 1, source: "MODEL", type: "PLANNER_RESPONSE", status: "DONE", created_at: "2026-12-11T06:00:02Z", content: "完成" },
   ]);
 
-  let presenceState = new Map([
+  const presenceState = new Map([
     [SESSION_B, { state: "held", holderPids: [42046], lockPath: join(cliDir, "presence", `${SESSION_B}.lock`) }],
     [SESSION_CHILD, { state: "held", holderPids: [42099], lockPath: join(cliDir, "presence", `${SESSION_CHILD}.lock`) }],
   ]);
@@ -427,14 +427,11 @@ test("AgyAdapter CLI 路由：区分在线持有与已退出，严禁并发 resu
   };
 
   let runnerCalls = 0;
-  let rexCalls = 0;
-  let rexBehavior = "inject_and_write";
   const adapter = createAgyAdapter({
     homeDir: root,
     env: {},
     presence,
     pollIntervalMs: 10,
-    rexAcceptTimeoutMs: 120,
     runner: async (args) => {
       runnerCalls++;
       if (args.includes("返回错ID")) {
@@ -458,85 +455,42 @@ test("AgyAdapter CLI 路由：区分在线持有与已退出，严禁并发 resu
         timedOut: false,
       };
     },
-    rex: {
-      async deliver({ holderPids, text }) {
-        rexCalls++;
-        assert.deepEqual(holderPids, [42046]);
-        if (rexBehavior === "reject") {
-          return { status: "rejected", reason: "未在 Rex 终端中找到持有该会话的面板" };
-        }
-        if (rexBehavior === "inject_and_write") {
-          writeTranscript(cliDir, SESSION_B, [
-            { step_index: 0, source: "USER_EXPLICIT", type: "USER_INPUT", status: "DONE", created_at: "2026-12-11T06:00:00Z", content: "<USER_REQUEST>首轮</USER_REQUEST>" },
-            { step_index: 1, source: "MODEL", type: "PLANNER_RESPONSE", status: "DONE", created_at: "2026-12-11T06:00:02Z", content: "完成" },
-            { step_index: 2, source: "USER_EXPLICIT", type: "USER_INPUT", status: "DONE", created_at: "2026-12-11T06:01:00Z", content: `<USER_REQUEST>\n${text}\n</USER_REQUEST>` },
-          ]);
-        }
-        return { status: "injected", blockId: "block:test-1", sessionId: "session:test-1" };
-      },
-    },
   });
 
-  // 1) 在线持有但 DB 显示 idle 的 CLI 会话：listSessions/snapshot 必须标记 held=true 且禁止默认并发 resume。
+  // 1) 在线持有但 DB 显示 idle 的 CLI 会话：listSessions/snapshot 必须标记 held=true 且禁止并发 resume。
   const snapHeld = await adapter.snapshot(SESSION_B);
   assert.equal(snapHeld.held, true);
   assert.equal(snapHeld.send_allowed, false);
   assert.match(snapHeld.send_reason ?? "", /PID 42046/);
 
-  const defaultHeld = await adapter.sendMessage(SESSION_B, "不应并发 resume", { visibleOnly: true });
-  assert.equal(defaultHeld.status, "rejected");
-  assert.match(defaultHeld.reason, /严禁并发/);
-  assert.equal(runnerCalls, 0);
-  assert.equal(rexCalls, 0);
-
-  // 2) 桌面会话拒绝 --rex。
-  const desktopRex = await adapter.sendMessage(SESSION_A, "桌面不走rex", { visibleOnly: true, cliDelivery: "rex" });
-  assert.equal(desktopRex.status, "rejected");
-  assert.match(desktopRex.reason, /仅用于已打开的 Antigravity CLI/);
-
-  // 3) 正在运行的 CLI 会话即使显式 --rex 也必须先拒绝，不触碰 Rex。
-  const busyRex = await adapter.sendMessage(SESSION_CHILD, "运行中", { visibleOnly: true, cliDelivery: "rex" });
-  assert.equal(busyRex.status, "rejected");
-  assert.match(busyRex.reason, /正在运行/);
-  assert.equal(rexCalls, 0);
-
-  // 4) 在线持有且空闲的 CLI 会话，显式 --rex 找不到面板时返回 rejected。
-  rexBehavior = "reject";
-  const rexNotFound = await adapter.sendMessage(SESSION_B, "找面板失败", { visibleOnly: true, cliDelivery: "rex" });
-  assert.equal(rexNotFound.status, "rejected");
-  assert.equal(rexCalls, 1);
+  const heldSend = await adapter.sendMessage(SESSION_B, "不应并发 resume", { visibleOnly: true });
+  assert.equal(heldSend.status, "rejected");
+  assert.match(heldSend.reason, /严禁并发/);
   assert.equal(runnerCalls, 0);
 
-  // 5) 显式 --rex 注入后若超时未见落盘，必须返回 unknown（绝不伪装 rejected）。
-  rexBehavior = "inject_no_transcript";
-  const rexTimeout = await adapter.sendMessage(SESSION_B, "注入超时", { visibleOnly: true, cliDelivery: "rex" });
-  assert.equal(rexTimeout.status, "unknown");
-  assert.match(rexTimeout.error, /结果未知/);
-
-  // 6) 显式 --rex 注入并在 transcript.jsonl 确认落盘后返回 sent + 步号引用。
-  rexBehavior = "inject_and_write";
-  const rexSent = await adapter.sendMessage(SESSION_B, "Rex 实投消息\n第二行", { visibleOnly: true, cliDelivery: "rex" });
-  assert.deepEqual(rexSent, { status: "sent", external_ref: "agy:2" });
+  // 2) 正在运行的 CLI 会话必须拒绝并发 resume。
+  const busySend = await adapter.sendMessage(SESSION_CHILD, "运行中", { visibleOnly: true });
+  assert.equal(busySend.status, "rejected");
+  assert.match(busySend.reason, /正在运行/);
   assert.equal(runnerCalls, 0);
 
-  // 7) 锁状态 unknown 时 fail-closed 拒绝，绝不并发 resume。
+  // 3) 锁状态 unknown 时 fail-closed 拒绝，绝不并发 resume。
   presenceState.set(SESSION_B, { state: "unknown", holderPids: [], lockPath: "", detail: "lsof 不可用" });
   const unknownLock = await adapter.sendMessage(SESSION_B, "锁不明", { visibleOnly: true });
   assert.equal(unknownLock.status, "rejected");
   assert.match(unknownLock.reason, /无法确认/);
   assert.equal(runnerCalls, 0);
 
-  // 8) 退出后的 CLI 会话：--rex 拒绝；默认续发校验原会话 ID，错 ID 返回 failed。
+  // 4) 退出后的 CLI 会话：续发原会话并校验返回会话 ID，错 ID 返回 failed，一致返回 sent。
   presenceState.set(SESSION_B, { state: "exited", holderPids: [], lockPath: "" });
-  const exitedRex = await adapter.sendMessage(SESSION_B, "退出不走rex", { visibleOnly: true, cliDelivery: "rex" });
-  assert.equal(exitedRex.status, "rejected");
-  assert.match(exitedRex.reason, /已退出/);
-  assert.equal(runnerCalls, 0);
-
   const mismatched = await adapter.sendMessage(SESSION_B, "返回错ID", { visibleOnly: true });
   assert.equal(mismatched.status, "failed");
   assert.match(mismatched.error, /不匹配的会话 ID/);
   assert.equal(runnerCalls, 1);
+
+  const resumed = await adapter.sendMessage(SESSION_B, "正常续发", { visibleOnly: true });
+  assert.deepEqual(resumed, { status: "sent", external_ref: "agy:2" });
+  assert.equal(runnerCalls, 2);
 });
 
 test("AgyAdapter：桌面库存在 CLI 镜像摘要行时，仍优先路由至权威 antigravity-cli 运行面", async (t) => {
