@@ -117,7 +117,7 @@ export function createDoubaoAdapter(options: DoubaoAdapterOptions): AgentAdapter
           finished_turn: null,
           last_reply: null,
           send_allowed: false,
-          send_reason: "仅支持向本插件创建的豆包会话续聊；请先新建豆包会话",
+          send_reason: "该会话未在本插件登记，仅支持向本插件创建的豆包会话续聊",
         };
       }
       const latest = sessions.latestTurn(sessionId);
