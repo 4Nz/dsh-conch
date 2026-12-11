@@ -38,7 +38,11 @@
 - **桌面/IDE 会话桥接（`src/services/agy-bridge.ts`、`agy-bridge-http.ts`、`src/agy-bridge/`）**：
   - 宿主侧提供仅监听 `127.0.0.1` 的鉴权长轮询端点 `/api/agent-relay/agy-bridge/poll` 与回执端点 `/api/agent-relay/agy-bridge/result`。
   - Sidecar 客户端（`lib/agy-bridge/main.js`）读取私有 `bridge-token` 长轮询宿主指令，转发 `GetConversation` 与 `agentapi send-message`。派发后若等待回执超时，统一返回 `status: "unknown"`，防止盲目重发。
-  - CLI 会话在无 Sidecar 持有且空闲时支持 `agy --conversation <id> --output-format json -p <text>` 续接；`visibleOnly`（跨 Agent HTTP 入口）仅允许在线桌面/IDE 会话，不静默回退后台 CLI。
+  - CLI 会话路由与状态区分（`src/adapters/agy/cli-presence.ts`）：
+    - Antigravity 2.0 桌面端 `conversation_summaries.db` 会镜像 CLI 摘要行（`source="CORTEX_TRAJECTORY_SOURCE_CLI"`），Adapter 定位与列表合并优先命中真正持有 `transcript.jsonl` / `presence/<id>.lock` 的权威 `antigravity-cli` 运行面，避免将 CLI 会话误路由至桌面 Sidecar。
+    - 通过 `<cliDataDir>/presence/<session_id>.lock` 的操作系统文件锁持有检查（macOS/Linux 经 `lsof -F pn`，Windows 经独占只读检查，检查失败时保守判为 `unknown`）区分**在线持有**与**已退出** CLI 会话；即便数据库显示 `CASCADE_RUN_STATUS_IDLE`、`not_fully_idle=0`，只要终端进程持有 `.lock` 即判为 `held`，严禁并发执行 `agy --conversation` resume。
+    - **已退出的 CLI 会话**：`agy-notify/send.mjs` 与 `relay_send` 均通过 `agy --conversation <id> --output-format stream-json -p <text>` 续发原会话，实时校验流事件中的 `conversation_id` 与目标一致，在 `user_input` 落盘确认后返回 `sent` 并让后台进程完成本轮回复。
+    - **在线持有的 CLI 会话**：Antigravity CLI 当前不启动 `~/.gemini/config/sidecars/` 下的 Sidecar，且其内部 `ANTIGRAVITY_LS_ADDRESS` / `ANTIGRAVITY_CSRF_TOKEN` 仅对子进程可见，无官方跨进程推送接口；为保持通用性且不引入特定终端（如 Rex）依赖，在线持有状态一律返回 `rejected` 并明确列出持有 PID，要求先退出原 CLI 终端后再续发。
 
 ### 3. T6 前置安装接入与面板适配
 
@@ -69,3 +73,17 @@
 - 从 Claude 已安装的启动器创建专用 CLI 会话，在临时 Git 仓库执行 `git status --short && git log -1 --oneline`。事件流记录了实际命令及成功终态，最终回复包含独立生成的测试提交，启动记录为 `completed`。
 - 另一专用会话尝试读取工作区外的目录，agy 返回明确的权限拒绝，启动器记录为 `needs_attention`。早期启动器在辅助进程持有输出管道时延迟写入完成时间；更新后增加该场景的回归测试。
 - 本次验证覆盖本机 CLI 和安装服务，Windows 实机及 DSH 页面点击安装仍待单独验证。
+
+### 2026-12-11 已有 Antigravity CLI 会话发送实测验收
+
+- **验证环境**：macOS（Darwin），Node.js `v24.14.0`，`agy` CLI `1.5.20`，隔离临时 `DSH_HOME` 与本机 HTTP `RelayService` + `skills/agy-notify/send.mjs`，专用 CLI 会话 `1d2d22d4-17f2-4a2f-8b0a-9eb5e54f75d8`（工作目录 `/tmp/agy-cli-exp-chv6Ad`）。
+- **投递机制核实**：
+  - 实测确认桌面端 `language_server` 带 `--enable_sidecars` 仅启动桌面面 Sidecar，打开的 `agy` CLI 进程不加载 Sidecar，也不向外部暴露持久 LS/IPC 端口；活跃 CLI 进程（含空闲提示符态）在 `~/.gemini/antigravity-cli/presence/<conversation_id>.lock` 持有 `flock` 文件锁，退出后由内核立即释放。
+  - 实测发现 Antigravity 2.0 桌面端 `conversation_summaries.db` 会镜像 CLI 摘要行（`source="CORTEX_TRAJECTORY_SOURCE_CLI"`）且 CLI 续发会在 `USER_INPUT` 与 `PLANNER_RESPONSE` 之间写入 `sender=system` 重启提示；已修复权威运行面优先解析与 `sender=system` 过滤，并补充回归单测。
+  - 不引入第三方终端依赖（如 Rex），保持对所有本机终端环境一致且可预测的行为。
+- **专用会话端到端验证结果**：
+  1. **已退出 CLI 会话发送**：`send.mjs` 经 `agy --conversation <id> --output-format stream-json -p` 返回 `status: "sent"`；同 `request_id` 重试返回 `duplicate: true` 且不重复执行；`--status` 与 `--progress` 只读返回 `completed`，回复正确承接原会话历史上下文，确认命中原会话身份。
+  2. **在线持有 CLI 会话拒绝并发 resume**：在标准 PTY 进程中打开原会话后，`presence/<id>.lock` 检测到真实持有 PID，`snapshot` 报告 `held: true`、`send_allowed: false`，`send.mjs` 返回 `status: "rejected"` 并明确给出无法向已打开 CLI 终端推送的原因与持有 PID，未触发任何并发 `agy --conversation`。退出该 PTY 进程后，锁立即释放且可恢复续发。
+- **当前限制**：
+  - Antigravity CLI 当前未提供面向已打开交互终端会话的官方 Sidecar 或跨进程推送接口，因此被终端持有的在线 CLI 会话无法直接追加消息，必须先退出原 CLI 会话后再由 `agy-notify` 续发（或使用启用 Sidecar 桥接的桌面/IDE 会话）。
+  - Windows 实机下的 `presence/<id>.lock` 独占检查尚未在 Windows 真机验收。

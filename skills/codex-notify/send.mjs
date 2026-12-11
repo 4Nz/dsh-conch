@@ -160,7 +160,7 @@ export async function sendMessage(input, { env = process.env, home = homedir() }
   let response;
   try {
     response = await fetch(endpoint, { method: 'POST', headers: { Authorization: `Bearer ${config.token}`, 'Content-Type': 'application/json' },
-      body: JSON.stringify(body), signal: AbortSignal.timeout(progress ? 30000 : 15000), redirect: 'error' });
+      body: JSON.stringify(body), signal: AbortSignal.timeout(progress ? 30000 : targetAgent === 'agy' ? 45000 : 15000), redirect: 'error' });
   } catch (error) {
     const code = error?.cause?.code ?? error?.code;
     if (code === 'EPERM' || code === 'EACCES')
