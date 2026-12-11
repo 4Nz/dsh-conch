@@ -1,0 +1,12 @@
+{
+  "format": 1,
+  "name": "doubao-notify",
+  "label": "向豆包会话发送消息",
+  "target_agent": "doubao",
+  "status": "ready",
+  "files": [
+    "SKILL.md",
+    "send.mjs",
+    "start.mjs"
+  ]
+}

@@ -67,7 +67,7 @@ export function createSetupCommon({
 }: {
   platform: NodeJS.Platform;
   skillsDir: string;
-  skillTarget: Record<Agent, string>;
+  skillTarget: Partial<Record<Agent, string>>;
   notificationCredentials: Pick<NotificationCredentialService, "ensure" | "status">;
   pushServerStatus?: () => {
     listening: boolean;
@@ -106,7 +106,9 @@ export function createSetupCommon({
   }
 
   function targetSkill(agent: Agent, name: string) {
-    return join(dirname(dirname(skillTarget[agent])), name, "SKILL.md");
+    const base = skillTarget[agent];
+    if (!base) throw new TypeError(`${agent} 无本机前置安装 Skill 目录`);
+    return join(dirname(dirname(base)), name, "SKILL.md");
   }
 
   // 通知凭证是 Claude/Codex/Antigravity 共用的明文客户端配置，安装时自动生成，供通知 Skill 直接读取。

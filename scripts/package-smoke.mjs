@@ -16,6 +16,8 @@ for (const name of ["claude-notify", "codex-notify", "agy-notify", "hermes-notif
   assert.equal(typeof (await load(`skills/${name}/start.mjs`)).prepareJob, "function");
 }
 assert.equal(typeof (await load("skills/claude-notify/open.mjs")).prepareLaunch, "function");
+assert.equal(typeof (await load("skills/doubao-notify/send.mjs")).sendMessage, "function");
+assert.equal(typeof (await load("skills/doubao-notify/start.mjs")).startDoubaoSession, "function");
 let registration;
 runInNewContext(await readFile(join(root, "lib/client.js"), "utf8"), {
   window: { __ModuleLoader__: { load(entry) { registration = entry; } } },

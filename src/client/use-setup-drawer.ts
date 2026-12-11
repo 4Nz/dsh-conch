@@ -4,6 +4,7 @@ import { SETUP_OVERVIEW_EVENT } from "./notifications.js";
 import {
   pickPreferredInstallAgent,
   summarizeSetupAgent,
+  type DoubaoAccessView,
   type NotifySkillEntry,
   type ProbeState,
   type RelayCall,
@@ -44,6 +45,10 @@ export function useSetupDrawer({
   const [setupOverview, setSetupOverview] = useState<SetupOverview | null>(null);
   const [setupSyncBusy, setSetupSyncBusy] = useState(false);
   const [probe, setProbe] = useState<ProbeState | null>(null);
+  const [doubaoAuth, setDoubaoAuth] = useState<DoubaoAccessView | null>(null);
+  const [doubaoBusy, setDoubaoBusy] = useState(false);
+  const [doubaoError, setDoubaoError] = useState("");
+  const doubaoRequest = useRef(false);
   const [installError, setInstallError] = useState("");
   const [setupMessage, setSetupMessage] = useState("");
 
@@ -66,6 +71,8 @@ export function useSetupDrawer({
     setSetupMessage("");
     setSetupReport(null);
     setProbe(null);
+    setDoubaoAuth(null);
+    setDoubaoError("");
     setDrawer("install");
   }
 
@@ -132,6 +139,7 @@ export function useSetupDrawer({
           return;
         }
         setSetupReport(value);
+        setDoubaoAuth(value.doubao_auth ?? null);
         setNotifyCatalog(value.optional_skills ?? []);
       })
       .catch((e) => {
@@ -150,6 +158,74 @@ export function useSetupDrawer({
     }, 2000);
     return () => clearInterval(timer);
   }, [drawer, probe?.status]);
+
+  // 豆包独立浏览器登录进行中时每 1.5 秒轮询登录态；状态切换后自动刷新前置检查报告。
+  useEffect(() => {
+    if (drawer !== "install" || doubaoAuth?.state !== "logging_in") return;
+    let stopped = false;
+    let pending = false;
+    const timer = setInterval(async () => {
+      if (pending || doubaoRequest.current) return;
+      pending = true;
+      try {
+        const view = await call<DoubaoAccessView>("team_doubao", { action: "status" });
+        if (stopped) return;
+        setDoubaoAuth(view);
+        if (view.state !== "logging_in") {
+          void call<SetupReport>("setup_check", {
+            agent: installAgent,
+            optional_skills: optionalSkills,
+          })
+            .then((report) => {
+              if (stopped) return;
+              setSetupReport(report);
+              setDoubaoAuth(report.doubao_auth ?? view);
+              setNotifyCatalog(report.optional_skills ?? []);
+            })
+            .catch(() => {});
+          void refreshSetupOverview(true);
+        }
+      } catch {
+        if (!stopped) setDoubaoError("豆包登录状态读取失败，请重新检测。");
+      } finally {
+        pending = false;
+      }
+    }, 1500);
+    return () => {
+      stopped = true;
+      clearInterval(timer);
+    };
+  }, [drawer, doubaoAuth?.state, installAgent, optionalSkills]);
+
+  async function runDoubaoAction(
+    action: "login" | "check" | "cancel" | "logout",
+  ) {
+    if (doubaoRequest.current) return;
+    doubaoRequest.current = true;
+    setDoubaoBusy(true);
+    setDoubaoError("");
+    try {
+      const view = await call<DoubaoAccessView>("team_doubao", { action });
+      setDoubaoAuth(view);
+      try {
+        const report = await call<SetupReport>("setup_check", {
+          agent: installAgent,
+          optional_skills: optionalSkills,
+        });
+        setSetupReport(report);
+        setDoubaoAuth(report.doubao_auth ?? view);
+        setNotifyCatalog(report.optional_skills ?? []);
+      } catch {
+        /* 仅刷新检查失败不覆盖已取得的登录态结果 */
+      }
+      if (action !== "login") void refreshSetupOverview(true);
+    } catch (e) {
+      setDoubaoError((e as Error).message);
+    } finally {
+      doubaoRequest.current = false;
+      setDoubaoBusy(false);
+    }
+  }
 
   async function runSetup(
     endpoint: "setup_check" | "setup_install" | "setup_uninstall",
@@ -174,6 +250,7 @@ export function useSetupDrawer({
       });
       if (endpoint === "setup_install") setEnableAgySandbox(false);
       setSetupReport(report);
+      setDoubaoAuth(report.doubao_auth ?? null);
       setNotifyCatalog(report.optional_skills ?? []);
       const changed = report.items.filter(
         (i) => i.action && i.action !== "skipped" && i.action !== "none",
@@ -218,6 +295,8 @@ export function useSetupDrawer({
     setInstallAgent(value);
     setOptionalSkills([]);
     setSetupReport(null);
+    setDoubaoAuth(null);
+    setDoubaoError("");
     setInstallError("");
     setSetupMessage("");
   }
@@ -225,6 +304,10 @@ export function useSetupDrawer({
   function toggleOptionalSkill(name: string, checked: boolean) {
     optionalTouched.current = true;
     if (name === "agy-notify") setEnableAgySandbox(false);
+    if (name === "doubao-notify" && !checked) {
+      setDoubaoAuth(null);
+      setDoubaoError("");
+    }
     setOptionalSkills((list) =>
       checked ? [...list, name] : list.filter((item) => item !== name),
     );
@@ -244,6 +327,9 @@ export function useSetupDrawer({
     setSetupOverview,
     setupSyncBusy,
     probe,
+    doubaoAuth,
+    doubaoBusy,
+    doubaoError,
     installError,
     setupMessage,
     openInstallDrawer,
@@ -251,6 +337,7 @@ export function useSetupDrawer({
     syncAllSetup,
     dismissSetupBanner,
     runSetup,
+    runDoubaoAction,
     startProbe,
     changeAgent,
     toggleOptionalSkill,

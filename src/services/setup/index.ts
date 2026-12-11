@@ -69,7 +69,8 @@ export function createSetupService({
   agyBridge,
   agyBridgeCredentials,
   pushServerStatus,
-  supportedNotifyAgents = () => ["claude", "codex", "agy", "hermes"],
+  doubaoStatus,
+  supportedNotifyAgents = () => ["claude", "codex", "agy", "hermes", "doubao"],
   homeDir = homedir(),
   env = process.env,
   platform = process.platform,
@@ -139,7 +140,7 @@ export function createSetupService({
       return { command: cmd.command, args: cmd.args };
     });
 
-  const skillTarget: Record<Agent, string> = {
+  const skillTarget: Partial<Record<Agent, string>> = {
     claude: join(claudeDir, "skills", NOTIFICATION_SKILL, "SKILL.md"),
     codex: join(
       env.CODEX_HOME ?? join(homeDir, ".codex"),
@@ -217,7 +218,46 @@ export function createSetupService({
     log,
   });
 
-  function finish(report: SetupReport, blocking: boolean): SetupReport {
+  function doubaoAuthItem(view: { state: string; message: string }): SetupItem {
+    if (view.state === "connected") {
+      return { key: "doubao_auth", status: "ok", message: view.message };
+    }
+    if (view.state === "saved") {
+      return {
+        key: "doubao_auth",
+        status: "ok",
+        message: `${view.message}（可点击「检测登录状态」验证连接）`,
+      };
+    }
+    if (view.state === "logging_in") {
+      return { key: "doubao_auth", status: "missing", message: view.message };
+    }
+    if (view.state === "expired") {
+      return { key: "doubao_auth", status: "outdated", message: view.message };
+    }
+    if (view.state === "unavailable") {
+      return { key: "doubao_auth", status: "unavailable", message: view.message };
+    }
+    return {
+      key: "doubao_auth",
+      status: "missing",
+      message: "尚未登录豆包；请点击本页的「登录豆包」完成扫码或短信登录",
+    };
+  }
+
+  function finish(
+    report: SetupReport,
+    blocking: boolean,
+    selected: string[] = [],
+  ): SetupReport {
+    // 仅在勾选或已安装 doubao-notify 时按需读取豆包登录态，未触达豆包时保持懒加载。
+    if (doubaoStatus && selected.includes("doubao-notify")) {
+      const auth = doubaoStatus();
+      report.doubao_auth = auth;
+      if (!report.items.some((i) => i.key === "doubao_auth")) {
+        report.items.push(doubaoAuthItem(auth));
+      }
+    }
     const changed = report.items.some(
       (i) => i.action && i.action !== "skipped" && i.action !== "none",
     );
@@ -235,6 +275,14 @@ export function createSetupService({
           ? "changed"
           : "ok";
     const steps: string[] = [...(report.next_steps ?? [])];
+    if (
+      report.doubao_auth &&
+      !["saved", "connected"].includes(report.doubao_auth.state)
+    ) {
+      steps.push(
+        "使用 doubao-notify 需要本机已登录豆包：请点击本页的「登录豆包」在独立浏览器窗口完成扫码或短信登录（无需启用 TeamRelay）",
+      );
+    }
     if (report.items.some((i) => i.key === "shell" && i.status === "ok")) {
       const quotedRc = `'${claudeProvider.rcFile()!.replaceAll("'", "'\\''")}'`;
       steps.push(
@@ -348,40 +396,50 @@ export function createSetupService({
     agent: Agent,
     selected: string[] = [],
   ): Promise<SetupReport> {
+    if (agent === "doubao") {
+      throw new TypeError(
+        "豆包为单向云端接收方，无需本机客户端安装；请在 Claude/Codex/Antigravity/Hermes 前置安装页勾选 doubao-notify 并点击「登录豆包」即可使用",
+      );
+    }
     if (agent === "codex") {
       const { report, blocking } = await codexProvider.check(selected);
-      return finish(report, blocking);
+      return finish(report, blocking, selected);
     }
     if (agent === "agy") {
       const { report, blocking } = await agyProvider.check(selected);
-      return finish(report, blocking);
+      return finish(report, blocking, selected);
     }
     if (agent === "hermes") {
       const { report, blocking } = await hermesProvider.check(selected);
-      return finish(report, blocking);
+      return finish(report, blocking, selected);
     }
     const { report, blocking } = await claudeProvider.check(selected);
-    return finish(report, blocking);
+    return finish(report, blocking, selected);
   }
 
   async function installBase(
     agent: Agent,
     selected: string[],
   ): Promise<SetupReport> {
+    if (agent === "doubao") {
+      throw new TypeError(
+        "豆包为单向云端接收方，无需本机客户端安装；请在 Claude/Codex/Antigravity/Hermes 前置安装页勾选 doubao-notify 并点击「登录豆包」即可使用",
+      );
+    }
     if (agent === "codex") {
       const { report, blocking } = await codexProvider.install(selected);
-      return finish(report, blocking);
+      return finish(report, blocking, selected);
     }
     if (agent === "agy") {
       const { report, blocking } = await agyProvider.install(selected);
-      return finish(report, blocking);
+      return finish(report, blocking, selected);
     }
     if (agent === "hermes") {
       const { report, blocking } = await hermesProvider.install(selected);
-      return finish(report, blocking);
+      return finish(report, blocking, selected);
     }
     const { report, blocking } = await claudeProvider.install(selected);
-    return finish(report, blocking);
+    return finish(report, blocking, selected);
   }
 
   // 安全自动同步：仅修复已接入 Agent 中 status === "outdated" 的插件自有配置/Skill，
@@ -548,6 +606,7 @@ export function createSetupService({
   }
 
   async function requireReady(agent: Agent): Promise<void> {
+    if (agent === "doubao") return;
     const report = await checkBase(agent);
     if (report.overall === "needs_action" || report.overall === "unavailable") {
       const missing = report.items

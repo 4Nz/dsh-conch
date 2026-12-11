@@ -2,6 +2,7 @@ import { createTargetedNotificationStore } from "./targeted-notifications.js";
 import { createBridgeStore } from "./bridge.js";
 import { createUnreadStore } from "./unread.js";
 import { createCodexSessions } from "./codex-sessions.js";
+import { createDoubaoSessions } from "./doubao-sessions.js";
 import { openDatabase } from "./database.js";
 import { createSubscriptions } from "./subscriptions.js";
 import { createMessages } from "./messages.js";
@@ -17,6 +18,7 @@ export function openRelayStore({ dataDir }: { dataDir: string }) {
     targetedNotifications: createTargetedNotificationStore(db),
     unread: createUnreadStore(db),
     codexSessions: createCodexSessions(db),
+    doubaoSessions: createDoubaoSessions(db),
     messages: createMessages(db),
     notifications: createNotifications(db),
     teamRelay: createTeamRelayStore(db),
@@ -36,3 +38,4 @@ export function openRelayStore({ dataDir }: { dataDir: string }) {
 export type RelayStore = ReturnType<typeof openRelayStore>;
 export type * from "./types.js";
 export type * from "./team-relay.js";
+export type * from "./doubao-sessions.js";

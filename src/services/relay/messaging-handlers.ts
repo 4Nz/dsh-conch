@@ -45,6 +45,12 @@ export function createMessagingHandlers(
       const selected = agent(args.agent);
       const external = text(args.external_session_id, "external_session_id");
       const content = messageContent(args.content);
+      const deepThink =
+        args.deep_think === undefined ? false : args.deep_think;
+      if (typeof deepThink !== "boolean")
+        throw new TypeError("deep_think 必须为布尔值");
+      if (deepThink && selected !== "doubao")
+        throw new TypeError("仅 doubao 支持深度思考开关（deep_think）");
       const requestMessageId =
         args.request_id === undefined ? null : externalMessageId(args.request_id);
       if (requestMessageId && (args.subscribe_after_send || args.subscription_id))
@@ -163,7 +169,7 @@ export function createMessagingHandlers(
               }
               sendResult = {
                 status: "rejected",
-                reason: "外部会话不存在或已归档",
+                reason: snapshot.send_reason ?? "外部会话不存在或已归档",
               };
             } else if (snapshot.check_error) {
               sendResult = {
@@ -182,12 +188,17 @@ export function createMessagingHandlers(
               };
             } else {
               baselineSnapshot = snapshot;
-              sendResult =
-                args.visible_only === true
-                  ? await adapter.sendMessage(external, content, {
-                      visibleOnly: true,
-                    })
-                  : await adapter.sendMessage(external, content);
+              const sendOpts =
+                args.visible_only === true || selected === "doubao" || deepThink
+                  ? {
+                      ...(args.visible_only === true ? { visibleOnly: true } : {}),
+                      ...(deepThink ? { deepThink: true } : {}),
+                      ...(selected === "doubao" ? { messageId: message.id } : {}),
+                    }
+                  : undefined;
+              sendResult = sendOpts
+                ? await adapter.sendMessage(external, content, sendOpts)
+                : await adapter.sendMessage(external, content);
             }
           } catch (error) {
             sendResult = { status: "failed", error: messageOf(error) };
@@ -277,14 +288,23 @@ export function createMessagingHandlers(
 
     async start_visible_session(args) {
       const selected = agent(args.agent);
-      if (selected !== "codex" && selected !== "agy")
-        throw new TypeError("仅 codex 与 agy 支持桌面可见新建入口");
-      const cwd = text(args.cwd, "cwd", 2000);
+      if (selected !== "codex" && selected !== "agy" && selected !== "doubao")
+        throw new TypeError("仅 codex、agy 与 doubao 支持可见新建入口");
+      const cwd =
+        selected === "doubao"
+          ? undefined
+          : text(args.cwd, "cwd", 2000);
       const content = startContent(args.content);
       const title =
         args.title === undefined || args.title === null || args.title === ""
           ? undefined
           : text(args.title, "title", 120);
+      const deepThink =
+        args.deep_think === undefined ? false : args.deep_think;
+      if (typeof deepThink !== "boolean")
+        throw new TypeError("deep_think 必须为布尔值");
+      if (deepThink && selected !== "doubao")
+        throw new TypeError("仅 doubao 支持深度思考开关（deep_think）");
       const delivery =
         args.delivery === undefined || args.delivery === null
           ? "auto"
@@ -296,7 +316,7 @@ export function createMessagingHandlers(
       if (delivery === "queue" && selected !== "codex")
         throw new TypeError("仅 codex 支持桌面无锁排队模式（delivery=queue）");
       const requestMessageId = externalMessageId(args.request_id);
-      const pendingTarget = `pending:${cwd}`;
+      const pendingTarget = selected === "doubao" ? "pending:doubao" : `pending:${cwd}`;
       const previous = store.messages.get(requestMessageId);
       if (previous) {
         if (
@@ -306,12 +326,15 @@ export function createMessagingHandlers(
             previous.external_session_id !== pendingTarget)
         )
           throw new TypeError("request_id 已用于不同目标、目录或内容");
+        const resolvedSessionId = previous.external_session_id.startsWith("pending:")
+          ? null
+          : selected === "doubao" || UUID_ID.test(previous.external_session_id)
+            ? previous.external_session_id
+            : null;
         return {
           message: previous,
           duplicate: true,
-          session_id: UUID_ID.test(previous.external_session_id)
-            ? previous.external_session_id
-            : null,
+          session_id: resolvedSessionId,
           project_name: null,
           delivery,
           title: title ?? null,
@@ -319,7 +342,7 @@ export function createMessagingHandlers(
       }
       const adapter = adapters.get(selected);
       if (!adapter.startVisibleSession)
-        throw new TypeError("该 Agent 不支持桌面可见新建");
+        throw new TypeError("该 Agent 不支持可见新建");
       const message = store.messages.create({
         id: requestMessageId,
         agent: selected,
@@ -331,10 +354,12 @@ export function createMessagingHandlers(
       let startResult: StartVisibleSessionResult;
       try {
         startResult = await adapter.startVisibleSession({
-          cwd,
+          ...(cwd !== undefined ? { cwd } : {}),
           content,
           ...(title ? { title } : {}),
           delivery,
+          ...(deepThink ? { deepThink: true } : {}),
+          messageId: message.id,
         });
       } catch (error) {
         startResult =

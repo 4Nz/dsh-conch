@@ -70,7 +70,7 @@ export const relAgo = (value: number) => {
 };
 
 export const agentName = (agent: string) =>
-  ({ claude: "Claude", codex: "Codex", agy: "Antigravity", hermes: "Hermes" }[
+  ({ claude: "Claude", codex: "Codex", agy: "Antigravity", hermes: "Hermes", doubao: "豆包" }[
     agent
   ] ?? agent);
 
@@ -283,4 +283,6 @@ export const SETUP_ITEM: Record<string, string> = {
   agy_sandbox: "后台会话沙箱",
   "agy-notify": "向 Antigravity 接力",
   "hermes-notify": "向 Hermes 接力（无头后台）",
+  "doubao-notify": "向豆包接力",
+  doubao_auth: "豆包登录态",
 };

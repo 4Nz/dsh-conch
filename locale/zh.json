@@ -1,7 +1,7 @@
 {
   "meta": {
     "title": "海螺 (DSH Agent Relay)",
-    "description": "在 DSH 中连接本机 Claude Code、Codex 与 Antigravity 会话，支持进度跟踪、消息转发、主动通知与跨 Agent 接力。",
+    "description": "大肥鱼一声海螺摇来 Claude Code、Codex、Antigravity、Hermes、豆包等各路 Agent：没事装安静，有事吐个泡，少切窗口少搬砖，活在电脑跑，你在手机聊。",
     "detail": "README.md"
   }
 }

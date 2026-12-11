@@ -13,9 +13,9 @@ const pkg = {
 const files = ["package.json", "lib/index.js", "lib/index.d.ts", "lib/client.js", "cordis.patch.yml", "assets/plugin-icon.png", "locale/en.json", "locale/zh.json", "scripts/install-skills.mjs", "skills/dsh-agent-relay/SKILL.md", "skills/dsh-notify/SKILL.md", "README.md", "CHANGELOG.md", "docs/operations/T0-T1-T3-T7-plugin-release.md"];
 files.push("skills/dsh-notify/send.mjs");
 files.push("skills/create-agent-notify/SKILL.md", "skills/create-agent-notify/references/contract.md", "skills/create-agent-notify/scripts/install.mjs", "skills/create-agent-notify/scripts/register.mjs");
-files.push("skills/claude-notify/agent-notify.json", "skills/codex-notify/agent-notify.json", "skills/agy-notify/agent-notify.json", "skills/hermes-notify/agent-notify.json");
-files.push('skills/claude-notify/SKILL.md', 'skills/claude-notify/send.mjs', 'skills/codex-notify/SKILL.md', 'skills/codex-notify/send.mjs', 'skills/agy-notify/SKILL.md', 'skills/agy-notify/send.mjs', 'skills/hermes-notify/SKILL.md', 'skills/hermes-notify/send.mjs');
-files.push('skills/claude-notify/open.mjs', 'skills/claude-notify/directory.mjs', 'skills/codex-notify/directory.mjs', 'skills/agy-notify/directory.mjs', 'skills/hermes-notify/directory.mjs', 'skills/claude-notify/start.mjs', 'skills/codex-notify/start.mjs', 'skills/agy-notify/start.mjs', 'skills/hermes-notify/start.mjs');
+files.push("skills/claude-notify/agent-notify.json", "skills/codex-notify/agent-notify.json", "skills/agy-notify/agent-notify.json", "skills/hermes-notify/agent-notify.json", "skills/doubao-notify/agent-notify.json");
+files.push('skills/claude-notify/SKILL.md', 'skills/claude-notify/send.mjs', 'skills/codex-notify/SKILL.md', 'skills/codex-notify/send.mjs', 'skills/agy-notify/SKILL.md', 'skills/agy-notify/send.mjs', 'skills/hermes-notify/SKILL.md', 'skills/hermes-notify/send.mjs', 'skills/doubao-notify/SKILL.md', 'skills/doubao-notify/send.mjs');
+files.push('skills/claude-notify/open.mjs', 'skills/claude-notify/directory.mjs', 'skills/codex-notify/directory.mjs', 'skills/agy-notify/directory.mjs', 'skills/hermes-notify/directory.mjs', 'skills/claude-notify/start.mjs', 'skills/codex-notify/start.mjs', 'skills/agy-notify/start.mjs', 'skills/hermes-notify/start.mjs', 'skills/doubao-notify/start.mjs');
 const showcaseFiles = [
   "prerequisite-setup",
   "dsh-subscribe-and-pause",

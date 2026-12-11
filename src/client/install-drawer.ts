@@ -3,6 +3,15 @@ import { AGY_AUTOMATIONS_GUIDE_IMAGE } from "./agy-automations-image.js";
 import { Drawer, fieldSelect } from "./drawer.js";
 import { SETUP_ITEM, SETUP_LABEL, SETUP_OVERALL } from "./format.js";
 
+const DOUBAO_AUTH_LABEL: Record<string, string> = {
+  signed_out: "未登录",
+  logging_in: "等待登录",
+  saved: "登录态已保存",
+  connected: "已连接",
+  expired: "登录已失效",
+  unavailable: "暂不可用",
+};
+
 export interface InstallDrawerContext {
   busy: boolean;
   installAgent: string;
@@ -13,6 +22,10 @@ export interface InstallDrawerContext {
   onToggleSandbox: (enabled: boolean) => void;
   setupReport: any;
   probe: any;
+  doubaoAuth?: { state: string; message: string } | null;
+  doubaoBusy?: boolean;
+  doubaoError?: string;
+  onDoubaoAction?: (action: "login" | "check" | "cancel" | "logout") => void;
   installError: string;
   setupMessage: string;
   onClose: () => void;
@@ -33,6 +46,10 @@ export function renderInstallDrawer(ctx: InstallDrawerContext) {
     onToggleSandbox,
     setupReport,
     probe,
+    doubaoAuth,
+    doubaoBusy = false,
+    doubaoError = "",
+    onDoubaoAction,
     installError,
     setupMessage,
     onClose,
@@ -82,6 +99,85 @@ export function renderInstallDrawer(ctx: InstallDrawerContext) {
           onChange: (e: any) => onToggleSandbox(e.target.checked) }), " 允许 agy CLI 在沙箱内自动执行终端命令"),
       h("p", { className: "muted small" }, "建议在需要主动创建 agy 后台会话时启用。此设置影响当前用户的所有 agy CLI 会话。"),
       setupReport.agy_sandbox.status !== "missing" && h("p", null, setupReport.agy_sandbox.message)),
+    (() => {
+      const auth = doubaoAuth ?? setupReport?.doubao_auth ?? null;
+      if (!auth || !optionalSkills.includes("doubao-notify")) return null;
+      const state = auth.state;
+      return h(
+        "div",
+        { className: "notice small setup-guide", "data-dsh-part": "doubao-auth-guide" },
+        h(
+          "strong",
+          null,
+          `豆包登录态：${DOUBAO_AUTH_LABEL[state] ?? state}`,
+        ),
+        h("p", { className: "muted small" }, auth.message),
+        h(
+          "p",
+          { className: "muted small" },
+          "打开独立 Chrome 或 Edge 窗口完成扫码/短信登录后自动保存至本机私有文件，与 TeamRelay 共用登录态，无需启用 TeamRelay。",
+        ),
+        onDoubaoAction &&
+          h(
+            "div",
+            { className: "row" },
+            state === "logging_in"
+              ? h(
+                  "button",
+                  {
+                    type: "button",
+                    disabled: installBusy || doubaoBusy,
+                    onClick: () => onDoubaoAction("cancel"),
+                  },
+                  "取消登录",
+                )
+              : h(
+                  "button",
+                  {
+                    type: "button",
+                    className: ["signed_out", "expired", "unavailable"].includes(state)
+                      ? "primary"
+                      : undefined,
+                    disabled: installBusy || doubaoBusy,
+                    onClick: () => onDoubaoAction("login"),
+                  },
+                  ["saved", "connected", "expired"].includes(state)
+                    ? "重新登录豆包"
+                    : "登录豆包",
+                ),
+            h(
+              "button",
+              {
+                type: "button",
+                disabled:
+                  installBusy ||
+                  doubaoBusy ||
+                  state === "logging_in" ||
+                  state === "signed_out",
+                onClick: () => onDoubaoAction("check"),
+              },
+              doubaoBusy ? "处理中…" : "检测登录状态",
+            ),
+            h(
+              "button",
+              {
+                type: "button",
+                disabled: installBusy || doubaoBusy || state === "signed_out",
+                onClick: () => {
+                  if (
+                    window.confirm(
+                      "清除本机保存的豆包登录态？已安装的 doubao-notify Skill 会保留，重新登录后可继续使用。",
+                    )
+                  )
+                    onDoubaoAction("logout");
+                },
+              },
+              "退出登录",
+            ),
+          ),
+        doubaoError && h("p", { className: "error", role: "alert" }, doubaoError),
+      );
+    })(),
     !setupReport && !installError && h("p", { className: "muted" }, "正在检查安装状态…"),
     setupReport &&
       h(

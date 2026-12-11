@@ -1,4 +1,4 @@
-export type Agent = "claude" | "codex" | "agy" | "hermes";
+export type Agent = "claude" | "codex" | "agy" | "hermes" | "doubao";
 export type SubscriptionType = "poll" | "push";
 export type SubscriptionStatus = "active" | "paused" | "ended";
 export type Result =
