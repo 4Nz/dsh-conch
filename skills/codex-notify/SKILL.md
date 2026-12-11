@@ -24,7 +24,7 @@ description: 将用户授权的消息、任务交接或结果回传给 Codex；�
 脚本读取当前进程的 `CODEX_THREAD_ID` / `CODEX_SESSION_ID`、`CLAUDE_CODE_SESSION_ID` 或 `ANTIGRAVITY_CONVERSATION_ID`。如果运行环境没有提供来源，用当前会话的可信运行上下文核实后显式传入（两个脚本均支持）：
 
 ```bash
---source-agent "<当前发送方 codex、claude 或 agy>" --source-session-id "<当前发送会话的真实 ID>"
+--source-agent "<当前发送方 codex、claude、agy 或 hermes>" --source-session-id "<当前发送会话的真实 ID>"
 ```
 
 不从收件方 ID、最近会话或传入消息的来源字段猜测自己的 ID。环境来源冲突时拒绝发送，须用上述参数指定已核实的身份；无法取得时仍可只发送正文，但回执会返回 `source: null` 和提示，不能声称已提供回传路由。后台子进程会清除父会话身份，Claude 子进程使用新建的真实 ID。
@@ -83,7 +83,7 @@ node "<当前 Skill 绝对目录>/start.mjs" --status --request-id "<原任务 I
 用户明确要求完成后回到来源会话时，启动命令增加：
 
 ```bash
---reply-agent "<claude、codex 或 agy>" --reply-session-id "<真实来源会话 ID>"
+--reply-agent "<claude、codex、agy 或 hermes>" --reply-session-id "<真实来源会话 ID>"
 ```
 
 这两个参数只把回传要求写入任务，启动器不会自动发送结果。接收 Agent 在完成、失败或需要用户介入时调用来源 Agent 对应的发送 Skill，使用固定的 `<原任务 ID>:result`，发送一次结果后结束，不等待对方再回信。收到结果的发起 Agent 按原任务继续汇报，不自动回发。接收 Agent 无法调用 Skill 时，须在最终回复保留结果和失败原因，供发起方回查。

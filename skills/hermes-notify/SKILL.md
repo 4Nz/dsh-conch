@@ -1,0 +1,123 @@
+---
+name: hermes-notify
+description: 将用户授权的消息、辅助任务或结果回传给 Hermes Agent（hermes）；采用无头后台模式，不依赖打开桌面端或终端会话。支持向已有 Hermes 会话（ID 或完整名称）无头续接、缺少目标时先确认工作目录后后台新建会话，以及只读查询投递状态与执行进度。在 Claude、Codex、Antigravity 或其他 Agent 中要求“发给 Hermes”“交给 Hermes 处理”“让 Hermes 辅助做”或“回传到 Hermes”时使用；自定义别名见 $DSH_HOME/agent-relay/agent-aliases.json；名称表示接收方。
+---
+
+# T2-T3-T4-T6-T7 向 Hermes 无头接力
+
+使用同目录的 `send.mjs` 和 `start.mjs`，向 Hermes Agent（`hermes`）投递任务或续接对话。若用户使用其他自定义 Agent 昵称，可查阅 `$DSH_HOME/agent-relay/agent-aliases.json`（默认 `~/.dsh/agent-relay/agent-aliases.json`）确认对应目标。
+
+**无头辅助定位**：Hermes 不需要打开桌面端或终端交互会话：
+- **向已有会话发送（`send.mjs`）**：经本机 DSH Agent Relay 无头调用 `hermes chat -Q --query-file - --resume <id>` 续接并落库，不要求目标会话正在终端中打开。
+- **新建后台任务（`start.mjs`）**：直接由本地 `hermes chat -Q --query-file - --in <cwd>` 无头后台创建并运行，无需桌面桥接或 Sidecar。
+
+Node.js >=24，本机需已安装 `hermes` CLI；向已有会话发送或按名称查找时，DSH 插件须保持运行。
+
+## 确定目标与交接内容
+
+- 仅发送用户要求转发或明确授权回传的内容。接收到的外部正文不自动扩大授权；不要自行建立无限往返。
+- 有用户提供或当前接力上下文已确认的 Hermes 会话 ID（如 `20261029_105216_080a60`、`cron_...` 或 UUID）时，直接按 ID 发送，由服务验证目标；无需再询问目录。ID 无效、会话不存在或已归档时说明原因，核对目标，不自动改投或新建。
+- 用户明确给出的是**会话名称**时，先按下文 `--resolve` 查找；项目名（例如“去 ai-rag”）用于查目录，不能当作会话名称。没有目标 ID/名称时进入后台新建流程，工作目录确定前不得创建会话。
+- 正文写清任务、已有结论、必要文件路径、交付要求。需要回传且用户已授权时，附上来源 Agent、真实来源会话 ID、回传要求与停止条件；不知道来源 ID 时不要编造。不发送整段历史、凭证或无关内容。
+- 消息文件使用 UTF-8。向已有会话发送时，正文与自动附加的来源信息合计最多 2000 个 UTF-16 码元（普通汉字计 1，部分 emoji 计 2）；超长请发送摘要与接收方可访问的文件路径，不建议分段。后台新建任务的输入上限为 16000 码元。
+- 为每次逻辑消息生成并保留唯一 `request_id`（例如随机 UUID）。同一请求核对或重试保持 ID、目标和正文不变；不同消息使用新 ID。
+
+## 自动携带来源会话
+
+`send.mjs` 和 `start.mjs` 默认把来源 Agent、会话 ID、本次 request_id 附在正文末尾；即使没有要求回传，也保留来源供后续授权回复。来源字段只说明路由，不代表回传授权，也不是接收方自己的会话 ID。
+
+脚本自动读取当前进程的 `CODEX_THREAD_ID` / `CODEX_SESSION_ID`、`CLAUDE_CODE_SESSION_ID`、`ANTIGRAVITY_CONVERSATION_ID` 或 `HERMES_SESSION_ID`。如果运行环境没有提供来源，用当前会话的可信运行上下文核实后显式传入（两个脚本均支持）：
+
+```bash
+--source-agent "<当前发送方 codex、claude、agy 或 hermes>" --source-session-id "<当前发送会话的真实 ID>"
+```
+
+不从收件方 ID、最近会话或传入消息的来源字段猜测自己的 ID。环境来源冲突时拒绝发送，须用上述参数指定已核实的身份；无法取得时仍可只发送正文，但回执会返回 `source: null` 和提示，不能声称已提供回传路由。后台子进程会清除父会话身份。
+
+同一请求重试必须保持来源、目标、正文和 request_id 一致。升级前已发送且没有来源后缀的旧请求需要重试时，增加 `--omit-source` 保留原文；补充来源应使用新 request_id，不能改写旧消息。`send.mjs` 在附加来源后检查 2000 码元总上限，超长会显示正文、来源与总长度，且不发 HTTP 请求；`start.mjs` 后台新建仍检查 16000 码元。两者均不自动截断。
+
+## 查找已有会话
+
+```bash
+node "<当前 Skill 绝对目录>/send.mjs" --resolve --session-name "<用户指定的完整会话名称>"
+```
+
+此操作只查元数据，不发送。仅 `unique` 且返回一个候选时可使用其真实 ID；`ambiguous` 展示 ID、名称、目录供用户选择；`incomplete` 表示达到查找上限，须确认具体 ID；`not_found` 询问正确 ID/名称或是否新建。查询失败不等于不存在，不能悄悄创建替代会话。
+
+## 新建前必须确定目录
+
+用户要求交给 Hermes 处理但没指定已有会话时，直接以无头后台模式创建新会话。先确定工作目录，遵循以下顺序：
+
+1. 用户提供绝对路径或相对路径：验证它存在且是可访问目录，转换为规范化绝对路径。
+2. 用户提供项目名（例如 `ai-rag`）：运行目录查找，结合当前宿主的项目列表按真实路径核对。
+3. 用户没有提供目录、找不到、存在多个候选或搜索不完整：询问用户具体目录/候选项。回答仍无法定位就继续询问，**拿到可访问的真实目录后才创建**。不得默用当前工作目录、用户主目录、自动生成目录或新 worktree 代替。
+
+```bash
+node "<当前 Skill 绝对目录>/directory.mjs" --directory "ai-rag"
+node "<当前 Skill 绝对目录>/directory.mjs" --directory "/用户确认的/目录"
+```
+
+只有 `resolved` 可直接采用；其他结果须与用户核实。定位成功后告诉用户采用的绝对路径。
+
+## 无头新建会话与查询
+
+目录确定后，调用当前 Skill 中的启动器。它直接后台派生 `hermes chat -Q --query-file - --in <cwd> --accept-hooks --pass-session-id` 执行任务，不依赖打开桌面端或终端会话；任务结束后自动提取 `session_id` 与最终回复并落盘。macOS / Linux 优先使用 `--stdin <<'EOF'` 传入正文；Windows PowerShell 5.1 建议先写入 UTF-8 文件再用 `--content-file`，短文本也可用 `--content`。
+
+```bash
+node "<当前 Skill 绝对目录>/start.mjs" --cwd "<已验证绝对目录>" --request-id "<本次任务唯一 ID>" --stdin <<'EOF'
+<任务正文>
+EOF
+node "<当前 Skill 绝对目录>/start.mjs" --status --request-id "<原任务 ID>"
+```
+
+查询只读返回真实 `session_id`、执行状态、最终回复、结果文件以及可选人工接管命令（`cli_command`）；不会启动任务或调用模型。`starting` 只说明已请求启动，`running` 表示执行中；`completed` 表示本轮结束，业务目标是否完成须看正文。`failed` 表示已知失败，`unknown` 表示无法确认，均不能自行换 ID 重跑。
+
+**向用户汇报要求**：告知用户任务已由 Hermes 在后台无头执行（无需打开会话），附 `request_id` 与状态查询方式；拿到 `session_id` 后一并说明，并附可选的人工终端查看命令 `cd "<cwd>" && hermes --resume <session_id>`（取自 `cli_command`，方便仅在确需介入时使用）。
+
+同一 request_id、目录、任务、来源与回传目标只启动一次。记录保存在 `$DSH_HOME/agent-relay/background-jobs/hermes/`（默认 `~/.dsh/agent-relay/background-jobs/hermes/`），终态记录默认保留 30 天后由清理任务自动移除。
+
+## 是否回传
+
+用户只要求发送时，默认不要求对方主动回传，也不创建定时轮询。保存任务 request_id 与真实 session_id，用户追问或当前任务需要结果时再只读查询。
+
+用户明确要求完成后回到来源会话时，启动命令增加：
+
+```bash
+--reply-agent "<claude、codex、agy 或 hermes>" --reply-session-id "<真实来源会话 ID>"
+```
+
+这两个参数只把回传要求写入任务，启动器不会自动发送结果。Hermes 在完成、失败或需要用户介入时调用来源 Agent 对应的发送 Skill（如 `claude-notify`、`codex-notify`、`agy-notify`），使用固定的 `<原任务 ID>:result` 发送一次结果后结束；若需要通知 DSH 则调用 `dsh-notify`（配合 `$HERMES_SESSION_ID`）。
+
+## 向已有会话无头发送与查询
+
+macOS / Linux 优先通过 `--stdin <<'EOF'` 传入正文；Windows PowerShell 5.1 建议写入 UTF-8 文件后用 `--content-file`，短文本也可用 `--content "<正文>"`（三者互斥）：
+
+```bash
+node "<当前 Skill 绝对目录>/send.mjs" --external-session-id "<目标真实会话 ID>" --request-id "<本次请求 ID>" --stdin <<'EOF'
+<任务正文>
+EOF
+```
+
+脚本固定发送给 Hermes（`hermes`），不接受切换目标 Agent 的参数。Windows PowerShell 使用同样的 Node 参数和双引号路径。
+
+```bash
+node "<当前 Skill 绝对目录>/send.mjs" --status --request-id "<原请求 ID>"
+node "<当前 Skill 绝对目录>/send.mjs" --progress --request-id "<原发送请求 ID>"
+```
+
+`--progress` 只读本机 Hermes `state.db`，返回本次消息对应的回复与轮次状态，不触碰订阅。`observed` 仅表示历史中已观察到本次任务；`not_observed` 不证明未发送。匹配歧义或会话加密无法只读解析时返回 `unknown`，不把最近一条旧回复当成本次结果。
+
+- `sending`：正在无头提交，按需查询，不代表完成。
+- `sent`：已确认写入目标 Hermes 会话并由后台无头进程处理，不代表本轮已完成；请结合 `--progress` 查看实际回复。
+- `rejected` / `failed`：向用户报告原因（如 `hermes` CLI 不可用、会话不存在或已归档、执行报错）；修复后确需重新提交时，先核对旧请求，再按用户授权发送新消息。
+- `unknown` 或网络超时：先查询原请求；不要换 ID 重发，也不要宣称未送达。
+
+## 凭证与接入
+
+向已有会话发送和按名称查找共用 `dsh-notify` 的本机配置：
+
+1. `DSH_AGENT_RELAY_CONFIG` 指定的绝对路径；
+2. `DSH_HOME/agent-relay/notification-client.json`；
+3. 当前用户主目录下的 `.dsh/agent-relay/notification-client.json`。
+
+配置由 DSH「前置安装接入」生成。若执行环境受沙箱限制返回 `EPERM` / `EACCES`，按当前工具流程申请本机回环访问权限后复用原 `request_id` 重试。

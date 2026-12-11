@@ -1,11 +1,11 @@
 ---
 name: dsh-notify
-description: 外部 Agent 任务完成后向 DSH（默认昵称：大肥鱼）Agent Relay 发送一次结果通知。用户说“完成后通知 DSH”“发给大肥鱼”、需要把 Claude、Codex 或 Antigravity（默认昵称：哈基米）的任务结果推送回 DSH，或需要调用 Agent Relay 通知入口时使用；自定义别名见 $DSH_HOME/agent-relay/agent-aliases.json。支持按 DSH 会话名或 ID 定向发送，以及按 request_id 查询通知投递状态；不负责创建订阅或查询外部会话。
+description: 外部 Agent 任务完成后向 DSH（默认昵称：大肥鱼）Agent Relay 发送一次结果通知。用户说“完成后通知 DSH”“发给大肥鱼”、需要把 Claude、Codex、Antigravity（默认昵称：哈基米）或 Hermes 的任务结果推送回 DSH，或需要调用 Agent Relay 通知入口时使用；自定义别名见 $DSH_HOME/agent-relay/agent-aliases.json。支持按 DSH 会话名或 ID 定向发送，以及按 request_id 查询通知投递状态；不负责创建订阅或查询外部会话。
 ---
 
 # T2-T3-T7 外部 Agent 消息通知
 
-这个 Skill 供 Claude、Codex、Antigravity（`agy`，默认昵称「哈基米」）以及后续接入的外部 Agent 共用。它把任务结果摘要或用户授权的消息推送到本机 DSH（默认昵称「大肥鱼」）Agent Relay。未指定目标时，由 Relay 按 `(agent, external_session_id)` 创建或复用唯一会话路由、复用原 DSH 接收会话并持久保存事件。Agent 不需要为了发送通知预先创建订阅。若用户提到其他自定义 Agent 昵称，可查阅 `$DSH_HOME/agent-relay/agent-aliases.json`（默认 `~/.dsh/agent-relay/agent-aliases.json`）核对映射。
+这个 Skill 供 Claude、Codex、Antigravity（`agy`，默认昵称「哈基米」）、Hermes（`hermes`）以及后续接入的外部 Agent 共用。它把任务结果摘要或用户授权的消息推送到本机 DSH（默认昵称「大肥鱼」）Agent Relay。未指定目标时，由 Relay 按 `(agent, external_session_id)` 创建或复用唯一会话路由、复用原 DSH 接收会话并持久保存事件。Agent 不需要为了发送通知预先创建订阅。若用户提到其他自定义 Agent 昵称，可查阅 `$DSH_HOME/agent-relay/agent-aliases.json`（默认 `~/.dsh/agent-relay/agent-aliases.json`）核对映射。
 
 ## 发送前准备
 
@@ -63,7 +63,7 @@ Windows PowerShell：
 node "$env:USERPROFILE/.codex/skills/dsh-notify/send.mjs" --agent codex --external-session-id "<当前真实会话ID>" --request-id "<稳定请求ID>" --summary "<任务结果摘要>"
 ```
 
-Claude 使用实际安装目录的脚本，并将 `--agent` 改为 `claude`；Antigravity 默认安装在 `~/.gemini/config/skills/dsh-notify/send.mjs`（Windows 为 `%USERPROFILE%\.gemini\config\skills\dsh-notify\send.mjs`），将 `--agent` 设为 `agy` 并使用环境变量 `ANTIGRAVITY_CONVERSATION_ID` 作为真实会话 ID。如果 Skill 安装在自定义 `CODEX_HOME`、`CLAUDE_CONFIG_DIR`、`GEMINI_DIR` 或项目目录，使用当前 Skill 的实际绝对路径。可选参数为 `--result`、`--subscription-id`、`--external-ref`、`--dsh-session-id`、`--dsh-session-name`。默认结果为 `completed`。脚本仅向本机回环 HTTP 地址发送，不跟随重定向；输出只包含接收状态和接收会话 ID，不输出凭证。
+Claude 使用实际安装目录的脚本，并将 `--agent` 改为 `claude`；Antigravity 默认安装在 `~/.gemini/config/skills/dsh-notify/send.mjs`（Windows 为 `%USERPROFILE%\.gemini\config\skills\dsh-notify\send.mjs`），将 `--agent` 设为 `agy` 并使用环境变量 `ANTIGRAVITY_CONVERSATION_ID` 作为真实会话 ID；Hermes 默认安装在 `~/.hermes/skills/dsh-notify/send.mjs`（Windows 为 `%LOCALAPPDATA%\hermes\skills\dsh-notify\send.mjs`），将 `--agent` 设为 `hermes` 并使用环境变量 `HERMES_SESSION_ID` 作为真实会话 ID。如果 Skill 安装在自定义 `CODEX_HOME`、`CLAUDE_CONFIG_DIR`、`GEMINI_DIR`、`HERMES_HOME` 或项目目录，使用当前 Skill 的实际绝对路径。可选参数为 `--result`、`--subscription-id`、`--external-ref`、`--dsh-session-id`、`--dsh-session-name`。默认结果为 `completed`。脚本仅向本机回环 HTTP 地址发送，不跟随重定向；输出只包含接收状态和接收会话 ID，不输出凭证。
 
 以下为协议说明；优先调用脚本，避免手工处理凭证。
 
@@ -126,12 +126,13 @@ node "<本 Skill 目录>/send.mjs" --status --request-id "<原请求ID>"
 - 默认桥梁还可能返回 `muted`（屏蔽）、`processed`（批次已确认）、`needs_attention` / `unknown_attention`（需要人工核对）。这些都不代表用户已读或 DSH 执行完新的业务任务。
 - 返回原接收会话 ID、投递次数、重试时间等白名单字段，不返回通知正文或凭证。已绑定批次查询其固定目标，不跟随默认路由后来重绑。
 - HTTP 404 可能是请求未记录、记录已清理、旧通知没有保存 request_id，或宿主尚不支持查询。不能据此推断完成，也不能自动新 ID 重发。
-- 本 Skill 不提供 DSH 任务执行的 `--progress`；外部 Agent 的执行进度使用对应 `claude-notify` / `codex-notify` / `agy-notify`。
+- 本 Skill 不提供 DSH 任务执行的 `--progress`；外部 Agent 的执行进度使用对应 `claude-notify` / `codex-notify` / `agy-notify` / `hermes-notify`。
 
 ## Agent 差异
 
 - Claude：使用 Claude 会话 UUID 作为 `external_session_id`。
 - Codex：使用当前 Codex 会话 ID；通知入口与 Adapter 发送能力独立；已有 Codex 会话按本机 daemon 的官方队列能力投递，独立历史回退只读，Relay 专用会话可直接发起轮次。通知方只需能访问本机 HTTP 入口。
 - Antigravity（`agy`）：使用当前会话环境变量 `ANTIGRAVITY_CONVERSATION_ID` 作为 `external_session_id`；桌面端、IDE 与 `agy` CLI 共用 `~/.gemini/config/skills/dsh-notify`。
+- Hermes（`hermes`）：使用当前会话环境变量 `HERMES_SESSION_ID` 作为 `external_session_id`（非 UUID 格式同样受支持）；采用无头后台模式，不依赖打开桌面端或终端会话，Skill 安装在 `$HERMES_HOME/skills/dsh-notify`。
 
-本 Skill 不创建订阅、不调用 `relay_subscribe`、不调用 `relay_send`，也不通过标题或工作目录查找外部 Agent 会话；DSH 目标会话名只由服务端精确解析。若用户需要关注外部会话进展，交给 DSH 侧 Agent Relay 工具处理；若要从当前 Agent 向指定 Claude / Codex / Antigravity 会话转发或接力，可使用已安装的 `claude-notify` / `codex-notify` / `agy-notify`，它们共用本机凭证。
+本 Skill 不创建订阅、不调用 `relay_subscribe`、不调用 `relay_send`，也不通过标题或工作目录查找外部 Agent 会话；DSH 目标会话名只由服务端精确解析。若用户需要关注外部会话进展，交给 DSH 侧 Agent Relay 工具处理；若要从当前 Agent 向指定 Claude / Codex / Antigravity / Hermes 会话转发或接力，可使用已安装的 `claude-notify` / `codex-notify` / `agy-notify` / `hermes-notify`，它们共用本机凭证。

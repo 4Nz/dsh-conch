@@ -29,7 +29,7 @@ export function registerTools(
   const agentIds =
     typeof adapters?.ids === "function" && adapters.ids().length > 0
       ? adapters.ids()
-      : ["claude", "codex", "agy", "doubao"];
+      : ["claude", "codex", "agy", "hermes", "doubao"];
   const agent = {
     type: "string",
     enum: agentIds,
@@ -37,7 +37,7 @@ export function registerTools(
   } as const;
   const setupAgent = {
     type: "string",
-    enum: ["claude", "codex", "agy"],
+    enum: ["claude", "codex", "agy", "hermes"],
     required: true,
   } as const;
   const optionalSkills = { type: "array", items: { type: "string" } } as const;

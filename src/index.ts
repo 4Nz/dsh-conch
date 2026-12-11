@@ -15,6 +15,8 @@ import { createCodexAdapter } from "./adapters/codex/index.js";
 import { createAgyAdapter } from "./adapters/agy/index.js";
 import { createDoubaoAdapter } from "./adapters/doubao/index.js";
 import { resolveAgyCommand } from "./adapters/agy/paths.js";
+import { createHermesAdapter } from "./adapters/hermes/index.js";
+import { resolveHermesCommand } from "./adapters/hermes/paths.js";
 import { createAgyBridgeService } from "./services/agy-bridge.js";
 import { createAgyBridgeRoutes } from "./services/agy-bridge-http.js";
 import { createDshScheduler } from "./services/scheduler.js";
@@ -261,6 +263,10 @@ function startFullRuntime(
     const resolved = resolveAgyCommand({ cliArgs: args });
     return { command: resolved.command, args: resolved.args };
   });
+  const hermesRunner = createResolvedRunner((args) => {
+    const resolved = resolveHermesCommand({ cliArgs: args });
+    return { command: resolved.command, args: resolved.args };
+  });
   const listClaudeAgents = createClaudeAgentList(claudeRunner);
   let claudeAdapter!: ReturnType<typeof createClaudeAdapter>;
   const channel = createClaudeChannelService({
@@ -279,6 +285,7 @@ function startFullRuntime(
   });
   claudeAdapter = createClaudeAdapter({ channel, listAgents: listClaudeAgents });
   const agy = createAgyAdapter({ bridge: agyBridge, runner: agyRunner });
+  const hermes = createHermesAdapter({ runner: hermesRunner });
   let teamBootstrap!: ReturnType<typeof createTeamRelayBootstrap>;
   const doubaoAdapter = createDoubaoAdapter({
     sessions: store.doubaoSessions,
@@ -290,6 +297,7 @@ function startFullRuntime(
     claudeAdapter,
     codex,
     agy,
+    hermes,
     doubaoAdapter,
   ]);
   teamBootstrap = createTeamRelayBootstrap({
@@ -326,6 +334,7 @@ function startFullRuntime(
       codexNpmPrefix = prefix;
     },
     agyRunner,
+    hermesRunner,
     agyBridge,
     agyBridgeCredentials,
     pushServerStatus: () => getPushStatus(),

@@ -70,6 +70,7 @@ export function renderInstallDrawer(ctx: InstallDrawerContext) {
         ["claude", "Claude"],
         ["codex", "Codex"],
         ["agy", "Antigravity"],
+        ["hermes", "Hermes"],
       ],
     ),
     h(
@@ -185,7 +186,7 @@ export function renderInstallDrawer(ctx: InstallDrawerContext) {
         h(
           "p",
           null,
-          `${SETUP_OVERALL[setupReport.overall] ?? setupReport.overall}${setupReport.version ? ` · ${installAgent === "claude" ? "Claude Code" : installAgent === "agy" ? "Antigravity" : "Codex"} ${setupReport.version}` : ""}`,
+          `${SETUP_OVERALL[setupReport.overall] ?? setupReport.overall}${setupReport.version ? ` · ${installAgent === "claude" ? "Claude Code" : installAgent === "agy" ? "Antigravity" : installAgent === "hermes" ? "Hermes" : "Codex"} ${setupReport.version}` : ""}`,
         ),
       ),
     installAgent === "agy" &&
@@ -214,6 +215,17 @@ export function renderInstallDrawer(ctx: InstallDrawerContext) {
           alt: "在 Antigravity 的 Automations 面板开启 DSH Agent Relay Bridge 开关示意图",
           className: "setup-guide-img",
         }),
+      ),
+    installAgent === "hermes" &&
+      h(
+        "div",
+        { className: "notice small setup-guide", "data-dsh-part": "hermes-headless-guide" },
+        h("strong", null, "Hermes 采用无头后台接入，无需打开会话"),
+        h(
+          "p",
+          { className: "muted small" },
+          "完成本页「安装 / 修复」后，会将 dsh-notify、create-agent-notify 及勾选的接力 Skill 写入 Hermes 的 skills 目录。订阅进度直接只读 state.db，消息续接与新建任务直接经无头 hermes CLI 后台执行，无需开启桌面端、终端会话或 Sidecar。",
+        ),
       ),
     installAgent === "codex" &&
       (() => {
@@ -267,7 +279,9 @@ export function renderInstallDrawer(ctx: InstallDrawerContext) {
           ? "为 Claude 一次配好接入：通知 Skill 与 create-agent-notify（创建和安装 Agent 接力 Skill）默认必装；另含 channel（把消息送进开在终端里的会话）。已正常的项不会改动，修改前自动备份。"
           : installAgent === "agy"
             ? "为 Antigravity 一次配好接入（兼容 macOS 与 Windows）：通知 Skill 与 create-agent-notify 默认必装，写入 ~/.gemini/config/skills；同时写入桌面桥接 Sidecar 配置。已正常的项不会改动，修改前自动备份。"
-            : "为 Codex 一次配好接入：通知 Skill 与 create-agent-notify（创建和安装 Agent 接力 Skill）默认必装；若仅装了 Codex Desktop、缺少独立 CLI，首次安装默认执行 npm install -g @openai/codex；Windows 上若 PowerShell 策略拦截 codex.ps1，会自动备份移除 .ps1 以解析到 codex.cmd。订阅可选择已有桌面或 CLI 会话，不需要 channel。已正常的项不会改动，修改前自动备份。",
+            : installAgent === "hermes"
+              ? "为 Hermes 一次配好无头接入：通知 Skill 与 create-agent-notify 默认必装，写入 $HERMES_HOME/skills（macOS/Linux 默认 ~/.hermes/skills，Windows 默认 %LOCALAPPDATA%\\hermes\\skills）。订阅、主动通知、无头续接与后台新建均不依赖打开会话，不需要 channel 或 Sidecar。已正常的项不会改动，修改前自动备份。"
+              : "为 Codex 一次配好接入：通知 Skill 与 create-agent-notify（创建和安装 Agent 接力 Skill）默认必装；若仅装了 Codex Desktop、缺少独立 CLI，首次安装默认执行 npm install -g @openai/codex；Windows 上若 PowerShell 策略拦截 codex.ps1，会自动备份移除 .ps1 以解析到 codex.cmd。订阅可选择已有桌面或 CLI 会话，不需要 channel。已正常的项不会改动，修改前自动备份。",
       ),
       h(
         "p",

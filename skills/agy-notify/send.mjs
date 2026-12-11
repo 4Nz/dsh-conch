@@ -5,11 +5,27 @@ import { homedir } from 'node:os';
 import { basename, dirname, isAbsolute, join, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
-const targetAgent = { 'claude-notify': 'claude', 'codex-notify': 'codex', 'agy-notify': 'agy', 'doubao-notify': 'doubao' }[basename(dirname(fileURLToPath(import.meta.url)))];
-const sessionId = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const targetAgent = {
+  'claude-notify': 'claude',
+  'codex-notify': 'codex',
+  'agy-notify': 'agy',
+  'hermes-notify': 'hermes',
+  'doubao-notify': 'doubao',
+}[basename(dirname(fileURLToPath(import.meta.url)))];
+const uuidSessionId = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const hermesSessionId = /^[A-Za-z0-9][A-Za-z0-9_-]{5,127}$/;
 const doubaoSessionId = /^[A-Za-z0-9_-]{6,64}$/;
-const validTargetSessionId = value =>
-  typeof value === 'string' && (targetAgent === 'doubao' ? doubaoSessionId.test(value) : sessionId.test(value));
+
+export function isValidSessionId(agent, id) {
+  if (typeof id !== 'string') return false;
+  if (agent === 'hermes') return hermesSessionId.test(id);
+  if (agent === 'doubao') return doubaoSessionId.test(id);
+  return uuidSessionId.test(id);
+}
+
+function normalizeSessionId(agent, id) {
+  return agent === 'hermes' || agent === 'doubao' ? id : id.toLowerCase();
+}
 
 export async function readStdinText({ stream = process.stdin, maxBytes = 64 * 1024, timeoutMs = 15000 } = {}) {
   if (stream.isTTY) throw new Error('使用 --stdin 时必须通过管道或 heredoc 传入正文，不能交互式等待终端输入');
@@ -66,16 +82,17 @@ export function resolveSource(input = {}, env = process.env) {
     const thread = env.CODEX_THREAD_ID?.trim(), session = env.CODEX_SESSION_ID?.trim();
     const claude = env.CLAUDE_CODE_SESSION_ID?.trim();
     const agy = env.ANTIGRAVITY_CONVERSATION_ID?.trim();
-    const sources = [Boolean(thread || session), Boolean(claude), Boolean(agy)].filter(Boolean).length;
+    const hermes = env.HERMES_SESSION_ID?.trim();
+    const sources = [Boolean(thread || session), Boolean(claude), Boolean(agy), Boolean(hermes)].filter(Boolean).length;
     if ((thread && session && thread.toLowerCase() !== session.toLowerCase()) || sources > 1)
       throw new Error('来源会话环境冲突，请用 --source-agent 与 --source-session-id 指定已核实的当前会话');
-    id = thread || session || claude || agy;
+    id = thread || session || claude || agy || hermes;
     if (!id) return null;
-    agent = thread || session ? 'codex' : claude ? 'claude' : 'agy';
+    agent = thread || session ? 'codex' : claude ? 'claude' : agy ? 'agy' : 'hermes';
   }
-  if (!['codex', 'claude', 'agy'].includes(agent) || typeof id !== 'string' || !sessionId.test(id))
-    throw new Error('来源必须同时提供 Agent（codex/claude/agy）与真实会话 UUID');
-  return { agent, session_id: id.toLowerCase() };
+  if (!['codex', 'claude', 'agy', 'hermes'].includes(agent) || !isValidSessionId(agent, id))
+    throw new Error('来源必须同时提供 Agent（codex/claude/agy/hermes）与真实会话 ID');
+  return { agent, session_id: normalizeSessionId(agent, id) };
 }
 
 export function withSource(content, source, requestId) {
@@ -95,7 +112,7 @@ function configPath(env, home) {
 }
 
 export async function sendMessage(input, { env = process.env, home = homedir() } = {}) {
-  if (!targetAgent) throw new Error('请保留 claude-notify、codex-notify、agy-notify 或 doubao-notify 的 Skill 目录名');
+  if (!targetAgent) throw new Error('请保留 claude-notify、codex-notify、agy-notify、hermes-notify 或 doubao-notify 的 Skill 目录名');
   const resolving = input?.resolve === true;
   if (resolving && (typeof input.session_name !== 'string' || !input.session_name.trim() || input.session_name.length > 500))
     throw new Error('查找必须提供会话名称');
@@ -109,11 +126,13 @@ export async function sendMessage(input, { env = process.env, home = homedir() }
     throw new Error('仅 doubao-notify 支持 --deep-think 深度思考开关');
   if ((query || resolving) && input.deep_think !== undefined)
     throw new Error('查询不接受 --deep-think 参数');
-  if (!query && !resolving && (!validTargetSessionId(input.external_session_id)
+  if (!query && !resolving && (!isValidSessionId(targetAgent, input.external_session_id)
     || typeof input.content !== 'string' || !input.content.trim() || input.content.length > 2000))
     throw new Error(targetAgent === 'doubao'
       ? '必须提供本插件创建的豆包会话 ID 和 1～2000 字符的正文'
-      : '必须提供真实目标会话 UUID 和 1～2000 字符的正文');
+      : targetAgent === 'hermes'
+        ? '必须提供真实目标会话 ID 和 1～2000 字符的正文'
+        : '必须提供真实目标会话 UUID 和 1～2000 字符的正文');
   if ((query || resolving) && (input.source_agent !== undefined || input.source_session_id !== undefined || input.omit_source !== undefined))
     throw new Error('查询不接受来源参数，不发送消息');
   if (targetAgent === 'doubao' && (input.source_agent !== undefined || input.source_session_id !== undefined))
@@ -168,7 +187,7 @@ export async function sendMessage(input, { env = process.env, home = homedir() }
     const clean = value => typeof value === 'string' ? value.replaceAll(config.token, '[已隐藏]') : null;
     return { agent: result.agent, external_session_id: result.external_session_id, message_id: result.message_id,
       delivery_status: result.delivery_status, observed_at: result.observed_at,
-      ...(targetAgent === 'doubao' && validTargetSessionId(result.external_session_id)
+      ...(targetAgent === 'doubao' && isValidSessionId('doubao', result.external_session_id)
         ? { view_url: `https://www.doubao.com/chat/${result.external_session_id}` }
         : {}),
       progress: { status: p.status, turn_id: p.turn_id ?? null, reply: clean(p.reply), truncated: p.truncated === true, note: clean(p.note) },
@@ -176,7 +195,7 @@ export async function sendMessage(input, { env = process.env, home = homedir() }
   }
   if (resolving) {
     if (result.agent !== targetAgent || !['unique', 'ambiguous', 'not_found', 'incomplete'].includes(result.status)
-      || !Array.isArray(result.candidates) || result.candidates.some(item => !item || !validTargetSessionId(item.id))
+      || !Array.isArray(result.candidates) || result.candidates.some(item => !item || !isValidSessionId(targetAgent, item.id))
       || (result.status === 'unique' && result.candidates.length !== 1))
       throw new Error('查找响应无法确认目标；不要猜测会话 ID');
     return { agent: targetAgent, status: result.status, candidates: result.candidates.map(item => ({

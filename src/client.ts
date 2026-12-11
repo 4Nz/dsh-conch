@@ -675,6 +675,7 @@ export function AgentRelayPanel({ rpc, openSession }: PanelProps) {
             ["claude", "Claude"],
             ["codex", "Codex"],
             ["agy", "Antigravity"],
+            ["hermes", "Hermes"],
           ],
         ),
         filterSelect(
