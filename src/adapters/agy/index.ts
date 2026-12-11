@@ -9,7 +9,6 @@ import { setTimeout as sleep } from "node:timers/promises";
 import { AdapterError } from "../types.js";
 import type {
   AgentAdapter,
-  AgyCliDeliveryMode,
   RunPromptResult,
   RuntimeStatus,
   SendResult,
@@ -25,7 +24,6 @@ import {
   type CliPresenceChecker,
   type CliSessionPresence,
 } from "./cli-presence.js";
-import { createAgyRexDeliverer, type AgyRexDeliverer } from "./rex.js";
 import {
   resolveAgyCommand,
   resolveAgyConfigDir,
@@ -55,11 +53,9 @@ export interface AgyAdapterOptions {
   configDir?: string;
   runner?: ClaudeRunner;
   presence?: CliPresenceChecker;
-  rex?: AgyRexDeliverer;
   bridge?: Pick<AgyBridgeService, "isOnline" | "getConversation" | "sendMessage"> &
     Partial<Pick<AgyBridgeService, "createConversation">>;
   acceptTimeoutMs?: number;
-  rexAcceptTimeoutMs?: number;
   pollIntervalMs?: number;
 }
 
@@ -159,9 +155,7 @@ export function createAgyAdapter(options: AgyAdapterOptions = {}): AgentAdapter 
   const configDir = options.configDir ?? resolveAgyConfigDir({ env, homeDir, platform });
   const surfaces = resolveAgyDataDirs({ env, homeDir, platform, dataDirs: options.dataDirs });
   const presenceChecker = options.presence ?? createCliPresenceChecker({ platform });
-  const rexDeliverer = options.rex ?? createAgyRexDeliverer({ env, platform, homeDir });
   const acceptTimeoutMs = options.acceptTimeoutMs ?? 35_000;
-  const rexAcceptTimeoutMs = options.rexAcceptTimeoutMs ?? 15_000;
   const pollIntervalMs = options.pollIntervalMs ?? 300;
   const sending = new Map<string, Promise<unknown>>();
 
@@ -527,8 +521,8 @@ export function createAgyAdapter(options: AgyAdapterOptions = {}): AgentAdapter 
         return {
           send_allowed: false,
           send_reason: dbBusy
-            ? `目标 Antigravity CLI 会话正在运行或被终端持有${pidNote}，严禁并发 resume；请等待本轮结束（若运行在 Rex 终端中可显式加 --rex，或先退出原 CLI 终端后再续发）`
-            : `目标 Antigravity CLI 会话正被终端进程持有${pidNote}；Antigravity CLI 当前未运行 Sidecar 桥接，严禁并发执行 agy --conversation resume。若该会话运行在 Rex 终端中，可显式加 --rex 投递，或先退出原 CLI 终端后再续发`,
+            ? `目标 Antigravity CLI 会话正在运行或被终端持有${pidNote}；Antigravity CLI 当前不支持向已打开的终端会话直接推送，严禁并发 resume，请等待本轮结束并退出原 CLI 终端后再续发`
+            : `目标 Antigravity CLI 会话正被终端进程持有${pidNote}；Antigravity CLI 当前未运行 Sidecar 桥接且无官方跨进程推送接口，严禁并发执行 agy --conversation resume，请先退出原 CLI 终端后再续发`,
         };
       }
       const cli = resolveAgyCommand({ env, homeDir, platform });
@@ -546,29 +540,6 @@ export function createAgyAdapter(options: AgyAdapterOptions = {}): AgentAdapter 
     if (summary.status === "CASCADE_RUN_STATUS_RUNNING" || summary.notFullyIdle) return "busy";
     if (summary.status === "CASCADE_RUN_STATUS_IDLE" && !summary.notFullyIdle) return "idle";
     return "unknown";
-  }
-
-  async function waitForTranscriptPrompt(
-    dataDir: string,
-    sessionId: string,
-    baselineStep: number,
-    text: string,
-    timeoutMs: number,
-  ): Promise<string | null> {
-    const deadline = Date.now() + timeoutMs;
-    let lastStatKey = "";
-    while (true) {
-      const files = await findBrainTranscript(dataDir, sessionId).catch(() => null);
-      const statKey = files ? `${files.mtimeMs}:${files.size}` : "";
-      if (statKey && statKey !== lastStatKey) {
-        lastStatKey = statKey;
-        const latest = await loadTranscript(dataDir, sessionId).catch(() => null);
-        const ref = latest ? agyFindPrompt(latest, baselineStep, text) : null;
-        if (ref) return ref;
-      }
-      if (Date.now() >= deadline) return null;
-      await sleep(pollIntervalMs);
-    }
   }
 
   async function resumeExitedCliSession(
@@ -776,12 +747,7 @@ export function createAgyAdapter(options: AgyAdapterOptions = {}): AgentAdapter 
     }
   }
 
-  async function send(
-    sessionId: string,
-    text: string,
-    sendOptions?: { visibleOnly?: boolean; cliDelivery?: AgyCliDeliveryMode },
-  ): Promise<SendResult> {
-    const cliDelivery = sendOptions?.cliDelivery;
+  async function send(sessionId: string, text: string): Promise<SendResult> {
     const located = await locateSession(sessionId);
     const bridgeOnline = options.bridge?.isOnline() === true;
 
@@ -790,12 +756,6 @@ export function createAgyAdapter(options: AgyAdapterOptions = {}): AgentAdapter 
         const live = await options.bridge.getConversation(sessionId);
         if (!live || !live.found) return { status: "rejected", reason: "外部会话不存在" };
         if (live.archived) return { status: "rejected", reason: "外部会话已归档" };
-        if (cliDelivery === "rex") {
-          return {
-            status: "rejected",
-            reason: "--rex 仅用于已打开的 Antigravity CLI 终端会话；当前目标为桌面/IDE 会话，请去掉 --rex 后发送",
-          };
-        }
         const sent = await options.bridge.sendMessage(sessionId, text);
         if (sent.status === "sent") return { status: "sent", external_ref: "agy-after:-1" };
         return sent;
@@ -811,12 +771,6 @@ export function createAgyAdapter(options: AgyAdapterOptions = {}): AgentAdapter 
 
     // 桌面与 IDE 会话保持原有 Sidecar agentapi send-message 投递路径不变。
     if (located.surface !== "antigravity-cli") {
-      if (cliDelivery === "rex") {
-        return {
-          status: "rejected",
-          reason: "--rex 仅用于已打开的 Antigravity CLI 终端会话；当前目标为桌面/IDE 会话，请去掉 --rex 后发送",
-        };
-      }
       if (!bridgeOnline || !options.bridge) {
         return { status: "rejected", reason: BRIDGE_OFFLINE_NOTE };
       }
@@ -842,56 +796,11 @@ export function createAgyAdapter(options: AgyAdapterOptions = {}): AgentAdapter 
     }
 
     if (presence.state === "held" || busy) {
-      if (cliDelivery !== "rex") {
-        return {
-          status: "rejected",
-          reason: busy
-            ? `目标 Antigravity CLI 会话正被终端进程持有且正在运行中${pidNote}，严禁并发 resume；请等待本轮结束后再试（若运行在 Rex 终端中可显式加 --rex，或先退出原 CLI 终端后再续发）`
-            : `目标 Antigravity CLI 会话正被终端进程持有${pidNote}；Antigravity CLI 当前未运行 Sidecar 桥接，严禁并发执行 agy --conversation resume。若该会话运行在 Rex 终端中，可显式加 --rex 尝试投递到原终端，或先退出原 CLI 终端后再续发`,
-        };
-      }
-
-      if (busy) {
-        return {
-          status: "rejected",
-          reason: `目标 Antigravity CLI 会话正在运行中${pidNote}，为避免打断执行或误触交互弹窗，已拒绝通过 --rex 注入输入；请等待其回到空闲输入提示符后再试`,
-        };
-      }
-      if (presence.holderPids.length === 0) {
-        return {
-          status: "rejected",
-          reason:
-            "检测到目标 Antigravity CLI 会话处于持有状态，但未能获取持有进程 PID，无法安全匹配唯一 Rex 终端面板；严禁并发 resume，请先退出原 CLI 终端后再续发",
-        };
-      }
-
-      const rexOutcome = await rexDeliverer.deliver({
-        holderPids: presence.holderPids,
-        text,
-      });
-      if (rexOutcome.status !== "injected") {
-        return rexOutcome;
-      }
-
-      const ref = await waitForTranscriptPrompt(
-        located.dataDir,
-        sessionId,
-        baselineStep,
-        text,
-        rexAcceptTimeoutMs,
-      );
-      if (ref) return { status: "sent", external_ref: ref };
-      return {
-        status: "unknown",
-        error: `已向 Rex 终端面板（${rexOutcome.blockId}）注入消息，但在超时内未在 Antigravity CLI 会话记录中确认落盘，结果未知；请核对原终端后再决定，不要更换 request_id 重发`,
-      };
-    }
-
-    if (cliDelivery === "rex") {
       return {
         status: "rejected",
-        reason:
-          "目标 Antigravity CLI 会话已退出（未被终端持有），无需也不能通过 --rex 向运行中的终端注入；请去掉 --rex 后重新发送以通过 agy --conversation 续发原会话",
+        reason: busy
+          ? `目标 Antigravity CLI 会话正被终端进程持有且正在运行中${pidNote}；Antigravity CLI 当前未运行 Sidecar 桥接且无官方跨进程推送接口，严禁并发 resume，请等待本轮结束并退出原 CLI 终端后再续发`
+          : `目标 Antigravity CLI 会话正被终端进程持有${pidNote}；Antigravity CLI 当前未运行 Sidecar 桥接且无官方跨进程推送接口，严禁并发执行 agy --conversation resume，请先退出原 CLI 终端后再续发`,
       };
     }
 
@@ -1156,7 +1065,7 @@ export function createAgyAdapter(options: AgyAdapterOptions = {}): AgentAdapter 
             ? "运行状态来自在线 Antigravity 桌面桥接 Sidecar。"
             : surface === "antigravity-cli"
               ? cliPresence?.state === "held"
-                ? `当前 Antigravity CLI 会话正被终端进程持有${formatHolderPids(cliPresence.holderPids)}；默认禁止并发 resume，若运行在 Rex 中可显式使用 --rex，或退出终端后直接续发。`
+                ? `当前 Antigravity CLI 会话正被终端进程持有${formatHolderPids(cliPresence.holderPids)}；Antigravity CLI 暂不支持向已打开终端会话推送且禁止并发 resume，需先退出终端后再续发。`
                 : cliPresence?.state === "unknown"
                   ? `无法确认 Antigravity CLI 会话锁状态（${cliPresence.detail ?? "锁检查失败"}）；为避免并发 resume 默认拒绝发送。`
                   : "当前 Antigravity CLI 会话已退出，可通过 agy --conversation 续发原会话；历史进展来自本地 transcript.jsonl。"
@@ -1231,13 +1140,13 @@ export function createAgyAdapter(options: AgyAdapterOptions = {}): AgentAdapter 
       return outcome;
     },
 
-    async sendMessage(sessionId, text, sendOptions) {
+    async sendMessage(sessionId, text) {
       checkId(sessionId);
       if (typeof text !== "string" || !text.trim()) {
         throw new AdapterError("invalid_input", "消息内容不能为空");
       }
       const previous = sending.get(sessionId) ?? Promise.resolve();
-      const current = previous.then(() => send(sessionId, text, sendOptions));
+      const current = previous.then(() => send(sessionId, text));
       const settled = current.catch(() => undefined);
       sending.set(sessionId, settled);
       void settled.then(() => {

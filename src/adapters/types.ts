@@ -83,7 +83,6 @@ export type SendResult =
   | { status: "unknown"; error: string };
 // 在桌面端新建可见会话并提交首条消息的结果；仅 rejected 表示未派发创建，可安全回退到离线 CLI。
 export type StartVisibleSessionDelivery = "auto" | "queue";
-export type AgyCliDeliveryMode = "rex";
 export type StartVisibleSessionResult =
   | {
       status: "started";
@@ -141,12 +140,7 @@ export interface AgentAdapter {
   sendMessage(
     sessionId: string,
     text: string,
-    options?: {
-      visibleOnly?: boolean;
-      deepThink?: boolean;
-      messageId?: string;
-      cliDelivery?: AgyCliDeliveryMode;
-    },
+    options?: { visibleOnly?: boolean; deepThink?: boolean; messageId?: string },
   ): Promise<SendResult>;
   runPrompt(
     text: string,

@@ -221,8 +221,8 @@ test('进度入口只读查询已发送请求，不调用订阅检查或重新�
   assert.equal((await routes[MESSAGE_PROGRESS_PATH](request({ request_id: 'missing' }))).status, 404);
 });
 
-test('agy-notify --rex 仅允许 agy 发送并透传 cli_delivery，复用原 request_id 防重与只读查询', async t => {
-  const root = mkdtempSync(join(tmpdir(), 'relay-agy-rex-http-'));
+test('agy-notify 经 HTTP 向已有 CLI 会话续发，复用原 request_id 防重与只读状态/进度查询', async t => {
+  const root = mkdtempSync(join(tmpdir(), 'relay-agy-cli-http-'));
   const store = openRelayStore({ dataDir: root });
   t.after(() => { store.close(); rmSync(root, { recursive: true, force: true }); });
   const adapterCalls = [];
@@ -232,7 +232,7 @@ test('agy-notify --rex 仅允许 agy 发送并透传 cli_delivery，复用原 re
       get: (name) => ({
         agent: name,
         capabilities: () => ({ sendMessage: true }),
-        snapshot: async () => ({ closed: false, held: true }),
+        snapshot: async () => ({ closed: false, held: false }),
         sendMessage: async (sid, text, opts) => {
           adapterCalls.push({ name, sid, text, opts });
           return { status: 'sent', external_ref: 'agy:5' };
@@ -269,55 +269,34 @@ test('agy-notify --rex 仅允许 agy 发送并透传 cli_delivery，复用原 re
   await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
   t.after(() => new Promise(resolve => server.close(resolve)));
 
-  // 非 agy 使用 cli_delivery=rex 时服务端必须返回 400。
-  const badAgent = await routes[MESSAGE_PATH](new Request('http://127.0.0.1/api/agent-relay/messages', {
-    method: 'POST',
-    headers: { Authorization: `Bearer ${'A'.repeat(43)}`, 'Content-Type': 'application/json' },
-    body: JSON.stringify({ agent: 'claude', external_session_id: '11111111-1111-4111-8111-111111111111', request_id: 'bad-1', content: '测试', cli_delivery: 'rex' }),
-  }));
-  assert.equal(badAgent.status, 400);
-
   const config = join(root, 'client.json');
   writeFileSync(config, JSON.stringify({
     endpoint: `http://127.0.0.1:${server.address().port}/api/agent-relay/notifications`,
     token: 'A'.repeat(43),
   }));
   const agyScript = fileURLToPath(new URL('../../skills/agy-notify/send.mjs', import.meta.url));
-  const claudeScript = fileURLToPath(new URL('../../skills/claude-notify/send.mjs', import.meta.url));
-  const runScript = (script, args) => promisify(execFile)(process.execPath, [script, ...args], {
+  const runScript = (args) => promisify(execFile)(process.execPath, [agyScript, ...args], {
     env: { ...process.env, DSH_AGENT_RELAY_CONFIG: config, CODEX_THREAD_ID: '', CODEX_SESSION_ID: '', CLAUDE_CODE_SESSION_ID: '', ANTIGRAVITY_CONVERSATION_ID: '', HERMES_SESSION_ID: '' },
   });
 
-  // 非 agy 脚本拒绝 --rex，查询也拒绝 --rex。
-  await assert.rejects(
-    runScript(claudeScript, ['--external-session-id', '11111111-1111-4111-8111-111111111111', '--request-id', 'r-claude', '--content', '测试', '--rex']),
-    /仅 agy-notify 支持 --rex/,
-  );
-  await assert.rejects(
-    runScript(agyScript, ['--status', '--request-id', 'r-agy', '--rex']),
-    /查询不接受 --rex/,
-  );
-
-  const sendArgs = ['--external-session-id', '11111111-1111-4111-8111-111111111111', '--request-id', 'r-agy-rex', '--content', '追加到原 CLI', '--rex'];
-  const first = JSON.parse((await runScript(agyScript, sendArgs)).stdout);
+  const sendArgs = ['--external-session-id', '11111111-1111-4111-8111-111111111111', '--request-id', 'r-agy-cli', '--content', '追加到原 CLI'];
+  const first = JSON.parse((await runScript(sendArgs)).stdout);
   assert.equal(first.status, 'sent');
   assert.equal(first.duplicate, false);
-  assert.equal(first.cli_delivery, 'rex');
   assert.equal(first.external_ref, 'agy:5');
   assert.equal(adapterCalls.length, 1);
-  assert.equal(adapterCalls[0].opts.cliDelivery, 'rex');
 
   // 复用原 request_id 重试命中防重，不重复投递。
-  const retry = JSON.parse((await runScript(agyScript, sendArgs)).stdout);
+  const retry = JSON.parse((await runScript(sendArgs)).stdout);
   assert.equal(retry.duplicate, true);
   assert.equal(retry.message_id, first.message_id);
   assert.equal(adapterCalls.length, 1);
 
   // 只读状态与进度查询复用原 request_id。
-  const status = JSON.parse((await runScript(agyScript, ['--status', '--request-id', 'r-agy-rex'])).stdout);
+  const status = JSON.parse((await runScript(['--status', '--request-id', 'r-agy-cli'])).stdout);
   assert.equal(status.status, 'sent');
   assert.equal(status.external_ref, 'agy:5');
-  const progress = JSON.parse((await runScript(agyScript, ['--progress', '--request-id', 'r-agy-rex'])).stdout);
+  const progress = JSON.parse((await runScript(['--progress', '--request-id', 'r-agy-cli'])).stdout);
   assert.equal(progress.progress.status, 'completed');
   assert.equal(progress.progress.reply, 'CLI 原会话已完成');
 });

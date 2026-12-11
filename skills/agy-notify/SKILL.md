@@ -10,7 +10,7 @@ description: 将用户授权的消息、任务交接或结果回传给 Google An
 - 向已有 **Antigravity 桌面/IDE 会话** 投递：沿用桌面桥接，需在 Antigravity 的 Automations 面板启用 `DSH Agent Relay Bridge`。
 - 向已有 **Antigravity CLI 会话** 投递：按真实会话 ID 路由，并通过 `presence/<session_id>.lock` 与摘要库区分**在线持有**与**已退出**状态：
   - **已退出的 CLI 会话**：直接由服务端调用 `agy --conversation <session_id> --output-format stream-json -p` 在原会话续发并校验原会话 ID。
-  - **已被终端持有的在线 CLI 会话**：Antigravity CLI 当前未运行 Sidecar 桥接，**严禁并发执行 `agy --conversation` resume**；默认拒绝并说明原因。若该 CLI 会话运行在 Rex 终端中且处于空闲提示符，可显式追加 `--rex` 尝试按持有进程 PID 精准匹配唯一 Rex 终端面板投递；若会话正在运行、等待审批/信任弹窗、输入框已有草稿或不在 Rex 终端中，会明确拒绝。
+  - **已被终端持有的在线 CLI 会话**：Antigravity CLI 当前未运行 Sidecar 桥接且无官方跨进程推送接口，**严禁并发执行 `agy --conversation` resume**；会直接返回 `rejected` 并说明持有进程 PID，需先退出原 CLI 终端后再续发（或改用桌面端会话 / `start.mjs` 新建会话）。
 
 ## 确定目标与交接内容
 
@@ -76,7 +76,7 @@ node "<当前 Skill 绝对目录>/start.mjs" --status --request-id "<原任务 I
 **向用户汇报要求（必须附带查看指引）**：无论是新建会话、向已有会话投递还是查询进度，**回复末尾必须附带查看方式**：
 - 桌面可见会话（`visibility: "desktop"`）：告知用户直接在 **Antigravity 桌面端左侧会话列表** 中查看（附 `session_id` 与匹配项目名，取自 `view_hint`）。
 - 离线回退会话（`visibility: "cli"`）：明确提示因 `fallback_reason` 未出现在 Antigravity 桌面端（CLI 与桌面目录隔离），并给出终端打开命令 `cd "<cwd>" && agy --conversation <session_id>`（取自 `cli_command`；启动初期尚无 `session_id` 时说明可通过 `--status` 获取）。
-- 向已有会话发送（`send.mjs`）：桌面/IDE 会话末尾附带去 Antigravity 桌面端侧边栏查看该会话（附目标 `session_id`）的提示；CLI 会话末尾附带终端打开命令 `agy --conversation <session_id>`（或告知在原 Rex 终端中查看）。
+- 向已有会话发送（`send.mjs`）：桌面/IDE 会话末尾附带去 Antigravity 桌面端侧边栏查看该会话（附目标 `session_id`）的提示；CLI 会话末尾附带终端打开命令 `agy --conversation <session_id>`。
 
 同一 request_id、目录、任务、来源与回传目标只启动一次。记录保存在 `$DSH_HOME/agent-relay/background-jobs/agy/`（默认 `~/.dsh/agent-relay/background-jobs/agy/`，Windows 为 `%USERPROFILE%\.dsh\agent-relay\background-jobs\agy\`），终态记录默认保留 30 天后由清理任务自动移除。后台执行使用本机登录和权限配置，不传入跳过权限审批参数。
 
@@ -100,13 +100,9 @@ macOS / Linux 优先通过 `--stdin <<'EOF'` 传入正文，无需创建临时�
 node "<当前 Skill 绝对目录>/send.mjs" --external-session-id "<目标真实会话 ID>" --request-id "<本次请求 ID>" --stdin <<'EOF'
 <任务正文>
 EOF
-# 若目标为运行在 Rex 终端中的已打开 Antigravity CLI 会话，可显式使用 --rex（仅限空闲输入提示符）：
-node "<当前 Skill 绝对目录>/send.mjs" --external-session-id "<目标真实 CLI 会话 ID>" --request-id "<本次请求 ID>" --rex --stdin <<'EOF'
-<任务正文>
-EOF
 ```
 
-脚本固定发送给 Antigravity（`agy`），不接受切换目标 Agent 的参数。Windows PowerShell 使用同样的 Node 参数和双引号路径。`--rex` 为显式可选路径：仅适用于已被 Rex 终端持有的空闲 Antigravity CLI 会话；桌面/IDE 会话与已退出 CLI 会话不接受 `--rex`。
+脚本固定发送给 Antigravity（`agy`），不接受切换目标 Agent 的参数。Windows PowerShell 使用同样的 Node 参数和双引号路径。
 
 ```bash
 node "<当前 Skill 绝对目录>/send.mjs" --status --request-id "<原请求 ID>"
@@ -116,8 +112,8 @@ node "<当前 Skill 绝对目录>/send.mjs" --progress --request-id "<原发送�
 `--progress` 只读原目标的本地 `transcript.jsonl`，返回本次消息对应的回复与轮次状态，不触碰订阅。`observed` 仅表示历史中已观察到本次任务；`not_observed` 不证明未发送。匹配歧义或历史状态不足时返回 `unknown`，不把最近一条旧回复当成本次结果。
 
 - `queued` / `sending`：等待投递或正在发送，按需查询，不代表完成。
-- `sent`：桌面/IDE 会话已通过 Sidecar `agentapi send-message` 提交；已退出 CLI 会话已通过 `agy --conversation` 确认写入原会话；显式 `--rex` 已确认写入原 CLI 会话记录。均不代表模型已完成本轮处理；请结合 `--progress` 查看实际回复。
-- `rejected` / `failed`：向用户报告原因（如桌面桥接 Sidecar 未启用、CLI 会话正被终端持有且未启用 `--rex`/不在 Rex 中/正在运行或等待弹窗、会话已归档）；修复后确需重新提交时，先核对旧请求，再按用户授权使用新 `request_id` 发送。
+- `sent`：桌面/IDE 会话已通过 Sidecar `agentapi send-message` 提交；已退出 CLI 会话已通过 `agy --conversation` 确认写入原会话。均不代表模型已完成本轮处理；请结合 `--progress` 查看实际回复。
+- `rejected` / `failed`：向用户报告原因（如桌面桥接 Sidecar 未启用、CLI 会话正被终端持有、锁状态无法确认、会话已归档）；修复后确需重新提交时，先核对旧请求，再按用户授权使用新 `request_id` 发送。
 - `unknown` 或网络超时：先查询原请求；不要换 ID 重发，也不要宣称未送达。
 
 ## 凭证与接入
@@ -128,4 +124,4 @@ node "<当前 Skill 绝对目录>/send.mjs" --progress --request-id "<原发送�
 2. `DSH_HOME/agent-relay/notification-client.json`；
 3. 当前用户主目录下的 `.dsh/agent-relay/notification-client.json`（macOS 默认 `~/.dsh/agent-relay/notification-client.json`；Windows 默认 `%USERPROFILE%\.dsh\agent-relay\notification-client.json`）。
 
-配置由 DSH「前置安装接入」生成。若执行环境受沙箱限制返回 `EPERM` / `EACCES`，按当前工具流程申请本机回环访问权限后复用原 `request_id` 重试。向 Antigravity 桌面/IDE 会话发送要求桌面桥接 Sidecar 在线；向已退出的 Antigravity CLI 会话发送要求本机安装 `agy` CLI；向已打开的 Antigravity CLI 会话严禁并发 resume，需显式 `--rex`（且目标运行在空闲 Rex 终端中）或先退出原终端后再续发。
+配置由 DSH「前置安装接入」生成。若执行环境受沙箱限制返回 `EPERM` / `EACCES`，按当前工具流程申请本机回环访问权限后复用原 `request_id` 重试。向 Antigravity 桌面/IDE 会话发送要求桌面桥接 Sidecar 在线；向已退出的 Antigravity CLI 会话发送要求本机安装 `agy` CLI；已被终端持有的在线 Antigravity CLI 会话严禁并发 resume，需先退出原终端后再续发。

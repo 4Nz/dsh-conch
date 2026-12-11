@@ -100,11 +100,6 @@ export function registerTools(
           type: "boolean",
           description: "仅 doubao 支持；是否开启深度思考，默认关闭",
         },
-        cli_delivery: {
-          type: "string",
-          enum: ["rex"],
-          description: "仅 agy 支持；显式通过 Rex 终端向已打开的 Antigravity CLI 会话投递",
-        },
         subscription_id: { type: "string" },
         subscribe_after_send: { type: "boolean" },
         dsh_session_id: { type: "string" },

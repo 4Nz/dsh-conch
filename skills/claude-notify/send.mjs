@@ -126,12 +126,6 @@ export async function sendMessage(input, { env = process.env, home = homedir() }
     throw new Error('仅 doubao-notify 支持 --deep-think 深度思考开关');
   if ((query || resolving) && input.deep_think !== undefined)
     throw new Error('查询不接受 --deep-think 参数');
-  if (input.rex !== undefined && typeof input.rex !== 'boolean')
-    throw new Error('rex 必须为布尔值');
-  if (input.rex === true && targetAgent !== 'agy')
-    throw new Error('仅 agy-notify 支持 --rex 终端投递');
-  if ((query || resolving) && input.rex !== undefined)
-    throw new Error('查询不接受 --rex 参数');
   if (!query && !resolving && (!isValidSessionId(targetAgent, input.external_session_id)
     || typeof input.content !== 'string' || !input.content.trim() || input.content.length > 2000))
     throw new Error(targetAgent === 'doubao'
@@ -162,7 +156,6 @@ export async function sendMessage(input, { env = process.env, home = homedir() }
   const body = resolving ? { agent: targetAgent, session_name: input.session_name } : query ? { request_id: input.request_id } : {
     agent: targetAgent, external_session_id: input.external_session_id, request_id: input.request_id, content,
     ...(input.deep_think === true ? { deep_think: true } : {}),
-    ...(input.rex === true ? { cli_delivery: 'rex' } : {}),
   };
   let response;
   try {
@@ -223,7 +216,6 @@ export async function sendMessage(input, { env = process.env, home = homedir() }
       view_url: `https://www.doubao.com/chat/${input.external_session_id}`,
       view_hint: `已在豆包原会话继续发送消息，可在豆包网页或客户端查看：https://www.doubao.com/chat/${input.external_session_id}`,
     } : {}),
-    ...(!query && targetAgent === 'agy' && input.rex === true ? { cli_delivery: 'rex' } : {}),
     ...(typeof result.external_ref === 'string' ? { external_ref: result.external_ref } : {}),
     ...(typeof result.error === 'string' ? { error: result.error.replaceAll(config.token, '[已隐藏]') } : {}),
     ...(typeof result.acked_at === 'number' ? { acked_at: result.acked_at } : {}),
@@ -247,7 +239,6 @@ if (process.argv[1] && (import.meta.url === pathToFileURL(resolve(process.argv[1
       if (key === 'resolve') { input.resolve = true; continue; }
       if (key === 'omit-source') { input.omit_source = true; continue; }
       if (key === 'deep-think') { input.deep_think = true; continue; }
-      if (key === 'rex') { input.rex = true; continue; }
       if (key === 'stdin') { input.stdin = true; continue; }
       if (!allowed.has(key) || args[i + 1] === undefined) throw new Error('参数无效：发送需 --external-session-id、--request-id 和正文（--stdin、--content 或 --content-file）；查询用 --status --request-id');
       input[key.replaceAll('-', '_')] = args[++i];
