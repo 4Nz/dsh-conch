@@ -4,7 +4,7 @@
 
 如果你只是安装和使用插件，按下面顺序即可：
 
-1. 确认 Node.js 24 或更高版本、DSH `>=0.2.0 <0.3.0`，并确认要接入的 Claude 或 Codex 已在本机安装并登录。
+1. 确认 Node.js 24 或更高版本、DSH `>=0.2.0 <0.4.0`，并确认要接入的 Claude 或 Codex 已在本机安装并登录。
 2. 下载同一版本的 `.tgz` 和 `SHA256SUMS`，校验安装包后，通过 DSH 插件管理入口安装、启用并重启宿主。
 3. 在「任务跟踪 → 前置安装接入」选择 Claude 或 Codex，点击「安装 / 修复」。Claude 需要重新打开启用 channel 的会话；Codex 需要保持本机 daemon 可用。
 4. 如果要接收外部 Agent 主动通知，把随包 Skill 安装到 Agent 能扫描的项目目录。凭证由前置安装接入生成，只保存在本机私有目录。
@@ -51,7 +51,7 @@ Codex 正常 unknown 的说明移至 runtime_note，runtime_error 为 null；新
 
 从 0.3.1 起，预编译的插件通过 npm 包 `@nz_in_dva/dsh-conch` 和 GitHub Release `.tgz` 分发。安装时无需编译，Skill 由用户按需安装。运行要求 Node.js >=24；服务端 ESM、浏览器入口为 DSH loader factory，不能用普通 ESM 文件替代。
 
-包声明 DSH 范围 `>=0.2.0 <0.3.0`，Cordis `^4.0.4`；`@deepseek-ai/dsh-tools` 与 `@deepseek-ai/dsh-home-paths` 统一声明在 `peerDependencies`（`>=0.2.0 <0.3.0 || ^0.2.0-rc.1 || ^0.2.1-rc.1 || ^0.2.2-rc.1`），不再放入 `dependencies`，以兼容 DSH Web（`0.2.1-rc.2`）与 DSH Desktop（`0.2.2-rc.5+`）及其插件市场（官方插件管理与 `dshmarket`）的兼容性校验，避免 pnpm 额外安装旧版宿主包造成遮蔽。包内随附 256 KiB 以内的 `assets/plugin-icon.png` 图标以及 `locale/en.json`、`locale/zh.json` 多语言元数据，供桌面版内置插件管理与发现页展示。Claude、Codex、Antigravity 的可执行文件、socket 和用户授权由本机提供，不随包分发。
+包声明 DSH 范围 `>=0.2.0 <0.4.0`，Cordis `^4.0.4`（兼容 `4.2.0`）；`@deepseek-ai/dsh-tools` 与 `@deepseek-ai/dsh-home-paths` 统一声明在 `peerDependencies`（`>=0.2.0 <0.4.0 || ^0.2.0-rc.1 || ^0.2.1-rc.1 || ^0.2.2-rc.1 || ^0.2.3-rc.1 || ^0.3.0-rc.1`），不再放入 `dependencies`，以兼容 DSH Web（`0.2.1-rc.2` / `0.3.0-rc.2`）与 DSH Desktop（`0.2.2-rc.5+` / `0.3.0-rc.2`）及其插件市场（官方插件管理与 `dshmarket`）的兼容性校验，避免 pnpm 额外安装旧版宿主包造成遮蔽。包内随附 256 KiB 以内的 `assets/plugin-icon.png` 图标以及 `locale/en.json`、`locale/zh.json` 多语言元数据，供桌面版内置插件管理与发现页展示。Claude、Codex、Antigravity 的可执行文件、socket 和用户授权由本机提供，不随包分发。
 
 在 DSH 桌面版（Electron `ELECTRON_RUN_AS_NODE=1`）运行时，前置安装接入与外部 CLI 命令解析会自动优先定位桌面版内置独立 Node（`$DSH_PRIMARY_RUNTIME/dependencies/node/...`）或 PATH 中的真实 `node`（跳过依赖宿主变量的 `runtime/bin/node` 包装脚本），不会把 Electron 主程序路径写入 Claude MCP 或 Antigravity Sidecar 配置，并在拉起外部 CLI / 浏览器子进程时剥离 `ELECTRON_RUN_AS_NODE` 标记。
 

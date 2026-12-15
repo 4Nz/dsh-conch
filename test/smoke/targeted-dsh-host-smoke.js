@@ -18,8 +18,9 @@ const external = process.env.CODEX_TEST_THREAD_ID;
 assert.ok(external, '需要真实 CODEX_TEST_THREAD_ID');
 const install = process.env.DSH_INSTALL_ROOT ?? join(homedir(), '.local/lib/node_modules/@deepseek-ai/dsh');
 const repository = fileURLToPath(new URL('../..', import.meta.url));
+const pkg = JSON.parse(readFileSync(join(repository, 'package.json'), 'utf8'));
 const root = realpathSync(mkdtempSync(join(tmpdir(), 'relay-targeted-host-')));
-const home = join(root, 'dsh'), profile = join(home, 'profiles/web'), plugin = join(profile, 'node_modules/dsh-agent-relay');
+const home = join(root, 'dsh'), profile = join(home, 'profiles/web'), plugin = join(profile, 'node_modules', pkg.name);
 const sender = join(process.env.CODEX_HOME ?? join(homedir(), '.codex'), 'skills/dsh-notify/send.mjs');
 assert.equal(readFileSync(sender, 'utf8'), readFileSync(join(repository, 'skills/dsh-notify/send.mjs'), 'utf8'), '已安装脚本应与本次构建一致');
 mkdirSync(plugin, {recursive: true});
@@ -27,8 +28,8 @@ symlinkSync(join(install, 'node_modules/@deepseek-ai'), join(profile, 'node_modu
 for (const name of ['package.json', 'cordis.patch.yml', 'lib', 'skills']) cpSync(join(repository, name), join(plugin, name), {recursive: true});
 const hostVersion = JSON.parse(readFileSync(join(install, 'package.json'))).version;
 writeFileSync(join(profile, 'package.json'), JSON.stringify({name: 'relay-targeted-host-smoke', private: true, type: 'module',
-  dsh: {profile: {bundles: ['@deepseek-ai/dsh-base', '@deepseek-ai/dsh-web-app', 'dsh-agent-relay']}},
-  dependencies: {'@deepseek-ai/dsh-base': hostVersion, '@deepseek-ai/dsh-web-app': hostVersion, 'dsh-agent-relay': '0.1.9'}}));
+  dsh: {profile: {bundles: ['@deepseek-ai/dsh-base', '@deepseek-ai/dsh-web-app', pkg.name]}},
+  dependencies: {'@deepseek-ai/dsh-base': hostVersion, '@deepseek-ai/dsh-web-app': hostVersion, [pkg.name]: pkg.version}}));
 writeFileSync(join(profile, 'cordis.patch.yml'), '[]\n');
 const reserve = createServer(); await new Promise(r => reserve.listen(0, '127.0.0.1', r));
 const port = reserve.address().port; await new Promise(r => reserve.close(r));
