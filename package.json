@@ -41,7 +41,7 @@
   "type": "module",
   "engines": {
     "node": ">=24.0.0",
-    "dsh": ">=0.2.0 <0.3.0"
+    "dsh": ">=0.2.0 <0.4.0"
   },
   "scripts": {
     "skills:install": "node scripts/install-skills.mjs",
@@ -89,13 +89,13 @@
   },
   "peerDependencies": {
     "@deepseek-ai/cordis": "^4.0.4",
-    "@deepseek-ai/dsh-home-paths": ">=0.2.0 <0.3.0 || ^0.2.0-rc.1 || ^0.2.1-rc.1 || ^0.2.2-rc.1",
-    "@deepseek-ai/dsh-tools": ">=0.2.0 <0.3.0 || ^0.2.0-rc.1 || ^0.2.1-rc.1 || ^0.2.2-rc.1"
+    "@deepseek-ai/dsh-home-paths": ">=0.2.0 <0.4.0 || ^0.2.0-rc.1 || ^0.2.1-rc.1 || ^0.2.2-rc.1 || ^0.2.3-rc.1 || ^0.3.0-rc.1",
+    "@deepseek-ai/dsh-tools": ">=0.2.0 <0.4.0 || ^0.2.0-rc.1 || ^0.2.1-rc.1 || ^0.2.2-rc.1 || ^0.2.3-rc.1 || ^0.3.0-rc.1"
   },
   "devDependencies": {
-    "@deepseek-ai/cordis": "^4.0.4",
-    "@deepseek-ai/dsh-home-paths": "0.2.1-rc.2",
-    "@deepseek-ai/dsh-tools": "0.2.1-rc.2",
+    "@deepseek-ai/cordis": "^4.2.0",
+    "@deepseek-ai/dsh-home-paths": "0.3.0-rc.2",
+    "@deepseek-ai/dsh-tools": "0.3.0-rc.2",
     "@types/node": "^24.19.2",
     "@types/react": "^19.3.0",
     "tsdown": "^0.23.7",

@@ -1,5 +1,5 @@
 import type {Context} from '@deepseek-ai/cordis';
-import {defineTool} from '@deepseek-ai/dsh-tools';
+import {defineTool, type ToolDefinition, type ToolRegistry} from '@deepseek-ai/dsh-tools';
 import type {TeamRelayService} from './services/team-relay/index.js';
 import type {TeamDispatcher} from './services/team-relay/dispatch.js';
 import {resolveTeamRelayTargets} from './services/team-relay/policy.js';
@@ -47,13 +47,50 @@ Claude/Codex 需要用户任务所指向的真实绝对工作目录；不能默�
       return 'TeamRelay 无法读取网络搜索分工，请检查配置后再搜索。';
     }
   }
+  // DSH 0.3.x 起系统提示组装与工具目录分离：tools 由作用域的 root ToolRegistry.getAll() 提供。
+  // 在 TeamRelay 作用域安装轻量过滤 root：外部分工时仅从 getAll() 隐藏 web_search，
+  // 保留 get() 以便下方 tools.guard 兜底返回明确的 relay_team_dispatch 引导。
+  const toolsWithRoot = ctx.tools as typeof ctx.tools & { setRoot?: (registry: ToolRegistry) => () => void };
+  if (typeof toolsWithRoot.setRoot === 'function') {
+    const sources: Pick<ToolRegistry, 'get' | 'getAll'>[] = [];
+    const own = new Map<string, ToolDefinition>();
+    toolsWithRoot.setRoot({
+      register(tool) {
+        if (own.has(tool.name)) throw new Error(`Duplicate tool: ${tool.name}`);
+        own.set(tool.name, tool);
+        return () => { if (own.get(tool.name) === tool) own.delete(tool.name); };
+      },
+      include(registry) {
+        sources.push(registry);
+        return () => {
+          const index = sources.indexOf(registry);
+          if (index >= 0) sources.splice(index, 1);
+        };
+      },
+      get(name, scope) {
+        const local = own.get(name);
+        if (local) return local;
+        for (const source of sources) {
+          const found = source.get(name, scope);
+          if (found) return found;
+        }
+        return undefined;
+      },
+      getAll(scope) {
+        const all: ToolDefinition[] = [...own.values()];
+        for (const source of sources) all.push(...source.getAll(scope));
+        return localSearchDenial() ? all.filter((tool) => tool.name !== 'web_search') : all;
+      },
+    });
+  }
   ctx.on('system-prompt/assemble', async (_assembly, _context, next) => {
     const assembly = await next();
     if (!localSearchDenial()) return assembly;
-    // 先从本次模型请求移除不可用入口，执行检查兜住仍发送旧工具名的请求。
+    // 0.2.x 的 assembly 含 tools，0.3.x 已移交工具目录；此处双向兼容并同步移除 tool:web_search 引导段。
+    const legacy = assembly as typeof assembly & { tools?: readonly { name: string }[] };
     return {
       ...assembly,
-      tools: assembly.tools.filter(tool => tool.name !== 'web_search'),
+      ...(Array.isArray(legacy.tools) ? { tools: legacy.tools.filter(tool => tool.name !== 'web_search') } : {}),
       sections: assembly.sections.filter(section => section.name !== 'tool:web_search'),
     };
   });

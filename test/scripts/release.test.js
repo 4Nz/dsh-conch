@@ -1,5 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import { validatePackage } from "../../scripts/release.mjs";
 
 const pkg = {
@@ -58,5 +59,14 @@ test("发布检查阻止将 @deepseek-ai/dsh-* 放入 dependencies 或锁死单�
   );
   for (const missing of ["assets/plugin-icon.png", "locale/en.json", "locale/zh.json"]) {
     assert.throws(() => validatePackage(pkg, files.filter((f) => f !== missing)), /缺少/);
+  }
+});
+test("package.json 声明同时兼容 DSH 0.2.x 与 0.3.x（含 0.3.0-rc.2）", () => {
+  const manifest = JSON.parse(readFileSync(new URL("../../package.json", import.meta.url), "utf8"));
+  assert.equal(manifest.engines?.dsh, ">=0.2.0 <0.4.0");
+  for (const peer of ["@deepseek-ai/dsh-home-paths", "@deepseek-ai/dsh-tools"]) {
+    const range = manifest.peerDependencies?.[peer] ?? "";
+    assert.match(range, />=0\.2\.0 <0\.4\.0/);
+    assert.match(range, /\^0\.3\.0-rc\.1/);
   }
 });

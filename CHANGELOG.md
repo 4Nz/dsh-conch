@@ -1,5 +1,12 @@
 # 变更记录
 
+## 未发布
+
+- **DSH `0.3.0`（桌面版与浏览器版）兼容适配**：
+  - 将 `engines.dsh` 放宽至 `>=0.2.0 <0.4.0`，同步扩展 `peerDependencies` 中 `@deepseek-ai/dsh-home-paths` 与 `@deepseek-ai/dsh-tools` 兼容范围至覆盖 `0.2.x` 与 `0.3.x`（含 `0.3.0-rc.2`），开发依赖升级至 `0.3.0-rc.2` / `@deepseek-ai/cordis` `4.2.0`。
+  - 适配 DSH `0.3.0` 的 `system-prompt/assemble` 与工具目录分离变更：在 TeamRelay 作用域注册轻量过滤 `ToolRegistry` root，外部分工时从模型工具列表隐藏 `web_search` 并保留 `tools.guard` 兜底提示，同时保持对 `0.2.x` 的向下兼容。
+  - 更新冒烟脚本动态读取当前包名与版本，并在 DSH `0.3.0-rc.2` 与 `0.2.1-rc.2` 双版本隔离宿主验证通过。
+
 ## 0.4.0 - 2026-12-11
 
 - **Hermes Agent 无头接入（合入 #39）**：

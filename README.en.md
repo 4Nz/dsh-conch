@@ -89,7 +89,7 @@ Configure task-type routing under Settings → TeamRelay (Experimental) and star
 ### 1. Requirements and installation
 
 - **Runtime:** Node.js 24 or later; DSH and Claude Code / Codex / Antigravity run on the same machine under the same user account.
-- **Compatibility:** Declared DSH range `>=0.2.0 <0.3.0` (current dependency `0.2.1-rc.2`). Full real-host acceptance across all versions and OSes is ongoing; verify on a dedicated profile first.
+- **Compatibility:** Declared DSH range `>=0.2.0 <0.4.0` (compatible with DSH Desktop and Web `0.2.x` / `0.3.x`, including `0.3.0-rc.2`). Full real-host acceptance across all versions and OSes is ongoing; verify on a dedicated profile first.
 - **Install plugin:** Install and enable the prebuilt `.tgz` package via DSH's plugin manager and restart DSH.
 - **Install DSH skill:** Install the bundled `dsh-agent-relay` skill into the project used by DSH. See the [installation, skill configuration, and upgrade guide](docs/operations/T0-T1-T3-T7-plugin-release.md) (in Chinese) for full details.
 

@@ -6,15 +6,17 @@ import {join,resolve} from 'node:path';
 import {pathToFileURL} from 'node:url';
 import {execFileSync} from 'node:child_process';
 import {setTimeout as delay} from 'node:timers/promises';
+const pkg=JSON.parse(readFileSync(resolve('package.json'),'utf8'));
+const tarballName=`${pkg.name.replace(/^@/,'').replace('/','-')}-${pkg.version}.tgz`;
 const install=process.env.DSH_INSTALL_ROOT??join(homedir(), '.local/lib/node_modules/@deepseek-ai/dsh');
 const root=realpathSync(mkdtempSync(join(tmpdir(),'team-mode-runtime-')));
-const profile=join(root,'profiles/web'),plugin=join(profile,'node_modules/dsh-agent-relay');
+const profile=join(root,'profiles/web'),plugin=join(profile,'node_modules',pkg.name);
 mkdirSync(plugin,{recursive:true});
-execFileSync('tar',['-xzf',resolve('dist/0.1.9/dsh-agent-relay-0.1.9.tgz'),'--strip-components=1','-C',plugin]);
+execFileSync('tar',['-xzf',resolve('dist',pkg.version,tarballName),'--strip-components=1','-C',plugin]);
 symlinkSync(join(install,'node_modules/@deepseek-ai'),join(profile,'node_modules/@deepseek-ai'),'dir');
 writeFileSync(join(profile,'package.json'),JSON.stringify({name:'team-mode-host-smoke',private:true,type:'module',
- dsh:{profile:{bundles:['@deepseek-ai/dsh-base','@deepseek-ai/dsh-web-app','dsh-agent-relay']}},
- dependencies:{'dsh-agent-relay':'0.1.9'}}));
+ dsh:{profile:{bundles:['@deepseek-ai/dsh-base','@deepseek-ai/dsh-web-app',pkg.name]}},
+ dependencies:{[pkg.name]:pkg.version}}));
 writeFileSync(join(profile,'cordis.patch.yml'),'[]\n');
 Object.assign(process.env,{DSH_HOME:root,DSH_AGENT_RELAY_PORT:'0',DSH_TELEMETRY_DISABLED:'1'});
 for(const stream of [process.stdout,process.stderr]){

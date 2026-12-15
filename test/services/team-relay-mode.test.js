@@ -107,3 +107,61 @@ test('Claude 执行器停止信号会结束自己启动的进程，已取消时�
  const timer=setTimeout(()=>controller.abort(),200);
  try{const result=await pending;assert.equal(result.timedOut,true);assert.equal(result.code,null);}finally{clearTimeout(timer);}
 });
+
+test('team-mode 兼容 DSH 0.3.x 工具目录分离（setRoot + 无 tools 的 PromptPresentation）与 0.2.x 旧 assembly', async () => {
+ const { apply } = await import('../../lib/team-mode.js');
+ const preset = defaultTeamRelayPreset();
+ let assembleHandler;
+ let guardHandler;
+ let rootRegistry;
+ const ctx = {
+  teamRelayRuntime: {
+   config: {
+    preset: () => preset,
+    settings: () => ({ revision: 1, preset }),
+    availableTargetIds: () => ['dsh', 'doubao'],
+   },
+   dispatcher: { start: async () => ({}), status: () => ({}) },
+  },
+  systemPrompt: { section() {}, context() {} },
+  on(event, handler) { if (event === 'system-prompt/assemble') assembleHandler = handler; },
+  tools: {
+   register() {},
+   guard(fn) { guardHandler = fn; },
+   setRoot(registry) {
+    rootRegistry = registry;
+    registry.include({
+     get: (name) => ({ name }),
+     getAll: () => [{ name: 'web_search' }, { name: 'relay_team_dispatch' }],
+    });
+    return () => {};
+   },
+  },
+ };
+ apply(ctx);
+ assert.ok(rootRegistry, 'DSH 0.3.x 宿主下应注册 TeamRelay 过滤 root');
+ assert.deepEqual(rootRegistry.getAll().map(t => t.name), ['web_search', 'relay_team_dispatch']);
+ assert.equal(guardHandler({ name: 'web_search' }), undefined);
+ preset.routes[0].preferred = ['doubao'];
+ assert.deepEqual(rootRegistry.getAll().map(t => t.name), ['relay_team_dispatch']);
+ assert.equal(rootRegistry.get('web_search')?.name, 'web_search');
+ assert.match(guardHandler({ name: 'web_search' }), /relay_team_dispatch/);
+ const v03 = await assembleHandler({}, {}, async () => ({
+  sections: [{ name: 'tool:web_search' }, { name: 'agent-relay:team-mode' }],
+  contexts: [],
+  variables: {},
+ }));
+ assert.equal('tools' in v03, false);
+ assert.deepEqual(v03.sections.map(s => s.name), ['agent-relay:team-mode']);
+ const v02 = await assembleHandler({}, {}, async () => ({
+  tools: [{ name: 'web_search' }, { name: 'relay_team_dispatch' }],
+  sections: [{ name: 'tool:web_search' }, { name: 'agent-relay:team-mode' }],
+  contexts: [],
+  variables: {},
+ }));
+ assert.deepEqual(v02.tools.map(t => t.name), ['relay_team_dispatch']);
+ assert.deepEqual(v02.sections.map(s => s.name), ['agent-relay:team-mode']);
+ preset.routes[0].preferred = ['dsh'];
+ assert.deepEqual(rootRegistry.getAll().map(t => t.name), ['web_search', 'relay_team_dispatch']);
+ assert.equal(guardHandler({ name: 'web_search' }), undefined);
+});
