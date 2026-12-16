@@ -1,11 +1,11 @@
 ---
 name: dsh-notify
-description: 外部 Agent 任务完成后向 DSH（默认昵称：大肥鱼）Agent Relay 发送一次结果通知。用户说“完成后通知 DSH”“发给大肥鱼”、需要把 Claude、Codex、Antigravity（默认昵称：哈基米）或 Hermes 的任务结果推送回 DSH，或需要调用 Agent Relay 通知入口时使用；自定义别名见 $DSH_HOME/agent-relay/agent-aliases.json。支持按 DSH 会话名或 ID 定向发送，以及按 request_id 查询通知投递状态；不负责创建订阅或查询外部会话。
+description: 外部 Agent 向 DSH（默认昵称：大肥鱼）Agent Relay 主动发送消息、回复、提问、请求协助或汇报任务结果。用户说“发给大肥鱼”“通知 DSH”“让大肥鱼发过来/查一下”“回复大肥鱼”“完成后通知 DSH”，或在收到 Agent Relay 推送后需要反向联系 DSH、把 Claude、Codex、Antigravity（默认昵称：哈基米）或 Hermes 的进展/结果/请求发回 DSH 时使用；自定义别名见 $DSH_HOME/agent-relay/agent-aliases.json。支持按 DSH 会话名或 ID 定向发送，以及按 request_id 查询通知投递状态；不负责创建订阅或查询外部会话。
 ---
 
 # T2-T3-T7 外部 Agent 消息通知
 
-这个 Skill 供 Claude、Codex、Antigravity（`agy`，默认昵称「哈基米」）、Hermes（`hermes`）以及后续接入的外部 Agent 共用。它把任务结果摘要或用户授权的消息推送到本机 DSH（默认昵称「大肥鱼」）Agent Relay。未指定目标时，由 Relay 按 `(agent, external_session_id)` 创建或复用唯一会话路由、复用原 DSH 接收会话并持久保存事件。Agent 不需要为了发送通知预先创建订阅。若用户提到其他自定义 Agent 昵称，可查阅 `$DSH_HOME/agent-relay/agent-aliases.json`（默认 `~/.dsh/agent-relay/agent-aliases.json`）核对映射。
+这个 Skill 供 Claude、Codex、Antigravity（`agy`，默认昵称「哈基米」）、Hermes（`hermes`）以及后续接入的外部 Agent 共用。它把任务结果摘要、中间进展、提问请求或用户授权的回复消息推送到本机 DSH（默认昵称「大肥鱼」）Agent Relay（通过同目录 `send.mjs` 执行，不是 MCP 工具；收到 Claude channel 消息时调用 `ack` 只确认推送，不会代替本 Skill 向 DSH 发消息）。未指定目标时，由 Relay 按 `(agent, external_session_id)` 创建或复用唯一会话路由、复用原 DSH 接收会话并持久保存事件。Agent 不需要为了发送通知预先创建订阅。若用户提到其他自定义 Agent 昵称，可查阅 `$DSH_HOME/agent-relay/agent-aliases.json`（默认 `~/.dsh/agent-relay/agent-aliases.json`）核对映射。
 
 ## 发送前准备
 
@@ -135,4 +135,4 @@ node "<本 Skill 目录>/send.mjs" --status --request-id "<原请求ID>"
 - Antigravity（`agy`）：使用当前会话环境变量 `ANTIGRAVITY_CONVERSATION_ID` 作为 `external_session_id`；桌面端、IDE 与 `agy` CLI 共用 `~/.gemini/config/skills/dsh-notify`。
 - Hermes（`hermes`）：使用当前会话环境变量 `HERMES_SESSION_ID` 作为 `external_session_id`（非 UUID 格式同样受支持）；采用无头后台模式，不依赖打开桌面端或终端会话，Skill 安装在 `$HERMES_HOME/skills/dsh-notify`。
 
-本 Skill 不创建订阅、不调用 `relay_subscribe`、不调用 `relay_send`，也不通过标题或工作目录查找外部 Agent 会话；DSH 目标会话名只由服务端精确解析。若用户需要关注外部会话进展，交给 DSH 侧 Agent Relay 工具处理；若要从当前 Agent 向指定 Claude / Codex / Antigravity / Hermes 会话转发或接力，可使用已安装的 `claude-notify` / `codex-notify` / `agy-notify` / `hermes-notify`，它们共用本机凭证。
+本 Skill 不创建订阅、不调用 `relay_subscribe`、不调用 `relay_send`，也不通过标题或工作目录查找外部 Agent 会话；DSH 目标会话名只由服务端精确解析。若用户需要关注外部会话进展，交给 DSH 侧 Agent Relay 工具处理；若要从当前 Agent 向指定 Claude / Codex / Antigravity / Hermes 会话（含同 Agent 的其他会话）或豆包转发、接力，可使用已安装的 `claude-notify` / `codex-notify` / `agy-notify` / `hermes-notify` / `doubao-notify`，它们共用本机凭证。

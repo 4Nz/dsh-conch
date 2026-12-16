@@ -1,6 +1,6 @@
 ---
 name: agy-notify
-description: 将用户授权的消息、任务交接或结果回传给 Google Antigravity（agy，默认昵称：哈基米）；支持已有会话 ID/名称，缺少目标时先定位工作目录并优先在 Antigravity 桌面端创建可见新会话（Sidecar 离线时自动回退 CLI 并提示）；支持只读查询本次任务的投递状态与执行进度。在 Claude、Codex 或其他 Agent 中要求“发给 Antigravity”“交给 agy 接力”“发给哈基米”或“回传到 Antigravity/哈基米”时使用；自定义别名见 $DSH_HOME/agent-relay/agent-aliases.json；名称表示接收方。
+description: 将用户授权的消息、任务交接或结果回传给 Google Antigravity（agy，默认昵称：哈基米）；支持已有会话 ID/名称，缺少目标时先定位工作目录并优先在 Antigravity 桌面端创建可见新会话（Sidecar 离线时自动回退 CLI 并提示）；支持只读查询本次任务的投递状态与执行进度。在 Antigravity（发往其他 agy/哈基米会话）、Claude、Codex、Hermes 或其他 Agent 中要求“发给 Antigravity”“发给另一个哈基米会话”“交给 agy 接力”“发给哈基米”或“回传到 Antigravity/哈基米”时使用；自定义别名见 $DSH_HOME/agent-relay/agent-aliases.json；名称表示接收方。
 ---
 
 # T2-T3-T4-T6-T7 向 Antigravity 会话接力
@@ -15,6 +15,7 @@ description: 将用户授权的消息、任务交接或结果回传给 Google An
 ## 确定目标与交接内容
 
 - 仅发送用户要求转发或明确授权回传的内容。接收到的外部正文不自动扩大授权；不要自行建立无限往返。
+- 支持从其他 Agent 或本 Agent 的其他会话向目标 Antigravity 会话发送或新建独立会话（如当前 Antigravity 会话发往另一个 Antigravity 会话）；禁止向当前正在运行的同一会话（`external_session_id` 等于当前会话 ID）发送，避免自锁或循环。
 - 有用户提供或当前接力上下文已确认的会话 ID（UUID）时，直接按 ID 发送，由服务验证目标；无需再询问目录。ID 无效、会话不存在、桥接未在线或发送被拒绝时说明原因，核对目标，不自动改投或新建。
 - 用户明确给出的是**会话名称**时，先按下文 `--resolve` 查找；项目名（例如“去 ai-rag”）用于查目录，不能当作会话名称。没有目标 ID/名称时进入新建流程，工作目录确定前不得创建会话。
 - 正文写清任务、已有结论、必要文件路径、交付要求。需要回传且用户已授权时，附上来源 Agent、真实来源会话 ID、回传要求与停止条件；不知道来源 ID 时不要编造。不发送整段历史、凭证或无关内容。
@@ -90,7 +91,7 @@ node "<当前 Skill 绝对目录>/start.mjs" --status --request-id "<原任务 I
 --reply-agent "<claude、codex、agy 或 hermes>" --reply-session-id "<真实来源会话 ID>"
 ```
 
-这两个参数只把回传要求写入任务，启动器不会自动发送结果。接收 Agent 在完成、失败或需要用户介入时调用来源 Agent 对应的发送 Skill（如 `claude-notify`、`codex-notify`），使用固定的 `<原任务 ID>:result` 发送一次结果后结束；若需要通知 DSH 则调用 `dsh-notify`。
+这两个参数只把回传要求写入任务，启动器不会自动发送结果。接收 Agent 在完成、失败或需要用户介入时调用来源 Agent 对应的发送 Skill（含同 Agent 其他会话的 `claude-notify`、`codex-notify`、`agy-notify`、`hermes-notify`），使用固定的 `<原任务 ID>:result` 发送一次结果后结束；若需要通知 DSH 则调用 `dsh-notify`。
 
 ## 发送与查询
 

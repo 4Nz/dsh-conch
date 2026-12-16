@@ -731,7 +731,7 @@ export function renderInstallDrawer(ctx: InstallDrawerContext) {
                 } else if (!available) {
                   badge = { tone: "idle", text: reason ?? "暂不可用" };
                 } else if (target_agent === installAgent) {
-                  badge = { tone: "idle", text: "当前 Agent" };
+                  badge = { tone: "ok", text: "支持跨会话" };
                 } else if (setupOverview) {
                   if (detected) {
                     badge = {

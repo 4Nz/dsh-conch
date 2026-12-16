@@ -352,3 +352,69 @@ test('agy-notify 经 HTTP 向已有 CLI 会话续发，复用原 request_id 防�
   assert.equal(progress.progress.status, 'completed');
   assert.equal(progress.progress.reply, 'CLI 原会话已完成');
 });
+
+test('双向 notify 支持同 Agent 跨会话发送，但拒绝向当前同一会话自发', async t => {
+  const root = mkdtempSync(join(tmpdir(), 'relay-same-agent-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const received = [];
+  const server = createServer(async (req, res) => {
+    let raw = '';
+    for await (const chunk of req) raw += chunk;
+    received.push({ path: req.url, body: JSON.parse(raw) });
+    res.writeHead(202, { 'Content-Type': 'application/json' });
+    res.end(JSON.stringify({ accepted: true, message_id: 'm-cross', status: 'queued' }));
+  });
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  t.after(() => new Promise(resolve => server.close(resolve)));
+
+  const config = join(root, 'client.json');
+  writeFileSync(config, JSON.stringify({
+    endpoint: `http://127.0.0.1:${server.address().port}/api/agent-relay/notifications`,
+    token: 'B'.repeat(43),
+  }));
+
+  const cases = [
+    { agent: 'claude', envKey: 'CLAUDE_CODE_SESSION_ID', selfId: '11111111-1111-4111-8111-111111111111', selfUpper: '11111111-1111-4111-8111-111111111111'.toUpperCase(), otherId: '22222222-2222-4222-8222-222222222222' },
+    { agent: 'codex', envKey: 'CODEX_THREAD_ID', selfId: '33333333-3333-4333-8333-333333333333', selfUpper: '33333333-3333-4333-8333-333333333333'.toUpperCase(), otherId: '44444444-4444-4444-8444-444444444444' },
+    { agent: 'agy', envKey: 'ANTIGRAVITY_CONVERSATION_ID', selfId: '55555555-5555-4555-8555-555555555555', selfUpper: '55555555-5555-4555-8555-555555555555'.toUpperCase(), otherId: '66666666-6666-4666-8666-666666666666' },
+    { agent: 'hermes', envKey: 'HERMES_SESSION_ID', selfId: '20261216_160000_self01', selfUpper: '20261216_160000_self01', otherId: '20261216_160001_other2' },
+  ];
+
+  const baseEnv = {
+    ...process.env,
+    DSH_AGENT_RELAY_CONFIG: config,
+    CODEX_THREAD_ID: '',
+    CODEX_SESSION_ID: '',
+    CLAUDE_CODE_SESSION_ID: '',
+    ANTIGRAVITY_CONVERSATION_ID: '',
+    HERMES_SESSION_ID: '',
+  };
+
+  for (const item of cases) {
+    const script = fileURLToPath(new URL(`../../skills/${item.agent}-notify/send.mjs`, import.meta.url));
+    const env = { ...baseEnv, [item.envKey]: item.selfId };
+
+    // 发往同 Agent 的另一个会话应成功并携带来源会话。
+    const okOut = JSON.parse((await promisify(execFile)(process.execPath, [
+      script,
+      '--external-session-id', item.otherId,
+      '--request-id', `req-cross-${item.agent}`,
+      '--content', `跨会话协作 ${item.agent}`,
+    ], { env })).stdout);
+    assert.equal(okOut.status, 'queued');
+    assert.deepEqual(okOut.source, { agent: item.agent, session_id: item.selfId });
+
+    // 发往当前同一会话 ID 应本地拦截，不发出 HTTP 请求。
+    const beforeCount = received.length;
+    await assert.rejects(
+      promisify(execFile)(process.execPath, [
+        script,
+        '--external-session-id', item.selfUpper,
+        '--request-id', `req-self-${item.agent}`,
+        '--content', '发给自己',
+      ], { env }),
+      err => /不能向当前正在运行的同一会话发送消息/.test(err.stderr),
+    );
+    assert.equal(received.length, beforeCount);
+  }
+});

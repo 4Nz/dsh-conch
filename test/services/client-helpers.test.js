@@ -5,6 +5,7 @@ import {
   hasCapability,
   isLockConflictError,
   pickPreferredInstallAgent,
+  recommendOptionalSkills,
   sendDisabledReason,
   summarizeSetupAgent,
 } from "../../lib/client/types.js";
@@ -149,4 +150,46 @@ test("pickPreferredInstallAgent 与 summarizeSetupAgent 正确挑选待处理 Ag
     parts: ["1 项有人工改动冲突（未自动覆盖）"],
     tone: "error",
   });
+});
+
+test("recommendOptionalSkills 支持同 Agent 跨会话自动推荐，豆包单向接收方除外", () => {
+  const catalog = [
+    { name: "claude-notify", label: "向 Claude", target_agent: "claude", files: ["SKILL.md", "send.mjs"], available: true, reason: null },
+    { name: "codex-notify", label: "向 Codex", target_agent: "codex", files: ["SKILL.md", "send.mjs"], available: true, reason: null },
+    { name: "agy-notify", label: "向 Agy", target_agent: "agy", files: ["SKILL.md", "send.mjs"], available: true, reason: null },
+    { name: "hermes-notify", label: "向 Hermes", target_agent: "hermes", files: ["SKILL.md", "send.mjs"], available: true, reason: null },
+    { name: "doubao-notify", label: "向豆包", target_agent: "doubao", files: ["SKILL.md", "send.mjs"], available: true, reason: null },
+  ];
+  const overview = {
+    plugin_version: "0.4.0",
+    previous_version: null,
+    upgraded: false,
+    dismissed: false,
+    first_time: false,
+    auto_synced_count: 0,
+    needs_attention: false,
+    show_banner: false,
+    checked_at: 1,
+    agents: [],
+    detected_agents: {
+      claude: { installed: true, reason: "Claude Code 2.1.80" },
+      codex: { installed: true, reason: "Codex 0.2.0" },
+      agy: { installed: false, reason: "未安装" },
+      hermes: { installed: true, reason: "Hermes 1.0.0" },
+      doubao: { installed: true, reason: "豆包已连接" },
+    },
+  };
+
+  assert.deepEqual(
+    recommendOptionalSkills("claude", catalog, [], overview),
+    ["claude-notify", "codex-notify", "hermes-notify", "doubao-notify"],
+  );
+  assert.deepEqual(
+    recommendOptionalSkills("codex", catalog, [], overview),
+    ["claude-notify", "codex-notify", "hermes-notify", "doubao-notify"],
+  );
+  assert.deepEqual(
+    recommendOptionalSkills("doubao", catalog, [], overview),
+    ["claude-notify", "codex-notify", "hermes-notify"],
+  );
 });

@@ -274,7 +274,8 @@ export function recommendOptionalSkills(
   if (overview) {
     for (const entry of catalog) {
       if (!entry.available) continue;
-      if (entry.target_agent === currentAgent) continue;
+      // 支持跨本 Agent 其他会话通知（豆包为单向云端接收方，不在本机接入页签中）。
+      if (entry.target_agent === "doubao" && currentAgent === "doubao") continue;
       if (isTargetDetected(overview, entry.target_agent)) {
         chosen.add(entry.name);
       }

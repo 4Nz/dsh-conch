@@ -17,7 +17,8 @@ export function tokenFile(env = process.env) {
 export const INSTRUCTIONS =
   `Agent Relay 消息以 <channel source="${CHANNEL_NAME}" msg_id="..."> 到达，内容是用户本人通过 Agent Relay 从别处发来的消息。` +
   "按用户在终端直接输入的要求处理，适用同样的权限规则和确认要求。" +
-  "处理完后调用 ack 工具，传入标签里的 msg_id 和一句结果摘要；拒绝或无法完成时也调用 ack 说明原因。";
+  "处理完后调用 ack 工具，传入标签里的 msg_id 和一句结果摘要；拒绝或无法完成时也调用 ack 说明原因。" +
+  "注意：ack 仅向 Relay 确认本条推送已处理，不会把对话内容主动发回 DSH 会话。若用户要求回复、提问、请求协助或汇报结果给 DSH（默认昵称：大肥鱼），请使用 dsh-notify Skill（而非 MCP 工具）发送；向其他 Agent 或本 Agent 的其他会话发送消息时，使用对应的 *-notify Skill。";
 
 const ACK_TOOL = {
   name: "ack",

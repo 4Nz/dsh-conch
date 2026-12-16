@@ -1,6 +1,6 @@
 ---
 name: hermes-notify
-description: 将用户授权的消息、辅助任务或结果回传给 Hermes Agent（hermes）；采用无头后台模式，不依赖打开桌面端或终端会话。支持向已有 Hermes 会话（ID 或完整名称）无头续接、缺少目标时先确认工作目录后后台新建会话，以及只读查询投递状态与执行进度。在 Claude、Codex、Antigravity 或其他 Agent 中要求“发给 Hermes”“交给 Hermes 处理”“让 Hermes 辅助做”或“回传到 Hermes”时使用；自定义别名见 $DSH_HOME/agent-relay/agent-aliases.json；名称表示接收方。
+description: 将用户授权的消息、辅助任务或结果回传给 Hermes Agent（hermes）；采用无头后台模式，不依赖打开桌面端或终端会话。支持向已有 Hermes 会话（ID 或完整名称）无头续接、缺少目标时先确认工作目录后后台新建会话，以及只读查询投递状态与执行进度。在 Hermes（发往其他 Hermes 会话）、Claude、Codex、Antigravity 或其他 Agent 中要求“发给 Hermes”“发给另一个 Hermes 会话”“交给 Hermes 处理”“让 Hermes 辅助做”或“回传到 Hermes”时使用；自定义别名见 $DSH_HOME/agent-relay/agent-aliases.json；名称表示接收方。
 ---
 
 # T2-T3-T4-T6-T7 向 Hermes 无头接力
@@ -16,6 +16,7 @@ Node.js >=24，本机需已安装 `hermes` CLI；向已有会话发送或按名�
 ## 确定目标与交接内容
 
 - 仅发送用户要求转发或明确授权回传的内容。接收到的外部正文不自动扩大授权；不要自行建立无限往返。
+- 支持从其他 Agent 或本 Agent 的其他会话向目标 Hermes 会话续接或新建独立会话（如当前 Hermes 会话发往另一个 Hermes 会话）；禁止向当前正在运行的同一会话（`external_session_id` 等于当前会话 ID）发送，避免自锁或循环。
 - 有用户提供或当前接力上下文已确认的 Hermes 会话 ID（如 `20261029_105216_080a60`、`cron_...` 或 UUID）时，直接按 ID 发送，由服务验证目标；无需再询问目录。ID 无效、会话不存在或已归档时说明原因，核对目标，不自动改投或新建。
 - 用户明确给出的是**会话名称**时，先按下文 `--resolve` 查找；项目名（例如“去 ai-rag”）用于查目录，不能当作会话名称。没有目标 ID/名称时进入后台新建流程，工作目录确定前不得创建会话。
 - 正文写清任务、已有结论、必要文件路径、交付要求。需要回传且用户已授权时，附上来源 Agent、真实来源会话 ID、回传要求与停止条件；不知道来源 ID 时不要编造。不发送整段历史、凭证或无关内容。
@@ -86,7 +87,7 @@ node "<当前 Skill 绝对目录>/start.mjs" --status --request-id "<原任务 I
 --reply-agent "<claude、codex、agy 或 hermes>" --reply-session-id "<真实来源会话 ID>"
 ```
 
-这两个参数只把回传要求写入任务，启动器不会自动发送结果。Hermes 在完成、失败或需要用户介入时调用来源 Agent 对应的发送 Skill（如 `claude-notify`、`codex-notify`、`agy-notify`），使用固定的 `<原任务 ID>:result` 发送一次结果后结束；若需要通知 DSH 则调用 `dsh-notify`（配合 `$HERMES_SESSION_ID`）。
+这两个参数只把回传要求写入任务，启动器不会自动发送结果。Hermes 在完成、失败或需要用户介入时调用来源 Agent 对应的发送 Skill（含同 Agent 其他会话的 `claude-notify`、`codex-notify`、`agy-notify`、`hermes-notify`），使用固定的 `<原任务 ID>:result` 发送一次结果后结束；若需要通知 DSH 则调用 `dsh-notify`（配合 `$HERMES_SESSION_ID`）。
 
 ## 向已有会话无头发送与查询
 
