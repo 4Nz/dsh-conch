@@ -7,12 +7,16 @@ import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { createAgyAdapter } from "../../lib/adapters/agy/index.js";
 import {
+  createCliPresenceChecker,
+  parseLsofPnOutput,
+} from "../../lib/adapters/agy/cli-presence.js";
+import {
   detectAgyDesktopBinary,
   resolveAgyCommand,
   resolveAgySkillsDir,
   uriToFilePath,
 } from "../../lib/adapters/agy/paths.js";
-import { parseAgyTranscript } from "../../lib/adapters/agy/transcript.js";
+import { agyMessageProgress, parseAgyTranscript } from "../../lib/adapters/agy/transcript.js";
 import { createAgyBridgeService } from "../../lib/services/agy-bridge.js";
 import { createAgyBridgeRoutes } from "../../lib/services/agy-bridge-http.js";
 import { startAgyBridgeClient } from "../../lib/agy-bridge/server.js";
@@ -50,8 +54,8 @@ function createSummariesDb(dir, rows, archivedIds = []) {
   const insert = db.prepare(`
     INSERT INTO conversation_summaries (
       conversation_id, title, preview, step_count, last_modified_time, workspace_uris,
-      status, project_id, parent_conversation_id, nesting_depth, not_fully_idle, killed
-    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      status, source, project_id, parent_conversation_id, nesting_depth, not_fully_idle, killed
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
   `);
   for (const r of rows) {
     insert.run(
@@ -62,6 +66,7 @@ function createSummariesDb(dir, rows, archivedIds = []) {
       r.time ?? "2026-11-26 06:00:00+00:00",
       JSON.stringify(r.workspaceUris ?? []),
       r.status ?? "CASCADE_RUN_STATUS_IDLE",
+      r.source ?? "",
       r.projectId ?? "",
       r.parentId ?? "",
       r.nestingDepth ?? 0,
@@ -275,9 +280,270 @@ test("AgyAdapter：会话列表排除归档与子会话，支持增量游标、�
   assert.equal(progress.status, "completed");
   assert.equal(progress.reply, "接力回复完成");
 
-  // 离线 CLI 会话在外部接力（visibleOnly）模式下拒绝静默后台恢复。
-  const rejectedCli = await adapter.sendMessage(SESSION_B, "外部接力", { visibleOnly: true });
-  assert.equal(rejectedCli.status, "rejected");
+  // 已退出的 CLI 会话在外部接力（visibleOnly）模式下通过 agy --conversation 续发原会话并核对原会话 ID。
+  const cliCalls = [];
+  const adapterWithCli = createAgyAdapter({
+    homeDir: root,
+    env: {},
+    runner: async (args, opts) => {
+      cliCalls.push({ args, opts });
+      return {
+        code: 0,
+        stdout: [
+          JSON.stringify({ event: "init", conversation_id: SESSION_B }),
+          JSON.stringify({
+            event: "step_update",
+            step_update: { conversation_id: SESSION_B, step_index: 2, state: "DONE", step_type: "user_input" },
+          }),
+          JSON.stringify({ event: "result", result: { conversation_id: SESSION_B, status: "SUCCESS", response: "OK" } }),
+        ].join("\n"),
+        stderr: "",
+        timedOut: false,
+      };
+    },
+  });
+  const resumedCli = await adapterWithCli.sendMessage(SESSION_B, "外部接力", { visibleOnly: true });
+  assert.deepEqual(resumedCli, { status: "sent", external_ref: "agy:2" });
+  assert.equal(cliCalls.length, 1);
+  assert.deepEqual(cliCalls[0].args, ["--conversation", SESSION_B, "--output-format", "stream-json", "-p", "外部接力"]);
+});
+
+test("Transcript 解析：忽略 CLI 续发注入的 sender=system 重启提示，确保 messageProgress 正常取到回复", () => {
+  const steps = [
+    {
+      step_index: 2,
+      source: "USER_EXPLICIT",
+      type: "USER_INPUT",
+      status: "DONE",
+      created_at: "2026-12-11T06:21:38Z",
+      content: "<USER_REQUEST>\n续发任务正文\n</USER_REQUEST>",
+    },
+    {
+      step_index: 3,
+      source: "SYSTEM",
+      type: "SYSTEM_MESSAGE",
+      status: "DONE",
+      created_at: "2026-12-11T06:21:38Z",
+      content:
+        "The following is a <SYSTEM_MESSAGE>\n<SYSTEM_MESSAGE>\n[Message] timestamp=2026-12-11T06:21:38Z sender=system priority=MESSAGE_PRIORITY_LOW content=[Notice] All your subagents and background tasks have been stopped due to server restart.\n</SYSTEM_MESSAGE>",
+    },
+    {
+      step_index: 4,
+      source: "MODEL",
+      type: "PLANNER_RESPONSE",
+      status: "DONE",
+      created_at: "2026-12-11T06:21:39Z",
+      content: "续发任务已完成",
+    },
+  ];
+  const parsed = parseAgyTranscript(steps.map((s) => JSON.stringify(s)).join("\n"));
+  assert.equal(parsed.entries.length, 2);
+  const progress = agyMessageProgress(parsed, {
+    message_id: "m-cli",
+    content: "续发任务正文",
+    external_ref: "agy:2",
+    created_at: Date.parse("2026-12-11T06:21:38Z"),
+  });
+  assert.equal(progress.status, "completed");
+  assert.equal(progress.reply, "续发任务已完成");
+});
+
+test("CliPresenceChecker：解析 lsof 持有 PID，区分在线持有、已退出与检查失败的保守 unknown", async (t) => {
+  const root = mkdtempSync(join(tmpdir(), "relay-agy-presence-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const presenceDir = join(root, "presence");
+  mkdirSync(presenceDir, { recursive: true });
+  writeFileSync(join(presenceDir, `${SESSION_A}.lock`), "");
+  writeFileSync(join(presenceDir, `${SESSION_B}.lock`), "");
+
+  const parsed = parseLsofPnOutput(
+    `p42046\nf108\nn/private/tmp/presence/${SESSION_A}.lock\np99999\nf10\nn/private/tmp/presence/${SESSION_A}.lock\n`,
+    99999,
+  );
+  assert.deepEqual(parsed.get(`${SESSION_A}.lock`), [42046]);
+
+  const checker = createCliPresenceChecker({
+    platform: "darwin",
+    runCommand: async (_cmd, args) => {
+      if (args.some((a) => a.includes(SESSION_A))) {
+        return {
+          code: 0,
+          stdout: `p42046\nf108\nn${join(presenceDir, `${SESSION_A}.lock`)}\n`,
+          stderr: "",
+          timedOut: false,
+        };
+      }
+      return { code: 1, stdout: "", stderr: "", timedOut: false };
+    },
+  });
+  const many = await checker.inspectMany(root, [SESSION_A, SESSION_B, SESSION_CHILD]);
+  assert.equal(many.get(SESSION_A)?.state, "held");
+  assert.deepEqual(many.get(SESSION_A)?.holderPids, [42046]);
+  assert.equal(many.get(SESSION_B)?.state, "exited");
+  assert.equal(many.get(SESSION_CHILD)?.state, "exited");
+
+  // lsof 执行出错时必须保守返回 unknown（严禁误判为已退出）。
+  const failClosed = createCliPresenceChecker({
+    platform: "darwin",
+    runCommand: async () => ({
+      code: null,
+      stdout: "",
+      stderr: "",
+      timedOut: false,
+      error: "ENOENT",
+    }),
+  });
+  const unknown = await failClosed.inspect(root, SESSION_A);
+  assert.equal(unknown.state, "unknown");
+});
+
+test("AgyAdapter CLI 路由：区分在线持有与已退出，严禁并发 resume，并校验原会话 ID", async (t) => {
+  const root = mkdtempSync(join(tmpdir(), "relay-agy-cli-send-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+
+  const appDir = join(root, ".gemini", "antigravity");
+  const cliDir = join(root, ".gemini", "antigravity-cli");
+  createSummariesDb(appDir, [{ id: SESSION_A, title: "桌面会话" }]);
+  createSummariesDb(cliDir, [
+    { id: SESSION_B, title: "在线持有 CLI（空闲）", status: "CASCADE_RUN_STATUS_IDLE", notFullyIdle: false },
+    { id: SESSION_CHILD, title: "在线运行中 CLI", status: "CASCADE_RUN_STATUS_RUNNING", notFullyIdle: true },
+  ]);
+  writeTranscript(cliDir, SESSION_B, [
+    { step_index: 0, source: "USER_EXPLICIT", type: "USER_INPUT", status: "DONE", created_at: "2026-12-11T06:00:00Z", content: "<USER_REQUEST>首轮</USER_REQUEST>" },
+    { step_index: 1, source: "MODEL", type: "PLANNER_RESPONSE", status: "DONE", created_at: "2026-12-11T06:00:02Z", content: "完成" },
+  ]);
+
+  const presenceState = new Map([
+    [SESSION_B, { state: "held", holderPids: [42046], lockPath: join(cliDir, "presence", `${SESSION_B}.lock`) }],
+    [SESSION_CHILD, { state: "held", holderPids: [42099], lockPath: join(cliDir, "presence", `${SESSION_CHILD}.lock`) }],
+  ]);
+  const presence = {
+    async inspect(_dir, id) {
+      return presenceState.get(id.toLowerCase()) ?? { state: "exited", holderPids: [], lockPath: "" };
+    },
+    async inspectMany(_dir, ids) {
+      return new Map(ids.map((id) => [id.toLowerCase(), presenceState.get(id.toLowerCase()) ?? { state: "exited", holderPids: [], lockPath: "" }]));
+    },
+  };
+
+  let runnerCalls = 0;
+  const adapter = createAgyAdapter({
+    homeDir: root,
+    env: {},
+    presence,
+    pollIntervalMs: 10,
+    runner: async (args) => {
+      runnerCalls++;
+      if (args.includes("返回错ID")) {
+        return {
+          code: 0,
+          stdout: JSON.stringify({ event: "init", conversation_id: SESSION_A }) + "\n",
+          stderr: "",
+          timedOut: false,
+        };
+      }
+      return {
+        code: 0,
+        stdout: [
+          JSON.stringify({ event: "init", conversation_id: SESSION_B }),
+          JSON.stringify({
+            event: "step_update",
+            step_update: { conversation_id: SESSION_B, step_index: 2, state: "DONE", step_type: "user_input" },
+          }),
+        ].join("\n"),
+        stderr: "",
+        timedOut: false,
+      };
+    },
+  });
+
+  // 1) 在线持有但 DB 显示 idle 的 CLI 会话：listSessions/snapshot 必须标记 held=true 且禁止并发 resume。
+  const snapHeld = await adapter.snapshot(SESSION_B);
+  assert.equal(snapHeld.held, true);
+  assert.equal(snapHeld.send_allowed, false);
+  assert.match(snapHeld.send_reason ?? "", /PID 42046/);
+
+  const heldSend = await adapter.sendMessage(SESSION_B, "不应并发 resume", { visibleOnly: true });
+  assert.equal(heldSend.status, "rejected");
+  assert.match(heldSend.reason, /严禁并发/);
+  assert.equal(runnerCalls, 0);
+
+  // 2) 正在运行的 CLI 会话必须拒绝并发 resume。
+  const busySend = await adapter.sendMessage(SESSION_CHILD, "运行中", { visibleOnly: true });
+  assert.equal(busySend.status, "rejected");
+  assert.match(busySend.reason, /正在运行/);
+  assert.equal(runnerCalls, 0);
+
+  // 3) 锁状态 unknown 时 fail-closed 拒绝，绝不并发 resume。
+  presenceState.set(SESSION_B, { state: "unknown", holderPids: [], lockPath: "", detail: "lsof 不可用" });
+  const unknownLock = await adapter.sendMessage(SESSION_B, "锁不明", { visibleOnly: true });
+  assert.equal(unknownLock.status, "rejected");
+  assert.match(unknownLock.reason, /无法确认/);
+  assert.equal(runnerCalls, 0);
+
+  // 4) 退出后的 CLI 会话：续发原会话并校验返回会话 ID，错 ID 返回 failed，一致返回 sent。
+  presenceState.set(SESSION_B, { state: "exited", holderPids: [], lockPath: "" });
+  const mismatched = await adapter.sendMessage(SESSION_B, "返回错ID", { visibleOnly: true });
+  assert.equal(mismatched.status, "failed");
+  assert.match(mismatched.error, /不匹配的会话 ID/);
+  assert.equal(runnerCalls, 1);
+
+  const resumed = await adapter.sendMessage(SESSION_B, "正常续发", { visibleOnly: true });
+  assert.deepEqual(resumed, { status: "sent", external_ref: "agy:2" });
+  assert.equal(runnerCalls, 2);
+});
+
+test("AgyAdapter：桌面库存在 CLI 镜像摘要行时，仍优先路由至权威 antigravity-cli 运行面", async (t) => {
+  const root = mkdtempSync(join(tmpdir(), "relay-agy-cli-mirror-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+
+  const appDir = join(root, ".gemini", "antigravity");
+  const cliDir = join(root, ".gemini", "antigravity-cli");
+  createSummariesDb(appDir, [
+    {
+      id: SESSION_B,
+      title: "镜像 CLI 会话",
+      source: "CORTEX_TRAJECTORY_SOURCE_CLI",
+      status: "CASCADE_RUN_STATUS_IDLE",
+    },
+  ]);
+  createSummariesDb(cliDir, [
+    {
+      id: SESSION_B,
+      title: "镜像 CLI 会话",
+      source: "",
+      status: "CASCADE_RUN_STATUS_IDLE",
+    },
+  ]);
+  writeTranscript(cliDir, SESSION_B, [
+    { step_index: 0, source: "USER_EXPLICIT", type: "USER_INPUT", status: "DONE", created_at: "2026-12-11T06:00:00Z", content: "<USER_REQUEST>首轮</USER_REQUEST>" },
+    { step_index: 1, source: "MODEL", type: "PLANNER_RESPONSE", status: "DONE", created_at: "2026-12-11T06:00:02Z", content: "CLI 原回复" },
+  ]);
+
+  const adapter = createAgyAdapter({
+    homeDir: root,
+    env: {},
+    runner: async () => ({
+      code: 0,
+      stdout: JSON.stringify({
+        event: "step_update",
+        step_update: { conversation_id: SESSION_B, step_index: 2, state: "DONE", step_type: "user_input" },
+      }),
+      stderr: "",
+      timedOut: false,
+    }),
+  });
+
+  const sessions = await adapter.listSessions();
+  assert.equal(sessions.length, 1);
+  assert.equal(sessions[0].send_allowed, true);
+
+  const snap = await adapter.snapshot(SESSION_B);
+  assert.equal(snap.last_reply, "CLI 原回复");
+  assert.equal(snap.send_allowed, true);
+
+  const sent = await adapter.sendMessage(SESSION_B, "经 CLI 续发", { visibleOnly: true });
+  assert.deepEqual(sent, { status: "sent", external_ref: "agy:2" });
 });
 
 test("AgyBridge 端到端：Sidecar 长轮询、桌面会话发送、归档拒绝与派发后超时转 unknown", async (t) => {

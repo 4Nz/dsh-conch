@@ -220,3 +220,83 @@ test('进度入口只读查询已发送请求，不调用订阅检查或重新�
   assert.equal(store.subscriptions.list().items.length, 0);
   assert.equal((await routes[MESSAGE_PROGRESS_PATH](request({ request_id: 'missing' }))).status, 404);
 });
+
+test('agy-notify 经 HTTP 向已有 CLI 会话续发，复用原 request_id 防重与只读状态/进度查询', async t => {
+  const root = mkdtempSync(join(tmpdir(), 'relay-agy-cli-http-'));
+  const store = openRelayStore({ dataDir: root });
+  t.after(() => { store.close(); rmSync(root, { recursive: true, force: true }); });
+  const adapterCalls = [];
+  const relay = createRelayService({
+    store,
+    adapters: {
+      get: (name) => ({
+        agent: name,
+        capabilities: () => ({ sendMessage: true }),
+        snapshot: async () => ({ closed: false, held: false }),
+        sendMessage: async (sid, text, opts) => {
+          adapterCalls.push({ name, sid, text, opts });
+          return { status: 'sent', external_ref: 'agy:5' };
+        },
+        messageProgress: async () => ({
+          status: 'completed',
+          turn_id: 'agy:5',
+          reply: 'CLI 原会话已完成',
+          truncated: false,
+          note: '只读历史',
+        }),
+      }),
+    },
+    subscriptions: {},
+    checks: {},
+    notifications: {},
+    skillInstall: {},
+    listDshSessions: async () => [],
+  });
+  const routes = createMessageRoutes({ relay, credentials: { verify: token => token === 'A'.repeat(43) } });
+
+  const server = createServer(async (req, res) => {
+    let raw = '';
+    for await (const chunk of req) raw += chunk;
+    const handler = routes[req.url];
+    const response = await handler(new Request(`http://127.0.0.1${req.url}`, {
+      method: req.method,
+      headers: req.headers,
+      body: raw,
+    }));
+    res.writeHead(response.status, Object.fromEntries(response.headers.entries()));
+    res.end(Buffer.from(await response.arrayBuffer()));
+  });
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  t.after(() => new Promise(resolve => server.close(resolve)));
+
+  const config = join(root, 'client.json');
+  writeFileSync(config, JSON.stringify({
+    endpoint: `http://127.0.0.1:${server.address().port}/api/agent-relay/notifications`,
+    token: 'A'.repeat(43),
+  }));
+  const agyScript = fileURLToPath(new URL('../../skills/agy-notify/send.mjs', import.meta.url));
+  const runScript = (args) => promisify(execFile)(process.execPath, [agyScript, ...args], {
+    env: { ...process.env, DSH_AGENT_RELAY_CONFIG: config, CODEX_THREAD_ID: '', CODEX_SESSION_ID: '', CLAUDE_CODE_SESSION_ID: '', ANTIGRAVITY_CONVERSATION_ID: '', HERMES_SESSION_ID: '' },
+  });
+
+  const sendArgs = ['--external-session-id', '11111111-1111-4111-8111-111111111111', '--request-id', 'r-agy-cli', '--content', '追加到原 CLI'];
+  const first = JSON.parse((await runScript(sendArgs)).stdout);
+  assert.equal(first.status, 'sent');
+  assert.equal(first.duplicate, false);
+  assert.equal(first.external_ref, 'agy:5');
+  assert.equal(adapterCalls.length, 1);
+
+  // 复用原 request_id 重试命中防重，不重复投递。
+  const retry = JSON.parse((await runScript(sendArgs)).stdout);
+  assert.equal(retry.duplicate, true);
+  assert.equal(retry.message_id, first.message_id);
+  assert.equal(adapterCalls.length, 1);
+
+  // 只读状态与进度查询复用原 request_id。
+  const status = JSON.parse((await runScript(['--status', '--request-id', 'r-agy-cli'])).stdout);
+  assert.equal(status.status, 'sent');
+  assert.equal(status.external_ref, 'agy:5');
+  const progress = JSON.parse((await runScript(['--progress', '--request-id', 'r-agy-cli'])).stdout);
+  assert.equal(progress.progress.status, 'completed');
+  assert.equal(progress.progress.reply, 'CLI 原会话已完成');
+});

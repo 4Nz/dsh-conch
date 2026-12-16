@@ -51,12 +51,14 @@ export function extractInjectedMessageText(raw: string): string | null {
   const sender = match[1] ?? "";
   const content = (match[2] ?? "").trim();
   if (!content) return null;
-  // 排除宿主内部后台命令或定时器的系统唤醒消息，仅保留外部或跨会话投递正文。
+  // 排除宿主内部后台命令、定时器或重启通知的系统消息，仅保留外部或跨会话投递正文。
   if (
+    sender === "system" ||
     sender.includes("/task-") ||
     sender.includes("/schedule-") ||
     /^Background command is still running after \d+s:/i.test(content) ||
-    /^Task id "[^"]+" (?:finished|failed|was canceled) with result:/i.test(content)
+    /^Task id "[^"]+" (?:finished|failed|was canceled) with result:/i.test(content) ||
+    /^\[Notice\] All your subagents and background tasks have been stopped/i.test(content)
   ) {
     return null;
   }
