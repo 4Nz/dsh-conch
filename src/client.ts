@@ -249,7 +249,9 @@ export function AgentRelayPanel({ rpc, openSession }: PanelProps) {
         setError((e as Error).message);
       });
     void call<SetupOverview>("setup_overview", {})
-      .then(setup.setSetupOverview)
+      .then((value) => {
+        if (value && Array.isArray(value.agents)) setup.setSetupOverview(value);
+      })
       .catch(() => {});
   }, []);
 
@@ -915,12 +917,18 @@ export function AgentRelayPanel({ rpc, openSession }: PanelProps) {
         notifyCatalog: setup.notifyCatalog,
         optionalSkills: setup.optionalSkills,
         installBusy: setup.installBusy,
+        setupSyncBusy: setup.setupSyncBusy,
+        setupOverview: setup.setupOverview,
         setupReport: setup.setupReport,
         probe: setup.probe,
         doubaoAuth: setup.doubaoAuth,
         doubaoBusy: setup.doubaoBusy,
         doubaoError: setup.doubaoError,
+        doubaoDistributing: setup.doubaoDistributing,
         onDoubaoAction: (action) => void setup.runDoubaoAction(action),
+        onInstallDoubaoToAgent: (target) =>
+          void setup.installDoubaoSkillToAgent(target),
+        onSyncAll: () => void setup.syncAllSetup(),
         installError: setup.installError,
         setupMessage: setup.setupMessage,
         onClose: closeDrawer,
