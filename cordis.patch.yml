@@ -3,6 +3,7 @@
       name: '@nz_in_dva/dsh-conch'
     - id: preset-team-relay
       name: '@deepseek-ai/dsh-agent-preset'
+      disabled: true
       config:
         id: team-relay
         name: TeamRelay

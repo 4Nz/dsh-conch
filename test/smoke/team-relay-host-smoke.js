@@ -17,7 +17,7 @@ symlinkSync(join(install,'node_modules/@deepseek-ai'),join(profile,'node_modules
 writeFileSync(join(profile,'package.json'),JSON.stringify({name:'team-mode-host-smoke',private:true,type:'module',
  dsh:{profile:{bundles:['@deepseek-ai/dsh-base','@deepseek-ai/dsh-web-app',pkg.name]}},
  dependencies:{[pkg.name]:pkg.version}}));
-writeFileSync(join(profile,'cordis.patch.yml'),'[]\n');
+writeFileSync(join(profile,'cordis.patch.yml'),'- id: preset-team-relay\n  disabled: false\n');
 Object.assign(process.env,{DSH_HOME:root,DSH_AGENT_RELAY_PORT:'0',DSH_TELEMETRY_DISABLED:'1'});
 for(const stream of [process.stdout,process.stderr]){
  const write=stream.write.bind(stream);stream.write=(chunk,...args)=>write(String(chunk).replace(/([?&]token=)[^\s]+/g,'$1[redacted]'),...args);
