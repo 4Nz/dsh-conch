@@ -204,6 +204,9 @@ test("首次安装一次配好全部项，并提示新开终端与连通测试",
   const mcp = JSON.parse(readFileSync(files.claudeJson, "utf8")).mcpServers["agent-relay"];
   assert.deepEqual(mcp, { command: "/usr/local/bin/node", args: [channelEntry] });
   assert.equal(readFileSync(files.rule, "utf8"), ruleText());
+  assert.match(ruleText(), /dsh-notify/);
+  assert.match(ruleText(), /不是 MCP 工具/);
+  assert.match(ruleText(), /另一个 Claude 会话/);
   assert.equal(readFileSync(files.claudeMd, "utf8"), "@agent-relay.md\n");
   assert.equal(readFileSync(files.zshrc, "utf8"), shellBlock());
   // Windows 不实现 POSIX 权限位；其余安装断言仍在所有平台执行。

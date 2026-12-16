@@ -139,6 +139,8 @@ export async function sendMessage(input, { env = process.env, home = homedir() }
     throw new Error('豆包为单向云端接收方，不支持回传路由，无需提供来源会话参数');
   // 豆包为单向云端会话，不附加 [接力来源] 路由文本，避免干扰豆包回答。
   const source = query || resolving || targetAgent === 'doubao' ? null : resolveSource(input, env);
+  if (!query && !resolving && source && source.agent === targetAgent && normalizeSessionId(targetAgent, input.external_session_id) === source.session_id)
+    throw new Error('不能向当前正在运行的同一会话发送消息；跨本 Agent 协作请指定其他会话 ID 或使用 start.mjs 新建会话');
   const content = query || resolving ? null : withSource(input.content, source, input.request_id);
   if (content?.length > 2000) throw new Error(`正文加来源信息超过 2000 个 UTF-16 码元（当前 ${content.length}，正文 ${input.content.length}，来源 ${content.length - input.content.length}）；请缩短正文或发送摘要与文件路径，未发送`);
   let config;

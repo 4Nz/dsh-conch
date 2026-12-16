@@ -600,11 +600,11 @@ test('前置安装抽屉：按本机实测自动默认勾选接力 Skill，豆�
     .map(n => n.props['data-agent']);
   assert.deepEqual(navAgents, ['claude', 'codex', 'agy', 'hermes', 'doubao']);
 
-  // Claude 页应按本机实测默认勾选 codex-notify 和 agy-notify，不勾 hermes-notify / doubao-notify（未登录） / claude-notify（自身）
+  // Claude 页应按本机实测默认勾选 claude-notify（支持跨本 Agent 会话）、codex-notify 和 agy-notify，不勾 hermes-notify（未检测到）与 doubao-notify（未登录）
   const checkedSkillNames = () => ui.nodes(tree)
     .filter(n => n.props?.className?.includes('setup-skill-card') && n.props.className.includes('checked'))
     .map(card => ui.nodes(card).find(n => n.props?.className === 'setup-skill-name')?.children.join(''));
-  assert.deepEqual(checkedSkillNames(), ['codex-notify', 'agy-notify']);
+  assert.deepEqual(checkedSkillNames(), ['claude-notify', 'codex-notify', 'agy-notify']);
 
   // Claude 页绝不串台渲染 agy 沙箱或整块豆包登录面板
   assert.equal(ui.nodes(tree).some(n => n.props?.['data-dsh-part'] === 'doubao-auth-guide'), false);
