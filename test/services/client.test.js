@@ -42,9 +42,7 @@ test("客户端面板注入 RPC 和会话跳转，卸载回收注册", () => {
   assert.equal(typeof panel.options.inject().rpc.call, "function");
   assert.equal(typeof panel.options.inject().openSession, "function");
   const settings = entries.find(e => e.options.name === "settings.section");
-  assert.equal(settings.options.id, "agent-relay.team-relay");
-  assert.equal(settings.options.label(), "TeamRelay（实验）");
-  assert.equal(typeof settings.options.inject().rpc.call, "function");
+  assert.equal(settings, undefined, "前端默认屏蔽 TeamRelay 设置页入口");
   const leading = entries.find(e => e.options.name === 'sidebar.session.row.leading');
   const hover = entries.find(e => e.options.name === 'sidebar.session.row.hover');
   const watcher = entries.find(e => e.options.name === 'shell.overlay');
@@ -68,7 +66,7 @@ test("客户端面板注入 RPC 和会话跳转，卸载回收注册", () => {
   assert.equal(rowText(statusRow, "unknown"), "豆包结果待确认");
   assert.equal(rowText(statusRow, "failed"), "豆包执行失败");
   for (const cleanup of cleanups.reverse()) cleanup();
-  assert.equal(disposed, 8);
+  assert.equal(disposed, 7);
 });
 
 test("新建订阅选择已有 Codex 会话，不展示专用会话创建和过时发送限制",async()=>{

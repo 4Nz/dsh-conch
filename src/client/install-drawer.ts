@@ -270,7 +270,7 @@ export function renderInstallDrawer(ctx: InstallDrawerContext) {
           h(
             "p",
             { className: "muted small" },
-            "单向多轮对话与实时信息检索接入，无需工作目录，与 TeamRelay 共用本机登录态。",
+            "单向多轮对话与实时信息检索接入，无需工作目录，登录后即可通过 doubao-notify 跨 Agent 呼叫豆包。",
           ),
         ),
         h(
@@ -292,7 +292,7 @@ export function renderInstallDrawer(ctx: InstallDrawerContext) {
           h(
             "p",
             { className: "muted small" },
-            "打开独立 Chrome 或 Edge 窗口完成扫码/短信登录后自动保存至本机私有文件，与 TeamRelay 共用登录态，无需启用 TeamRelay。",
+            "打开独立 Chrome 或 Edge 窗口完成扫码/短信登录后自动保存至本机私有文件，供 doubao-notify 跨 Agent 接力使用。",
           ),
           onDoubaoAction &&
             state === "logging_in" &&

@@ -52,6 +52,8 @@ function settingsHarness() {
     connection: { rpc: { call() {} } },
     uiWorkspace: { openSession() {} },
   });
+  assert.equal(component, undefined, "前端默认不再向 settings.section 注册 TeamRelay 设置页");
+  component = plugin.TeamRelaySettings;
   assert.equal(typeof component, "function");
   return {
     mount(rpc) {

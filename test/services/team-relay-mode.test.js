@@ -6,9 +6,10 @@ import { join } from 'node:path';
 import { openRelayStore } from '../../lib/storage/index.js';
 import { defaultTeamRelayPreset } from '../../lib/services/team-relay/policy.js';
 
-test('安装包声明可选择的原生 TeamRelay 模式及独立入口', () => {
+test('安装包声明原生 TeamRelay 预设与独立入口，且默认在前端模式菜单中屏蔽', () => {
  const patch=readFileSync('cordis.patch.yml','utf8');
  assert.match(patch,/id: preset-team-relay/);
+ assert.match(patch,/id: preset-team-relay[\s\S]*?disabled: true/);
  assert.match(patch,/name: ['"]?TeamRelay/);
  assert.match(patch,/dsh-conch\/team-mode/);
  const pkg=JSON.parse(readFileSync('package.json','utf8'));

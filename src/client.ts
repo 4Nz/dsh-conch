@@ -10,11 +10,8 @@ import {
   type UnreadController,
   type UnreadHost,
 } from "./client/unread.js";
-import {
-  TeamRelaySettings,
-  TEAM_RELAY_SETTINGS_TITLE,
-} from "./client/team-settings.js";
 import { TeamTaskRow } from "./client/team-task-row.js";
+export { TeamRelaySettings } from "./client/team-settings.js";
 import {
   agentName,
   checkText,
@@ -1001,18 +998,6 @@ export function apply(ctx: RelayClientContext): void {
       ctx.slots.register({ name: "tool.call.toolview", key }, TeamTaskRow),
     );
   }
-  ctx.slots.inject("settings.section", () =>
-    ctx.slots.register(
-      {
-        name: "settings.section",
-        id: "agent-relay.team-relay",
-        order: 80,
-        label: () => TEAM_RELAY_SETTINGS_TITLE,
-        inject: () => ({ rpc: ctx.connection.rpc }),
-      },
-      TeamRelaySettings,
-    ),
-  );
   const unread = createUnreadController(ctx.connection.rpc, {
     sessions: ctx.sessions,
     layout: ctx.layout,
