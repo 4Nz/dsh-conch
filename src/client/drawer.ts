@@ -1,7 +1,13 @@
 import { createElement as h, useEffect, useRef } from "react";
 
 // 抽屉统一支持 Escape、焦点圈定与关闭后焦点恢复。
-export function Drawer({ title, onClose, children }: any) {
+export function Drawer({
+  title,
+  onClose,
+  className = "drawer",
+  headerExtra,
+  children,
+}: any) {
   const ref = useRef<HTMLElement | null>(null);
   const onCloseRef = useRef(onClose);
   onCloseRef.current = onClose;
@@ -51,7 +57,7 @@ export function Drawer({ title, onClose, children }: any) {
     h(
       "section",
       {
-        className: "drawer",
+        className,
         role: "dialog",
         "aria-modal": true,
         "aria-label": title,
@@ -59,8 +65,8 @@ export function Drawer({ title, onClose, children }: any) {
       },
       h(
         "div",
-        { className: "row between" },
-        h("h2", null, title),
+        { className: "row between drawer-head" },
+        h("div", { className: "row" }, h("h2", null, title), headerExtra ?? null),
         h("button", { onClick: onClose, "aria-label": "关闭" }, "关闭"),
       ),
       children,

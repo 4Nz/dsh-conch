@@ -28,9 +28,11 @@ import {
   CREATOR_SKILL,
   NOTIFICATION_SKILL,
   SETUP_VERSION,
+  type DetectedAgentStatus,
   type ItemStatus,
   type ProbeState,
   type SetupAgentOverview,
+  type SetupDoubaoOverview,
   type SetupItem,
   type SetupOverview,
   type SetupReport,
@@ -44,9 +46,11 @@ export {
   agySidecarConfigText,
   ruleText,
   shellBlock,
+  type DetectedAgentStatus,
   type ItemStatus,
   type ProbeState,
   type SetupAgentOverview,
+  type SetupDoubaoOverview,
   type SetupItem,
   type SetupOverview,
   type SetupReport,
@@ -337,13 +341,39 @@ export function createSetupService({
   let startupSyncPromise: Promise<SetupOverview> | null = null;
   const startupUpdatedByAgent = new Map<Agent, string[]>();
 
+  function detectLocalAgent(report: SetupReport): DetectedAgentStatus {
+    const primaryKey = report.agent;
+    const item = report.items.find((i) => i.key === primaryKey);
+    if (item?.status === "ok") {
+      return { installed: true, reason: item.message };
+    }
+    // Codex Desktop 已安装但尚未安装独立 CLI 时，codex 检查项为 missing 但文案明确标明检测到桌面端。
+    if (
+      primaryKey === "codex" &&
+      item?.status === "missing" &&
+      item.message.includes("桌面端")
+    ) {
+      return { installed: true, reason: "已检测到 Codex 桌面端" };
+    }
+    if (isAgentConfigured(report)) {
+      return { installed: true, reason: "已配置接入" };
+    }
+    return {
+      installed: false,
+      reason: item?.message ?? `本机未检测到 ${primaryKey}`,
+    };
+  }
+
   function toAgentOverview(
     report: SetupReport,
     updatedItems: string[],
   ): SetupAgentOverview {
+    const detected = detectLocalAgent(report);
     return {
       agent: report.agent,
       configured: isAgentConfigured(report),
+      detected: detected.installed,
+      detected_reason: detected.reason,
       overall: report.overall,
       version: report.version,
       installed_optional_skills: report.installed_optional_skills ?? [],
@@ -355,12 +385,56 @@ export function createSetupService({
     };
   }
 
+  function buildDoubaoOverview(
+    agents: SetupAgentOverview[],
+  ): SetupDoubaoOverview | undefined {
+    if (!doubaoStatus) return undefined;
+    const auth = doubaoStatus();
+    const installedOn = agents
+      .filter((a) => a.installed_optional_skills.includes("doubao-notify"))
+      .map((a) => a.agent);
+    return {
+      configured: auth.state === "connected" || auth.state === "saved",
+      auth,
+      installed_on: installedOn,
+    };
+  }
+
+  function buildDetectedAgents(
+    agents: SetupAgentOverview[],
+    doubao?: SetupDoubaoOverview,
+  ): Record<string, DetectedAgentStatus> {
+    const map: Record<string, DetectedAgentStatus> = {};
+    for (const a of agents) {
+      map[a.agent] = {
+        installed: a.detected === true || a.configured,
+        reason: a.detected_reason ?? (a.configured ? "已配置接入" : "本机未检测到"),
+      };
+    }
+    if (doubao) {
+      map.doubao = {
+        installed: doubao.configured,
+        reason:
+          doubao.auth.state === "connected"
+            ? "豆包已连接"
+            : doubao.auth.state === "saved"
+              ? "豆包登录态已保存"
+              : doubao.auth.state === "expired"
+                ? "豆包登录已失效"
+                : "豆包尚未登录",
+      };
+    }
+    return map;
+  }
+
   function composeOverview(
     agents: SetupAgentOverview[],
     state: SetupVersionState,
   ): SetupOverview {
+    const doubao = buildDoubaoOverview(agents);
+    const detectedAgents = buildDetectedAgents(agents, doubao);
     const configuredAgents = agents.filter((a) => a.configured);
-    const firstTime = configuredAgents.length === 0;
+    const firstTime = configuredAgents.length === 0 && !doubao?.configured;
     const upgraded = Boolean(
       state.previous_version && state.previous_version !== pluginVersion,
     );
@@ -369,13 +443,14 @@ export function createSetupService({
       (sum, a) => sum + a.updated_items.length,
       0,
     );
-    const needsAttention = configuredAgents.some(
-      (a) =>
-        a.outdated.length > 0 ||
-        a.missing.length > 0 ||
-        a.conflict.length > 0 ||
-        a.overall === "unavailable",
-    );
+    const needsAttention =
+      configuredAgents.some(
+        (a) =>
+          a.outdated.length > 0 ||
+          a.missing.length > 0 ||
+          a.conflict.length > 0 ||
+          a.overall === "unavailable",
+      ) || doubao?.auth.state === "expired";
     const showBanner =
       needsAttention || (!dismissed && (upgraded || autoSyncedCount > 0 || firstTime));
     return {
@@ -389,6 +464,8 @@ export function createSetupService({
       show_banner: showBanner,
       checked_at: now(),
       agents,
+      ...(doubao ? { doubao } : {}),
+      detected_agents: detectedAgents,
     };
   }
 

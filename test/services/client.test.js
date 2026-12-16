@@ -136,8 +136,7 @@ test('Codex 前置安装接入不再读取提示词，缺失 Skill 后可直接�
  let tree=render();await flush();tree=render();
  nodes(tree).find(n=>n.type==='button'&&n.children.includes('前置安装接入')).props.onClick();
  tree=render();await flush();tree=render();
- const field=nodes(tree).find(n=>n.type==='label'&&n.children.includes('Agent'));
- nodes(field).find(n=>n.type==='select').props.onChange({target:{value:'codex'}});
+ nodes(tree).find(n=>n.type==='button'&&n.props['data-dsh-part']==='setup-agent-tab'&&n.props['data-agent']==='codex').props.onClick();
  tree=render();await flush();tree=render();
  // 不再拉取安装提示词，也没有提示词文本框
  assert.equal(calls.some(x=>x.endsWith('/install_skill_preview')),false);
@@ -224,14 +223,13 @@ test('前置安装按服务端登记渲染新 Skill，待接入禁选，切换 A
  const boxes = () => ui.nodes(tree).filter(n => n.type === 'input' && n.props.type === 'checkbox');
  assert.equal(boxes().length, 2); assert.ok(boxes().every(n => n.props.checked === false));
  assert.equal(boxes()[1].props.disabled, true);
- assert.ok(ui.nodes(tree).some(n => n.children?.includes('pending-agent-notify：待适配 Agent（待接入）')));
+ assert.ok(ui.nodes(tree).some(n => n.children?.includes('待适配 Agent（待接入）')));
  boxes()[0].props.onChange({ target: { checked: true } });
  tree = ui.render(); await ui.flush(); tree = ui.render();
  ui.nodes(tree).find(n => n.type === 'button' && n.children.includes('重新检查并修复')).props.onClick();
  await ui.flush(); tree = ui.render();
  assert.equal(calls.find(c => c.endpoint === 'setup_install').args.optional_skills.join(','), 'new-agent-notify');
- const label = ui.nodes(tree).find(n => n.type === 'label' && n.children.includes('Agent'));
- ui.nodes(label).find(n => n.type === 'select').props.onChange({ target: { value: 'codex' } });
+ ui.nodes(tree).find(n => n.type === 'button' && n.props['data-dsh-part'] === 'setup-agent-tab' && n.props['data-agent'] === 'codex').props.onClick();
  tree = ui.render(); await ui.flush(); tree = ui.render();
  assert.ok(boxes().every(n => n.props.checked === false));
  assert.equal(calls.filter(c => c.endpoint === 'setup_check').at(-1).args.agent, 'codex');
@@ -423,8 +421,7 @@ test('后台沙箱默认不勾选，仅安装提交勾选值和自检版本', as
   const sandbox = () => ui.nodes(tree).find(n => n.type === 'input' && n.props.type === 'checkbox');
   button('前置安装接入').props.onClick();
   tree = ui.render(); await ui.flush(); tree = ui.render();
-  const agent = ui.nodes(tree).find(n => n.type === 'label' && n.children.includes('Agent'));
-  ui.nodes(agent).find(n => n.type === 'select').props.onChange({ target: { value: 'agy' } });
+  ui.nodes(tree).find(n => n.type === 'button' && n.props['data-dsh-part'] === 'setup-agent-tab' && n.props['data-agent'] === 'agy').props.onClick();
   tree = ui.render(); await ui.flush(); tree = ui.render();
   assert.equal(sandbox().props.checked, false);
   button('重新检查并修复').props.onClick();
@@ -479,10 +476,10 @@ test('前置安装抽屉：Antigravity 直接展示 Automations 开启提示与�
   await ui.flush();
   tree = ui.render();
 
-  const agentSelect = () => ui.nodes(ui.nodes(tree).find(n => n.type === 'label' && n.children.includes('Agent'))).find(n => n.type === 'select');
+  const selectTab = (id) => ui.nodes(tree).find(n => n.type === 'button' && n.props['data-dsh-part'] === 'setup-agent-tab' && n.props['data-agent'] === id);
 
   // 切换到 Antigravity，直接可见 Automations 提示卡片与内联 PNG 示意图
-  agentSelect().props.onChange({ target: { value: 'agy' } });
+  selectTab('agy').props.onClick();
   tree = ui.render();
   await ui.flush();
   tree = ui.render();
@@ -495,7 +492,7 @@ test('前置安装抽屉：Antigravity 直接展示 Automations 开启提示与�
 
   // 切换到 Codex（CLI 缺失）：展示默认安装 CLI 提示，且主按钮可用
   mode = 'codex_missing';
-  agentSelect().props.onChange({ target: { value: 'codex' } });
+  selectTab('codex').props.onClick();
   tree = ui.render();
   await ui.flush();
   tree = ui.render();
@@ -511,4 +508,128 @@ test('前置安装抽屉：Antigravity 直接展示 Automations 开启提示与�
   tree = ui.render();
   const psGuide = ui.nodes(tree).find(n => n.props?.['data-dsh-part'] === 'codex-ps-shim-guide');
   assert.ok(psGuide, 'Windows PowerShell 拦截 codex.ps1 时应展示修复提示');
+});
+
+test('前置安装抽屉：按本机实测自动默认勾选接力 Skill，豆包独立接入且零跨 Agent 串台', async () => {
+  const calls = [];
+  let doubaoState = 'signed_out';
+  let claudeHasDoubao = false;
+  const catalog = [
+    { name: 'claude-notify', label: '向 Claude 会话发送消息', target_agent: 'claude', available: true, reason: null },
+    { name: 'codex-notify', label: '向 Codex 会话发送消息', target_agent: 'codex', available: true, reason: null },
+    { name: 'agy-notify', label: '向 Antigravity 会话发送消息', target_agent: 'agy', available: true, reason: null },
+    { name: 'hermes-notify', label: '向 Hermes 接力', target_agent: 'hermes', available: true, reason: null },
+    { name: 'doubao-notify', label: '向豆包会话发送消息', target_agent: 'doubao', available: true, reason: null },
+  ];
+  const makeOverview = () => ({
+    plugin_version: '0.4.0',
+    previous_version: null,
+    upgraded: false,
+    dismissed: false,
+    first_time: false,
+    auto_synced_count: 0,
+    needs_attention: false,
+    show_banner: false,
+    checked_at: Date.now(),
+    agents: [
+      { agent: 'claude', configured: true, detected: true, overall: 'ok', version: '2.1.0', installed_optional_skills: claudeHasDoubao ? ['doubao-notify'] : [], outdated: [], missing: [], conflict: [], updated_items: [], next_steps: [] },
+      { agent: 'codex', configured: true, detected: true, overall: 'ok', version: '0.114.0', installed_optional_skills: [], outdated: [], missing: [], conflict: [], updated_items: [], next_steps: [] },
+      { agent: 'agy', configured: false, detected: true, overall: 'needs_action', version: '1.12.0', installed_optional_skills: [], outdated: [], missing: [], conflict: [], updated_items: [], next_steps: [] },
+      { agent: 'hermes', configured: false, detected: false, overall: 'unavailable', version: null, installed_optional_skills: [], outdated: [], missing: [], conflict: [], updated_items: [], next_steps: [] },
+    ],
+    doubao: {
+      configured: doubaoState === 'connected',
+      auth: { state: doubaoState, message: doubaoState === 'connected' ? '豆包连接正常' : '尚未登录豆包' },
+      installed_on: claudeHasDoubao ? ['claude'] : [],
+    },
+    detected_agents: {
+      claude: { installed: true, reason: 'Claude 2.1.0' },
+      codex: { installed: true, reason: 'Codex 0.114.0' },
+      agy: { installed: true, reason: 'Antigravity 1.12.0' },
+      hermes: { installed: false, reason: '未检测到 Hermes' },
+      doubao: { installed: doubaoState === 'connected', reason: doubaoState === 'connected' ? '豆包已连接' : '豆包尚未登录' },
+    },
+  });
+  const rpc = {
+    async call(_channel, method, args) {
+      const endpoint = method.split('/').at(-1);
+      calls.push({ endpoint, args });
+      if (endpoint === 'list') return { ok: true, value: { items: [] } };
+      if (endpoint === 'agents') return { ok: true, value: [] };
+      if (endpoint === 'setup_overview') return { ok: true, value: makeOverview() };
+      if (endpoint === 'team_doubao') {
+        if (args?.action === 'login') doubaoState = 'connected';
+        return { ok: true, value: { state: doubaoState, message: doubaoState === 'connected' ? '豆包连接正常' : '尚未登录豆包' } };
+      }
+      if (endpoint === 'setup_install') {
+        if (args.agent === 'claude' && args.optional_skills?.includes('doubao-notify')) claudeHasDoubao = true;
+        return { ok: true, value: { agent: args.agent, overall: 'changed', version: '2.1.0', items: [{ key: 'doubao-notify', status: 'ok', action: 'installed', message: '已安装' }], optional_skills: catalog, installed_optional_skills: args.optional_skills ?? [], next_steps: [] } };
+      }
+      if (endpoint === 'setup_check') {
+        return {
+          ok: true,
+          value: {
+            agent: args.agent,
+            overall: 'ok',
+            version: '2.1.0',
+            items: [],
+            agy_sandbox: { key: 'agy_sandbox', status: 'missing', path: '/tmp/agy', message: '未开启' },
+            doubao_auth: args.optional_skills?.includes('doubao-notify')
+              ? { state: doubaoState, message: '尚未登录豆包' }
+              : undefined,
+            optional_skills: catalog,
+            installed_optional_skills: claudeHasDoubao && args.agent === 'claude' ? ['doubao-notify'] : [],
+            next_steps: [],
+          },
+        };
+      }
+      return { ok: true, value: {} };
+    },
+  };
+  const ui = clientHarness(rpc);
+  let tree = ui.render(); await ui.flush(); tree = ui.render();
+  ui.nodes(tree).find(n => n.type === 'button' && n.children.includes('前置安装接入')).props.onClick();
+  tree = ui.render(); await ui.flush(); tree = ui.render(); await ui.flush(); tree = ui.render();
+
+  // 左侧导航应包含 5 个独立 Agent（含豆包）
+  const navAgents = ui.nodes(tree)
+    .filter(n => n.props?.['data-dsh-part'] === 'setup-agent-tab')
+    .map(n => n.props['data-agent']);
+  assert.deepEqual(navAgents, ['claude', 'codex', 'agy', 'hermes', 'doubao']);
+
+  // Claude 页应按本机实测默认勾选 codex-notify 和 agy-notify，不勾 hermes-notify / doubao-notify（未登录） / claude-notify（自身）
+  const checkedSkillNames = () => ui.nodes(tree)
+    .filter(n => n.props?.className?.includes('setup-skill-card') && n.props.className.includes('checked'))
+    .map(card => ui.nodes(card).find(n => n.props?.className === 'setup-skill-name')?.children.join(''));
+  assert.deepEqual(checkedSkillNames(), ['codex-notify', 'agy-notify']);
+
+  // Claude 页绝不串台渲染 agy 沙箱或整块豆包登录面板
+  assert.equal(ui.nodes(tree).some(n => n.props?.['data-dsh-part'] === 'doubao-auth-guide'), false);
+  const allTextClaude = ui.nodes(tree).flatMap(n => n.children.filter(c => typeof c === 'string')).join(' ');
+  assert.equal(allTextClaude.includes('允许 agy CLI 在沙箱内自动执行终端命令'), false);
+
+  // 手动勾选 doubao-notify（此时豆包未登录）：卡片出现「豆包未登录 · 去登录 ↗」跳转按钮，点击直达豆包独立页签
+  const doubaoCard = ui.nodes(tree).find(n =>
+    n.props?.className?.includes('setup-skill-card') &&
+    ui.nodes(n).some(x => x.children?.includes('doubao-notify')),
+  );
+  ui.nodes(doubaoCard).find(n => n.type === 'input').props.onChange({ target: { checked: true } });
+  tree = ui.render(); await ui.flush(); tree = ui.render();
+  const jumpBtn = ui.nodes(tree).find(n => n.type === 'button' && n.children.includes('豆包未登录 · 去登录 ↗'));
+  assert.ok(jumpBtn, '未登录豆包时勾选 doubao-notify 应出现直达豆包页的跳转按钮');
+  jumpBtn.props.onClick();
+  tree = ui.render(); await ui.flush(); tree = ui.render();
+
+  // 已切到独立「豆包」页签：展示豆包登录面板与 4 个本地 Agent 分发矩阵，不调用 setup_check("doubao")
+  assert.equal(calls.some(c => c.endpoint === 'setup_check' && c.args?.agent === 'doubao'), false);
+  assert.ok(ui.nodes(tree).find(n => n.props?.['data-dsh-part'] === 'doubao-auth-guide'));
+  const dist = ui.nodes(tree).find(n => n.props?.['data-dsh-part'] === 'doubao-distribution');
+  assert.ok(dist, '豆包独立页应展示 doubao-notify 分发状态矩阵');
+
+  // 在豆包页点「一键补装」给 Claude 安装 doubao-notify
+  const claudeDistRow = ui.nodes(dist).find(n => n.props?.className === 'setup-dist-row' && ui.nodes(n).some(x => x.children?.includes('Claude Code')));
+  ui.nodes(claudeDistRow).find(n => n.type === 'button' && n.children.includes('一键补装')).props.onClick();
+  await ui.flush(); tree = ui.render();
+  const installCall = calls.find(c => c.endpoint === 'setup_install' && c.args?.agent === 'claude');
+  assert.ok(installCall && installCall.args.optional_skills.includes('doubao-notify'));
 });

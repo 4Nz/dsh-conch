@@ -811,3 +811,53 @@ test("resolveNpmInvocation 在 Windows 上解析 npm-cli.js 由 Node 直接启�
     null,
   );
 });
+
+test("setup.overview 返回各 Agent 本机探测状态（detected_agents）与豆包独立接入摘要", async (t) => {
+  const { createSetupService } = await import("../../lib/services/setup/index.js");
+  const { createNotificationCredentialService, createChannelCredentialService } = await import("../../lib/services/credentials.js");
+  const root = mkdtempSync(join(tmpdir(), "relay-setup-overview-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const home = join(root, "home");
+  mkdirSync(join(home, ".codex"), { recursive: true });
+  writeFileSync(join(home, ".codex", "config.toml"), 'model = "gpt-5"\n');
+  let doubaoState = { state: "connected", message: "豆包连接正常" };
+  const service = createSetupService({
+    homeDir: home,
+    env: { HOME: home, SHELL: "/bin/zsh" },
+    platform: "darwin",
+    run: async () => ({ code: 0, stdout: "2.1.0 (Claude Code)", stderr: "", timedOut: false }),
+    codexRunner: async () => { throw new Error("spawn codex ENOENT"); },
+    codexInstaller: { available: true, async install() { return { ok: true, message: "ok" }; } },
+    agyRunner: async () => { throw new Error("spawn agy ENOENT"); },
+    hermesRunner: async () => { throw new Error("spawn hermes ENOENT"); },
+    existsFile: (p) => p.endsWith("config.toml"),
+    channel: { registrations: () => [], probe: () => ({ status: "idle" }) },
+    listAgents: async () => [],
+    channelCredentials: createChannelCredentialService({ dataDir: join(root, "data") }),
+    notificationCredentials: createNotificationCredentialService({
+      file: join(root, "data", "notification-client.json"),
+      endpoint: "http://127.0.0.1:37421/api/agent-relay/notifications",
+    }),
+    pushServerStatus: () => ({ listening: true, host: "127.0.0.1", port: 37421, error: null }),
+    doubaoStatus: () => doubaoState,
+  });
+
+  const overview = await service.overview({ refresh: true });
+  // Claude CLI 可用，Codex Desktop 存在，agy/hermes 均未安装，豆包已连接
+  assert.equal(overview.detected_agents?.claude?.installed, true);
+  assert.equal(overview.detected_agents?.codex?.installed, true);
+  assert.equal(overview.detected_agents?.agy?.installed, false);
+  assert.equal(overview.detected_agents?.hermes?.installed, false);
+  assert.equal(overview.detected_agents?.doubao?.installed, true);
+  assert.equal(overview.doubao?.configured, true);
+  assert.equal(overview.doubao?.auth.state, "connected");
+  assert.deepEqual(overview.doubao?.installed_on, []);
+  assert.equal(overview.first_time, false);
+
+  // 豆包登录失效时 overview 标记 needs_attention
+  doubaoState = { state: "expired", message: "豆包登录已失效" };
+  const expiredOverview = await service.overview({ refresh: true });
+  assert.equal(expiredOverview.doubao?.configured, false);
+  assert.equal(expiredOverview.detected_agents?.doubao?.installed, false);
+  assert.equal(expiredOverview.needs_attention, true);
+});

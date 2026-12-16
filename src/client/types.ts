@@ -82,6 +82,8 @@ export interface SetupReport {
 export interface SetupAgentOverview {
   agent: Agent;
   configured: boolean;
+  detected?: boolean;
+  detected_reason?: string;
   overall: SetupReport["overall"];
   version: string | null;
   installed_optional_skills: string[];
@@ -90,6 +92,17 @@ export interface SetupAgentOverview {
   conflict: SetupItem[];
   updated_items: string[];
   next_steps: string[];
+}
+
+export interface SetupDoubaoOverview {
+  configured: boolean;
+  auth: DoubaoAccessView;
+  installed_on: Agent[];
+}
+
+export interface DetectedAgentStatus {
+  installed: boolean;
+  reason: string;
 }
 
 export interface SetupOverview {
@@ -103,6 +116,8 @@ export interface SetupOverview {
   show_banner: boolean;
   checked_at: number;
   agents: SetupAgentOverview[];
+  doubao?: SetupDoubaoOverview;
+  detected_agents?: Record<string, DetectedAgentStatus>;
 }
 
 export type ProbeState =
@@ -232,20 +247,62 @@ export function sendDisabledReason(
     : "请先查阅会话，核对是否支持发送";
 }
 
+export function isTargetDetected(
+  overview: SetupOverview | null,
+  targetAgent: string,
+): boolean {
+  if (!overview) return false;
+  const detected = overview.detected_agents?.[targetAgent];
+  if (detected) return detected.installed;
+  if (targetAgent === "doubao") return overview.doubao?.configured === true;
+  const agentRow = overview.agents?.find((a) => a.agent === targetAgent);
+  return Boolean(agentRow && (agentRow.detected || agentRow.configured));
+}
+
+export function recommendOptionalSkills(
+  currentAgent: string,
+  catalog: readonly NotifySkillEntry[],
+  installed: readonly string[],
+  overview: SetupOverview | null,
+): string[] {
+  const chosen = new Set<string>();
+  for (const name of installed) {
+    if (catalog.length === 0 || catalog.some((entry) => entry.name === name)) {
+      chosen.add(name);
+    }
+  }
+  if (overview) {
+    for (const entry of catalog) {
+      if (!entry.available) continue;
+      if (entry.target_agent === currentAgent) continue;
+      if (isTargetDetected(overview, entry.target_agent)) {
+        chosen.add(entry.name);
+      }
+    }
+  }
+  if (catalog.length === 0) return [...chosen];
+  return catalog
+    .filter((entry) => chosen.has(entry.name))
+    .map((entry) => entry.name);
+}
+
 export function pickPreferredInstallAgent(
   overview: SetupOverview | null,
   preferred?: string,
 ): string {
   if (preferred) return preferred;
+  const needAttention = overview?.agents?.find(
+    (a) =>
+      a.configured &&
+      (a.outdated.length > 0 ||
+        a.missing.length > 0 ||
+        a.conflict.length > 0 ||
+        a.overall === "unavailable"),
+  )?.agent;
+  if (needAttention) return needAttention;
+  if (overview?.doubao?.auth.state === "expired") return "doubao";
   return (
-    overview?.agents?.find(
-      (a) =>
-        a.configured &&
-        (a.outdated.length > 0 ||
-          a.missing.length > 0 ||
-          a.conflict.length > 0 ||
-          a.overall === "unavailable"),
-    )?.agent ?? "claude"
+    overview?.agents?.find((a) => a.detected || a.configured)?.agent ?? "claude"
   );
 }
 

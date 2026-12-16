@@ -6,6 +6,10 @@
   - 将 `engines.dsh` 放宽至 `>=0.2.0 <0.4.0`，同步扩展 `peerDependencies` 中 `@deepseek-ai/dsh-home-paths` 与 `@deepseek-ai/dsh-tools` 兼容范围至覆盖 `0.2.x` 与 `0.3.x`（含 `0.3.0-rc.2`），开发依赖升级至 `0.3.0-rc.2` / `@deepseek-ai/cordis` `4.2.0`。
   - 适配 DSH `0.3.0` 的 `system-prompt/assemble` 与工具目录分离变更：在 TeamRelay 作用域注册轻量过滤 `ToolRegistry` root，外部分工时从模型工具列表隐藏 `web_search` 并保留 `tools.guard` 兜底提示，同时保持对 `0.2.x` 的向下兼容。
   - 更新冒烟脚本动态读取当前包名与版本，并在 DSH `0.3.0-rc.2` 与 `0.2.1-rc.2` 双版本隔离宿主验证通过。
+- **前置安装接入重构、豆包独立 Agent 接入与智能默认勾选**：
+  - 将「豆包」提升为前置安装接入中的独立 Agent 项，独立承接豆包登录态管理（扫码/短信登录、检测、退出）与 `doubao-notify` 跨 Agent 分发矩阵（支持一键补装到各本地 Agent）；将 `agy` CLI 终端沙箱开关归回 Antigravity 专属页，消除跨 Agent 配置串台。
+  - 重设计前置安装抽屉为宽双栏 Master-Detail 布局（左侧 5 个 Agent 实时状态导航 + 顶部全局就绪汇总与一键修复；右侧分层展示状态总览、专属配置、2 列接力 Skill 开关卡片、外露待处理项与固定底部操作栏，窄屏自适应）。
+  - 服务端 `setup_overview` 新增各 Agent 本机环境探测（`detected_agents`）与豆包独立摘要（`doubao`），前端按本机实际检测到的 Agent 自动默认勾选对应的可选接力 Skill，免去逐项手动核对与勾选。
 
 ## 0.4.0 - 2026-12-11
 

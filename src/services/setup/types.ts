@@ -72,6 +72,8 @@ export interface SetupReport {
 export interface SetupAgentOverview {
   agent: Agent;
   configured: boolean;
+  detected?: boolean;
+  detected_reason?: string;
   overall: SetupReport["overall"];
   version: string | null;
   installed_optional_skills: string[];
@@ -80,6 +82,17 @@ export interface SetupAgentOverview {
   conflict: SetupItem[];
   updated_items: string[];
   next_steps: string[];
+}
+
+export interface SetupDoubaoOverview {
+  configured: boolean;
+  auth: DoubaoAccessView;
+  installed_on: Agent[];
+}
+
+export interface DetectedAgentStatus {
+  installed: boolean;
+  reason: string;
 }
 
 export interface SetupOverview {
@@ -93,6 +106,8 @@ export interface SetupOverview {
   show_banner: boolean;
   checked_at: number;
   agents: SetupAgentOverview[];
+  doubao?: SetupDoubaoOverview;
+  detected_agents?: Record<string, DetectedAgentStatus>;
 }
 
 export interface SetupVersionState {
