@@ -45,6 +45,58 @@ test('HTTP 接力落库后重启仍防重，中断转 unknown，只查询不创�
   assert.equal((await routes[MESSAGE_STATUS_PATH](request({ request_id: 'missing' }))).status, 404);
 });
 
+test('HTTP 接力遇到失效的目标 ID 时提示用户改选或新建会话', async t => {
+  const dir = mkdtempSync(join(tmpdir(), 'relay-stale-target-'));
+  const store = openRelayStore({ dataDir: dir });
+  t.after(() => { store.close(); rmSync(dir, { recursive: true, force: true }); });
+  let targetClosed = false;
+  const sentTo = [];
+  const routes = createMessageRoutes({
+    credentials: { verify: token => token === 'local' },
+    relay: createRelayService({
+      store,
+      adapters: { get: () => ({
+        capabilities: () => ({ sendMessage: true }),
+        snapshot: async id => id === 'unavailable'
+          ? { closed: false, check_error: '状态查询失败' }
+          : { closed: id === 'old-target' && targetClosed, held: true },
+        sendMessage: async id => { sentTo.push(id); return { status: 'queued' }; },
+      }) },
+      subscriptions: { closeSession: async () => {} },
+      notifications: { drain: async () => {} },
+      checks: {}, skillInstall: {}, listDshSessions: async () => [],
+    }),
+  });
+  const request = (path, body) => routes[path](new Request('http://127.0.0.1', {
+    method: 'POST',
+    headers: { Authorization: 'Bearer local', 'Content-Type': 'application/json' },
+    body: JSON.stringify(body),
+  }));
+  const input = { request_id: 'stale-target', agent: 'claude', external_session_id: 'old-target', content: '接力任务' };
+  const before = await request(MESSAGE_PATH, { ...input, request_id: 'first-task' });
+  assert.equal((await before.json()).status, 'queued');
+  targetClosed = true;
+
+  const response = await request(MESSAGE_PATH, input);
+  assert.equal(response.status, 202);
+  const rejected = await response.json();
+  assert.equal(rejected.status, 'rejected');
+  assert.match(rejected.error, /外部会话不存在或已归档.*询问用户.*已有会话.*新建会话/);
+  const retry = await (await request(MESSAGE_PATH, input)).json();
+  assert.equal(retry.duplicate, true);
+  assert.equal(retry.error, rejected.error);
+  const status = await (await request(MESSAGE_STATUS_PATH, { request_id: input.request_id })).json();
+  assert.equal(status.error, rejected.error);
+
+  const unavailable = await request(MESSAGE_PATH, { ...input, request_id: 'lookup-failed', external_session_id: 'unavailable' });
+  assert.equal((await unavailable.json()).error, '状态查询失败');
+  assert.deepEqual(sentTo, ['old-target']);
+
+  const replacement = await request(MESSAGE_PATH, { ...input, request_id: 'confirmed-target', external_session_id: 'replacement' });
+  assert.equal((await replacement.json()).status, 'queued');
+  assert.deepEqual(sentTo, ['old-target', 'replacement']);
+});
+
 for (const agent of ['claude', 'codex', 'agy']) {
   test(`${agent}-notify 独立脚本读取共享配置，固定目标 Agent，支持文件正文与状态查询`, async t => {
     const root = mkdtempSync(join(tmpdir(), '接力 skill-'));
