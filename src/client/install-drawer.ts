@@ -295,47 +295,23 @@ export function renderInstallDrawer(ctx: InstallDrawerContext) {
             "打开独立 Chrome 或 Edge 窗口完成扫码/短信登录后自动保存至本机私有文件，与 TeamRelay 共用登录态，无需启用 TeamRelay。",
           ),
           onDoubaoAction &&
+            state === "logging_in" &&
             h(
               "div",
               { className: "row" },
-              state === "logging_in"
-                ? h(
-                    "button",
-                    {
-                      type: "button",
-                      disabled: installBusy || doubaoBusy,
-                      onClick: () => onDoubaoAction("cancel"),
-                    },
-                    "取消登录",
-                  )
-                : h(
-                    "button",
-                    {
-                      type: "button",
-                      className: ["signed_out", "expired", "unavailable"].includes(
-                        state,
-                      )
-                        ? "primary"
-                        : undefined,
-                      disabled: installBusy || doubaoBusy,
-                      onClick: () => onDoubaoAction("login"),
-                    },
-                    ["saved", "connected", "expired"].includes(state)
-                      ? "重新登录豆包"
-                      : "登录豆包",
-                  ),
               h(
                 "button",
                 {
                   type: "button",
-                  disabled:
-                    installBusy ||
-                    doubaoBusy ||
-                    state === "logging_in" ||
-                    state === "signed_out",
-                  onClick: () => onDoubaoAction("check"),
+                  disabled: installBusy || doubaoBusy,
+                  onClick: () => onDoubaoAction("cancel"),
                 },
-                doubaoBusy ? "处理中…" : "检测登录状态",
+                "取消登录",
+              ),
+              h(
+                "span",
+                { className: "warn small" },
+                "等待独立浏览器完成扫码/短信登录…",
               ),
             ),
           doubaoError &&

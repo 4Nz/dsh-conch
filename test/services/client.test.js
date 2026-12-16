@@ -578,7 +578,12 @@ test('前置安装抽屉：按本机实测自动默认勾选接力 Skill，豆�
               ? { state: doubaoState, message: '尚未登录豆包' }
               : undefined,
             optional_skills: catalog,
-            installed_optional_skills: claudeHasDoubao && args.agent === 'claude' ? ['doubao-notify'] : [],
+            installed_optional_skills:
+              args.agent === 'agy'
+                ? ['agy-notify', 'doubao-notify']
+                : claudeHasDoubao && args.agent === 'claude'
+                  ? ['doubao-notify']
+                  : [],
             next_steps: [],
           },
         };
@@ -626,10 +631,17 @@ test('前置安装抽屉：按本机实测自动默认勾选接力 Skill，豆�
   const dist = ui.nodes(tree).find(n => n.props?.['data-dsh-part'] === 'doubao-distribution');
   assert.ok(dist, '豆包独立页应展示 doubao-notify 分发状态矩阵');
 
-  // 在豆包页点「一键补装」给 Claude 安装 doubao-notify
+  // 在豆包页点「一键补装」给 Claude 安装 doubao-notify，且常规态不重复渲染「登录豆包」按钮
+  const loginBtns = ui.nodes(tree).filter(n => n.type === 'button' && n.children.includes('登录豆包'));
+  assert.equal(loginBtns.length, 1, '豆包页常规态只应在底部操作栏渲染一个「登录豆包」按钮');
   const claudeDistRow = ui.nodes(dist).find(n => n.props?.className === 'setup-dist-row' && ui.nodes(n).some(x => x.children?.includes('Claude Code')));
   ui.nodes(claudeDistRow).find(n => n.type === 'button' && n.children.includes('一键补装')).props.onClick();
   await ui.flush(); tree = ui.render();
   const installCall = calls.find(c => c.endpoint === 'setup_install' && c.args?.agent === 'claude');
   assert.ok(installCall && installCall.args.optional_skills.includes('doubao-notify'));
+
+  // 切到 Antigravity 页：即使此前已有 setupOverview，也不应抢跑漏勾已安装的 agy-notify 和 doubao-notify
+  ui.nodes(tree).find(n => n.type === 'button' && n.props['data-dsh-part'] === 'setup-agent-tab' && n.props['data-agent'] === 'agy').props.onClick();
+  tree = ui.render(); await ui.flush(); tree = ui.render(); await ui.flush(); tree = ui.render();
+  assert.deepEqual(checkedSkillNames(), ['claude-notify', 'codex-notify', 'agy-notify', 'doubao-notify']);
 });

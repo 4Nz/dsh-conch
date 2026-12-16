@@ -245,7 +245,7 @@ export function createSetupService({
     return {
       key: "doubao_auth",
       status: "missing",
-      message: "尚未登录豆包；请点击本页的「登录豆包」完成扫码或短信登录",
+      message: "尚未登录豆包；请切换到左侧「豆包」页签点击「登录豆包」完成扫码或短信登录",
     };
   }
 
@@ -284,7 +284,7 @@ export function createSetupService({
       !["saved", "connected"].includes(report.doubao_auth.state)
     ) {
       steps.push(
-        "使用 doubao-notify 需要本机已登录豆包：请点击本页的「登录豆包」在独立浏览器窗口完成扫码或短信登录（无需启用 TeamRelay）",
+        "使用 doubao-notify 需要本机已登录豆包：请切换到左侧「豆包」页签点击「登录豆包」在独立浏览器窗口完成扫码或短信登录（无需启用 TeamRelay）",
       );
     }
     if (report.items.some((i) => i.key === "shell" && i.status === "ok")) {

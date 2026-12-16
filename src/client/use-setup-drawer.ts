@@ -222,6 +222,8 @@ export function useSetupDrawer({
       drawer !== "install" ||
       installAgent === "doubao" ||
       !setupOverview ||
+      !setupReport ||
+      (setupReport.agent && setupReport.agent !== installAgent) ||
       optionalTouched.current ||
       autoRecommendedWithOverview.current ||
       notifyCatalog.length === 0
@@ -229,7 +231,7 @@ export function useSetupDrawer({
       return;
     }
     autoRecommendedWithOverview.current = true;
-    const installed = setupReport?.installed_optional_skills ?? [];
+    const installed = setupReport.installed_optional_skills ?? [];
     const recommended = recommendOptionalSkills(
       installAgent,
       notifyCatalog,
@@ -432,6 +434,7 @@ export function useSetupDrawer({
     autoRecommendedWithOverview.current = false;
     setEnableAgySandbox(false);
     setInstallAgent(value);
+    setNotifyCatalog([]);
     setOptionalSkills([]);
     setSetupReport(null);
     setDoubaoError("");
