@@ -9,6 +9,33 @@ export interface AdapterCapabilities {
   // 开新会话执行一次性提示词（如安装通知 Skill）；不支持时声明 false。
   runPrompt: boolean;
   createSession?: boolean;
+  // 发送前只读接收探针能力；无法可靠探测时声明 false。
+  receiveProbe?: boolean;
+}
+export interface QueueBlockInfo {
+  message_id: string;
+  reason:
+    | "waiting_ack"
+    | "busy"
+    | "no_channel_flag"
+    | "unreceived_timeout"
+    | "process_exited"
+    | "no_waiter"
+    | "serial_busy";
+  message: string;
+  waiting_seconds: number;
+  since: number;
+  queued_count?: number;
+}
+export interface ReceiveProbeResult {
+  status: "ready" | "unready" | "uncertain" | "unsupported";
+  method?: string;
+  reason?: string;
+  hint?: string;
+  // 绑定到当前会话进程实例（如 claude:pid:<pid>:session:<id>）；重启或换进程后失效重验。
+  process_key?: string | null;
+  blocked?: QueueBlockInfo | null;
+  checked_at: number;
 }
 // 外部会话中的位置，存入订阅的 cursor 作为基线。
 export interface SessionCursor {
@@ -68,6 +95,7 @@ export interface Snapshot {
   last_activity_age_seconds?: number | null;
   send_allowed?: boolean;
   send_reason?: string;
+  receive_probe?: ReceiveProbeResult | null;
   // 实际查询失败；与 Codex 正常的实时状态 unknown 说明分开。
   check_error: string | null;
   // 基线后新完成的轮次（包含订阅时进行中的同轮）；后续轮次活跃不抹掉此完成证据。
@@ -136,6 +164,11 @@ export interface AgentAdapter {
   messageProgress?(sessionId: string, message: {
     message_id: string; content: string; external_ref: string | null; created_at: number;
   }): Promise<MessageProgress>;
+  // 发送前或查阅时的零污染接收就绪探针；不写入会话历史、不触发模型执行。
+  probeReceive?(
+    sessionId: string,
+    options?: { visibleOnly?: boolean; fresh?: boolean },
+  ): Promise<ReceiveProbeResult>;
   dispose?(): void | Promise<void>;
   sendMessage(
     sessionId: string,

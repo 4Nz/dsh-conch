@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import {
   AdapterError,
+  type ReceiveProbeResult,
   type SendResult,
   type Snapshot,
   type StartVisibleSessionResult,
@@ -141,6 +142,7 @@ export function createMessagingHandlers(
         });
         const adapter = adapters.get(selected);
         let sendResult: SendResult;
+        let receiveProbe: ReceiveProbeResult | null = null;
         // 发送前快照：发送成功后作为订阅基线，避免重新读取已发送后的历史。
         let baselineSnapshot: Snapshot | null = null;
         if (!ownsLock) {
@@ -189,17 +191,40 @@ export function createMessagingHandlers(
               };
             } else {
               baselineSnapshot = snapshot;
-              const sendOpts =
-                args.visible_only === true || selected === "doubao" || deepThink
-                  ? {
-                      ...(args.visible_only === true ? { visibleOnly: true } : {}),
-                      ...(deepThink ? { deepThink: true } : {}),
-                      ...(selected === "doubao" ? { messageId: message.id } : {}),
-                    }
-                  : undefined;
-              sendResult = sendOpts
-                ? await adapter.sendMessage(external, content, sendOpts)
-                : await adapter.sendMessage(external, content);
+              if (adapter.probeReceive) {
+                receiveProbe = await adapter
+                  .probeReceive(external, {
+                    visibleOnly: args.visible_only === true,
+                    fresh: true,
+                  })
+                  .catch((error) => ({
+                    status: "uncertain" as const,
+                    method: "probe_error",
+                    reason: messageOf(error),
+                    checked_at: Date.now(),
+                  }));
+              }
+              if (receiveProbe?.status === "unready") {
+                sendResult = {
+                  status: "rejected",
+                  reason:
+                    [receiveProbe.reason, receiveProbe.hint]
+                      .filter(Boolean)
+                      .join("；") || "目标会话当前不可接收消息",
+                };
+              } else {
+                const sendOpts =
+                  args.visible_only === true || selected === "doubao" || deepThink
+                    ? {
+                        ...(args.visible_only === true ? { visibleOnly: true } : {}),
+                        ...(deepThink ? { deepThink: true } : {}),
+                        ...(selected === "doubao" ? { messageId: message.id } : {}),
+                      }
+                    : undefined;
+                sendResult = sendOpts
+                  ? await adapter.sendMessage(external, content, sendOpts)
+                  : await adapter.sendMessage(external, content);
+              }
             }
           } catch (error) {
             sendResult = { status: "failed", error: messageOf(error) };
@@ -278,6 +303,7 @@ export function createMessagingHandlers(
         return {
           message: saved,
           subscription: createdSubscription,
+          ...(receiveProbe ? { receive_probe: receiveProbe } : {}),
           ...(subscriptionError
             ? { subscription_error: subscriptionError }
             : {}),

@@ -5,6 +5,7 @@ import { createHash, randomUUID } from "node:crypto";
 import { AdapterError } from "../types.js";
 import type {
   AgentAdapter,
+  ReceiveProbeResult,
   SendResult,
   SessionCursor,
   SessionInfo,
@@ -605,8 +606,104 @@ export function createCodexAdapter(
       snapshot: true,
       sendMessage: !!options.bindings,
       runPrompt: false,
-      ...(options.bindings ? { createSession: true } : {}),
+      ...(options.bindings ? { createSession: true, receiveProbe: true } : {}),
     }),
+    async probeReceive(sessionId, probeOptions): Promise<ReceiveProbeResult> {
+      const checkedAt = Date.now();
+      if (!options.bindings) {
+        return {
+          status: "unsupported",
+          method: "codex_daemon_probe",
+          reason: "Codex 未启用发送绑定",
+          checked_at: checkedAt,
+        };
+      }
+      checkId(sessionId);
+      if (probeOptions?.visibleOnly && bound(sessionId)) {
+        return {
+          status: "unready",
+          method: "codex_daemon_probe",
+          reason: "目标是 Relay 专用后台会话，请提供 Codex 桌面或 CLI 会话 ID",
+          checked_at: checkedAt,
+        };
+      }
+      if (sending.has(sessionId)) {
+        return {
+          status: "unready",
+          method: "codex_daemon_probe",
+          reason: "此会话正在发送消息",
+          blocked: {
+            message_id: "",
+            reason: "serial_busy",
+            message: "同会话正在发送消息",
+            waiting_seconds: 0,
+            since: checkedAt,
+          },
+          checked_at: checkedAt,
+        };
+      }
+      try {
+        return await using(async (client) => {
+          if (client.transport === "stdio") {
+            return {
+              status: "unready",
+              method: "codex_daemon_probe",
+              reason: "当前连接仅支持历史查询，本机 Codex daemon 不可达",
+              hint: "请启动 Codex 桌面端或确认 Codex daemon 在线后重试",
+              checked_at: checkedAt,
+            };
+          }
+          const current = object(
+            object(
+              await client.request("thread/read", {
+                threadId: sessionId,
+                includeTurns: false,
+              }),
+            ).thread,
+          );
+          if (string(current.id) !== sessionId) bad();
+          const status = string(object(current.status).type);
+          if (bound(sessionId) && status === "active") {
+            return {
+              status: "unready",
+              method: "codex_daemon_probe",
+              reason: "目标 Relay 专用 Codex 会话正在处理中",
+              process_key: `codex:${endpoint}:${sessionId}`,
+              blocked: {
+                message_id: "",
+                reason: "busy",
+                message: "专用会话正在执行轮次",
+                waiting_seconds: 0,
+                since: checkedAt,
+              },
+              checked_at: checkedAt,
+            };
+          }
+          return {
+            status: "ready",
+            method: "codex_daemon_probe",
+            process_key: `codex:${endpoint}:${sessionId}`,
+            blocked: null,
+            checked_at: checkedAt,
+          };
+        });
+      } catch (error) {
+        if (error instanceof CodexRpcError && [-32600, -32602, -32001].includes(error.code)) {
+          return {
+            status: "unready",
+            method: "codex_daemon_probe",
+            reason: "Codex 会话不存在或当前不可接收消息",
+            checked_at: checkedAt,
+          };
+        }
+        return {
+          status: "uncertain",
+          method: "codex_daemon_probe",
+          reason: error instanceof Error ? error.message : "无法探测 Codex daemon 状态",
+          checked_at: checkedAt,
+        };
+      }
+    },
     async dispose() {
       disposed = true;
       for (const starter of activeStarters) {

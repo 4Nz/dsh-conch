@@ -6,6 +6,7 @@ import { setTimeout as sleep } from "node:timers/promises";
 import { AdapterError } from "../types.js";
 import type {
   AgentAdapter,
+  ReceiveProbeResult,
   RunPromptResult,
   RuntimeStatus,
   SendResult,
@@ -40,6 +41,7 @@ export interface ClaudeAdapterOptions {
     accept(
       sessionId: string,
     ): Promise<{ status: "queued" } | { status: "rejected"; reason: string }>;
+    probeReceive?(sessionId: string): Promise<ReceiveProbeResult>;
   };
 }
 interface Runtime {
@@ -339,7 +341,66 @@ export function createClaudeAdapter(
       snapshot: true,
       sendMessage: true,
       runPrompt: true,
+      receiveProbe: true,
     }),
+    async probeReceive(sessionId, probeOptions): Promise<ReceiveProbeResult> {
+      checkId(sessionId);
+      const checkedAt = Date.now();
+      const file = await findFile(sessionId);
+      if (!file) {
+        return {
+          status: "unready",
+          method: "claude_session_check",
+          reason: "外部会话不存在",
+          checked_at: checkedAt,
+        };
+      }
+      const state = await runtimeOf(sessionId, probeOptions?.fresh !== false);
+      if (state.error) {
+        return {
+          status: "uncertain",
+          method: "claude_runtime_check",
+          reason: `无法确认会话状态：${state.error}`,
+          checked_at: checkedAt,
+        };
+      }
+      if (state.held) {
+        if (options.channel?.probeReceive) {
+          return options.channel.probeReceive(sessionId);
+        }
+        return {
+          status: "unready",
+          method: "claude_channel_probe",
+          reason: "会话已被终端进程持有且未配置 Agent Relay channel",
+          hint: "请先在「前置安装接入」完成 Claude channel 安装，或退出终端后再由后台 resume",
+          checked_at: checkedAt,
+        };
+      }
+      if (probeOptions?.visibleOnly) {
+        return {
+          status: "unready",
+          method: "claude_runtime_check",
+          reason:
+            "目标 Claude 未在终端中运行，请先在可见终端用 claude --resume <会话 ID> 打开并启用 channel；不使用后台 resume",
+          checked_at: checkedAt,
+        };
+      }
+      if (state.runtime === "busy") {
+        return {
+          status: "unready",
+          method: "claude_runtime_check",
+          reason: "会话处理中",
+          checked_at: checkedAt,
+        };
+      }
+      return {
+        status: "ready",
+        method: "claude_resume_check",
+        process_key: null,
+        blocked: null,
+        checked_at: checkedAt,
+      };
+    },
     async listSessions({ limit = 50 } = {}) {
       let dirs: string[];
       try {
