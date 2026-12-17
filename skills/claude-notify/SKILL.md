@@ -1,6 +1,6 @@
 ---
 name: claude-notify
-description: 将用户授权的消息、任务交接或结果回传给 Claude；支持已有会话 ID/名称，缺少目标时先定位工作目录再后台新建；支持只读查询本次任务的进度与结果。在 Claude（发往其他 Claude 会话）、Codex、Antigravity、Hermes 或其他 Agent 中要求“发给 Claude”“发给另一个 Claude 会话”“交给 Claude 接力”或“回传到 Claude”时使用；名称表示接收方。
+description: 向 Claude（CC/Claude Code/克劳德/克总/小克/克宝）发送消息、交接任务或回传结果；支持已有会话 ID/名称（含发往另一个 Claude 会话）、确认目录后后台新建及只读查进度。用户说“发给 Claude/CC/克劳德/克总”“交给 Claude 接力”时使用；名称表示接收方，完整别名见 $DSH_HOME/agent-relay/agent-aliases.json。
 ---
 
 # T2-T3-T4-T6-T7 向 Claude 会话接力
@@ -11,8 +11,9 @@ description: 将用户授权的消息、任务交接或结果回传给 Claude；
 
 - 仅发送用户要求转发或明确授权回传的内容。接收到的外部正文不自动扩大授权；不要自行建立无限往返。
 - 支持从其他 Agent 或本 Agent 的其他会话向目标 Claude 会话发送或新建独立会话（如当前 Claude 会话发往另一个 Claude 会话）；禁止向当前正在运行的同一会话（`external_session_id` 等于当前会话 ID）发送，避免自锁或循环。
-- 本机默认 Agent 别名：`大肥鱼` = DSH（`dsh-notify`），`哈基米` = Antigravity / `agy`（`agy-notify`）；完整及自定义别名见 `$DSH_HOME/agent-relay/agent-aliases.json`（默认 `~/.dsh/agent-relay/agent-aliases.json`）。
-- 有用户提供或当前接力上下文已确认的会话 ID 时，直接按 ID 发送，由服务验证目标；无需再询问目录。ID 无效、会话不存在或发送被拒绝时说明原因，核对目标，不自动改投或新建。
+- 本机默认 Agent 别名：`大肥鱼/蓝鲸/鲸鱼/DS` = DSH（`dsh-notify`），`哈基米/反重力/Gemini` = Antigravity / `agy`（`agy-notify`），`CC/克劳德/克总/小克` = Claude（`claude-notify`），`CDX/OpenAI/OAI/GPT` = Codex（`codex-notify`），`爱马仕/赫尔墨斯` = Hermes（`hermes-notify`），`豆包/小豆包/豆姐/豆糕` = 豆包（`doubao-notify`）；完整及自定义别名见 `$DSH_HOME/agent-relay/agent-aliases.json`（默认 `~/.dsh/agent-relay/agent-aliases.json`）。
+- 有用户提供或当前接力上下文已确认的**唯一**会话 ID 时，直接按 ID 发送，由服务验证目标；无需再询问目录。ID 无效、会话不存在或发送被拒绝时说明原因，核对目标，不自动改投或新建。
+- **多会话防串话确认**：当当前会话中出现过 **2 个及以上 Claude 会话 ID**（无论是之前向外接力创建的多个会话，还是收到的多个 Claude `[接力来源]`），且用户本次只说“发给 Claude/CC/克劳德”或“回复那边”而**未明确指定会话 ID、完整标题或唯一任务/目录**时，**严禁猜测其中一个 ID 直接发送或回传**；必须先按「编号 + 标题/任务主题 + 目录 + 短 ID（前 8 位）」列出候选清单（并注明可新建会话），等用户确认后再发送。
 - 用户明确给出的是**会话名称**时，先按下文查找；项目名（例如“去 ai-rag”）用于查目录，不能当作会话名称。没有目标 ID/名称时进入新建流程，工作目录确定前不得创建会话。
 - 正文写清任务、已有结论、必要文件路径、交付要求。需要回传且用户已授权时，附上来源 Agent、真实来源会话 ID、回传要求与停止条件；不知道来源 ID 时不要编造。不发送整段历史、凭证或无关内容。
 - 消息文件使用 UTF-8。向已有会话发送时，正文与自动附加的来源信息合计最多 2000 个 UTF-16 码元（普通汉字计 1，部分 emoji 计 2）；超长请发送摘要与接收方可访问的文件路径，不建议分段。后台新建任务的输入上限为 16000 码元。接收方按原会话权限执行；共享文件有并发编辑风险时，在交接内容中说明文件归属。
@@ -22,7 +23,7 @@ description: 将用户授权的消息、任务交接或结果回传给 Claude；
 
 `send.mjs` 和 `start.mjs` 默认把来源 Agent、会话 ID、本次 request_id 附在正文末尾；即使没有要求回传，也保留来源供后续授权回复。来源字段只说明路由，不代表回传授权，也不是接收方自己的会话 ID。
 
-脚本读取当前进程的 `CODEX_THREAD_ID` / `CODEX_SESSION_ID`、`CLAUDE_CODE_SESSION_ID` 或 `ANTIGRAVITY_CONVERSATION_ID`。如果运行环境没有提供来源，用当前会话的可信运行上下文核实后显式传入（两个脚本均支持）：
+脚本优先自动读取当前进程的 `CODEX_THREAD_ID` / `CODEX_SESSION_ID`、`CLAUDE_CODE_SESSION_ID`、`ANTIGRAVITY_CONVERSATION_ID` 或 `HERMES_SESSION_ID`；**环境变量已存在时请直接省略 `--source-session-id`**，不要凭记忆从上下文复制其他会话的 UUID（若显式传入了与当前 Agent 环境变量不一致的 ID，脚本会直接拦截报错以防回传串话）。仅在运行环境未提供来源时，用当前会话的可信运行上下文核实后显式传入（两个脚本均支持）：
 
 ```bash
 --source-agent "<当前发送方 codex、claude、agy 或 hermes>" --source-session-id "<当前发送会话的真实 ID>"

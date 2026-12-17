@@ -203,6 +203,28 @@ for (const name of ['claude-notify', 'codex-notify', 'agy-notify']) {
     assert.throws(() => sender.resolveSource({ source_agent: 'claude', source_session_id: '不是ID' }, {}), /来源/);
     assert.deepEqual(sender.resolveSource({ source_agent: 'agy', source_session_id: agy }, { CODEX_THREAD_ID: codex }), { agent: 'agy', session_id: agy });
     assert.deepEqual(sender.resolveSource({ source_agent: 'claude', source_session_id: claude }, { CODEX_THREAD_ID: codex }), { agent: 'claude', session_id: claude });
+    // 同 Agent 环境变量与显式来源不一致时直接拦截，防止手抄错 UUID 导致回传串话；一致（忽略大小写）或环境自身冲突时放行。
+    const otherClaude = '55555555-5555-4555-8555-555555555555';
+    assert.throws(
+      () => sender.resolveSource({ source_agent: 'claude', source_session_id: otherClaude }, { CLAUDE_CODE_SESSION_ID: claude }),
+      /不一致.*串话/,
+    );
+    assert.throws(
+      () => sender.resolveSource({ source_agent: 'codex', source_session_id: otherClaude }, { CODEX_THREAD_ID: codex }),
+      /不一致.*串话/,
+    );
+    assert.throws(
+      () => sender.resolveSource({ source_agent: 'agy', source_session_id: otherClaude }, { ANTIGRAVITY_CONVERSATION_ID: agy }),
+      /不一致.*串话/,
+    );
+    assert.deepEqual(
+      sender.resolveSource({ source_agent: 'claude', source_session_id: claude.toUpperCase() }, { CLAUDE_CODE_SESSION_ID: claude }),
+      { agent: 'claude', session_id: claude },
+    );
+    assert.deepEqual(
+      sender.resolveSource({ source_agent: 'codex', source_session_id: codex }, { CODEX_THREAD_ID: codex, CODEX_SESSION_ID: otherClaude }),
+      { agent: 'codex', session_id: codex },
+    );
     assert.equal(sender.resolveSource({ omit_source: true }, { CODEX_THREAD_ID: codex }), null);
     assert.throws(() => sender.resolveSource({ omit_source: true, source_agent: 'claude', source_session_id: claude }), /来源/);
     assert.equal(sender.withSource('原文', null, '旧请求'), '原文');

@@ -9,6 +9,14 @@ import { fileURLToPath } from 'node:url';
 import { createServer } from 'node:http';
 import { createNotificationCredentialService } from '../../lib/services/credentials.js';
 
+function cleanChildEnv(extra = {}) {
+  const env = { ...process.env, ...extra };
+  for (const key of ['CODEX_THREAD_ID', 'CODEX_SESSION_ID', 'CLAUDE_CODE_SESSION_ID', 'ANTIGRAVITY_CONVERSATION_ID', 'HERMES_SESSION_ID']) {
+    if (!Object.hasOwn(extra, key)) delete env[key];
+  }
+  return env;
+}
+
 test('发送器每次读新配置，支持空格中文路径和自定义 DSH_HOME，不泄露凭证', async (t) => {
  const {sendNotification, notificationConfigPath} = await import('../../skills/dsh-notify/send.mjs');
  const home=mkdtempSync(join(tmpdir(),'relay 客户端-'));
@@ -43,14 +51,14 @@ test('发送器每次读新配置，支持空格中文路径和自定义 DSH_HOM
  assert.equal(received[1].authorization,'Bearer '+secondToken);
  assert.equal(received[0].body.request_id,received[1].body.request_id);
  assert.equal(JSON.stringify([a,b]).includes(secondToken),false);
- const cli=await promisify(execFile)(process.execPath,[fileURLToPath(new URL('../../skills/dsh-notify/send.mjs',import.meta.url)),'--agent','codex','--external-session-id',input.external_session_id,'--request-id','stable','--summary','CLI 完成'],{env:{...process.env,DSH_AGENT_RELAY_CONFIG:path}});
+ const cli=await promisify(execFile)(process.execPath,[fileURLToPath(new URL('../../skills/dsh-notify/send.mjs',import.meta.url)),'--agent','codex','--external-session-id',input.external_session_id,'--request-id','stable','--summary','CLI 完成'],{env:cleanChildEnv({DSH_AGENT_RELAY_CONFIG:path})});
  assert.equal(JSON.parse(cli.stdout).accepted,true);
  assert.equal(cli.stdout.includes(secondToken),false);
  const linked=join(home,'linked-skill');
  symlinkSync(fileURLToPath(new URL('../../skills/dsh-notify',import.meta.url)),linked,process.platform==='win32'?'junction':'dir');
- const linkedCli=await promisify(execFile)(process.execPath,[join(linked,'send.mjs'),'--agent','codex','--external-session-id',input.external_session_id,'--request-id','stable','--summary','链接调用完成'],{env:{...process.env,DSH_AGENT_RELAY_CONFIG:path}});
+ const linkedCli=await promisify(execFile)(process.execPath,[join(linked,'send.mjs'),'--agent','codex','--external-session-id',input.external_session_id,'--request-id','stable','--summary','链接调用完成'],{env:cleanChildEnv({DSH_AGENT_RELAY_CONFIG:path})});
  assert.equal(JSON.parse(linkedCli.stdout).accepted,true);
- const agyCli=await promisify(execFile)(process.execPath,[fileURLToPath(new URL('../../skills/dsh-notify/send.mjs',import.meta.url)),'--agent','agy','--external-session-id','c46e2078-81c9-4e79-b6cd-98b6267ae3e4','--request-id','agy-req-1','--summary','Antigravity 完成'],{env:{...process.env,DSH_AGENT_RELAY_CONFIG:path}});
+ const agyCli=await promisify(execFile)(process.execPath,[fileURLToPath(new URL('../../skills/dsh-notify/send.mjs',import.meta.url)),'--agent','agy','--external-session-id','c46e2078-81c9-4e79-b6cd-98b6267ae3e4','--request-id','agy-req-1','--summary','Antigravity 完成'],{env:cleanChildEnv({DSH_AGENT_RELAY_CONFIG:path})});
  assert.equal(JSON.parse(agyCli.stdout).accepted,true);
  assert.equal(received.at(-1).body.agent,'agy');
 });
@@ -118,7 +126,7 @@ test('CLI 定向发送传入名称和 ID，使用专用路径并展示重名候�
   const token = credentials.ensure().token;
   await assert.rejects(promisify(execFile)(process.execPath, [fileURLToPath(new URL('../../skills/dsh-notify/send.mjs', import.meta.url)),
     '--agent', 'codex', '--external-session-id', 'test-source', '--request-id', 'test-request', '--summary', '测试消息', '--dsh-session-name', '测试会话'],
-    {env: {...process.env, DSH_AGENT_RELAY_CONFIG: path}}), error => {
+    {env: cleanChildEnv({DSH_AGENT_RELAY_CONFIG: path})}), error => {
       assert.match(error.stderr, /dsh-1/); assert.match(error.stderr, /dsh-2/);
       assert.ok(!error.stderr.includes(token)); return true;
     });
@@ -127,4 +135,14 @@ test('CLI 定向发送传入名称和 ID，使用专用路径并展示重名候�
   const {sendNotification} = await import('../../skills/dsh-notify/send.mjs');
   await assert.rejects(sendNotification({agent: 'codex', external_session_id: 's', request_id: 'r', summary: '消息', dsh_session_id: 'dsh-1'}, {env: {DSH_AGENT_RELAY_CONFIG: path}}), /dsh-1/);
   assert.equal(received[1].body.dsh_session_id, 'dsh-1');
+  // 同 Agent 环境变量与显式 external_session_id 不一致时直接拦截，不发请求。
+  const beforeMismatch = received.length;
+  await assert.rejects(
+    sendNotification(
+      {agent: 'claude', external_session_id: '22222222-2222-4222-8222-222222222222', request_id: 'r-mismatch', summary: '消息'},
+      {env: {DSH_AGENT_RELAY_CONFIG: path, CLAUDE_CODE_SESSION_ID: '11111111-1111-4111-8111-111111111111'}},
+    ),
+    /不一致.*串话/,
+  );
+  assert.equal(received.length, beforeMismatch);
 });

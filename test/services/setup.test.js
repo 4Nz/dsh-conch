@@ -4,12 +4,13 @@ import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, existsSync, rmSync
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { spawnSync } from "node:child_process";
-import { createSetupService, ruleText, shellBlock } from "../../lib/services/setup.js";
+import { createSetupService, aliasesRuleText, ruleText, shellBlock } from "../../lib/services/setup.js";
+import { createAgentAliasStore } from "../../lib/services/agent-aliases.js";
 import { createChannelCredentialService, createNotificationCredentialService } from "../../lib/services/credentials.js";
 
 const SKILL = "---\nname: dsh-notify\n---\n# 通知技能\n";
 
-function fixture(t, { version = "2.1.311", flag = true, agents = [], registrations = [], shell = "/bin/zsh", codexVersion = "0.163.0", agyVersion = "1.1.14", agyRegistrations = [], platform = process.platform, existsFile, envExtra = {}, codexInstaller, probePowerShell, codexRunnerOverride } = {}) {
+function fixture(t, { version = "2.1.311", flag = true, agents = [], registrations = [], shell = "/bin/zsh", codexVersion = "0.163.0", agyVersion = "1.1.14", agyRegistrations = [], platform = process.platform, existsFile, envExtra = {}, codexInstaller, probePowerShell, codexRunnerOverride, agentAliases } = {}) {
   const root = mkdtempSync(join(tmpdir(), "relay-setup-"));
   const home = join(root, "home");
   mkdirSync(home);
@@ -87,6 +88,7 @@ function fixture(t, { version = "2.1.311", flag = true, agents = [], registratio
     nodePath: "/usr/local/bin/node",
     channelEntry,
     agySidecarEntry,
+    agentAliases,
     skillsDir,
     now: (() => { let n = 1000; return () => ++n; })(),
     log: (x) => logs.push(x),
@@ -95,6 +97,7 @@ function fixture(t, { version = "2.1.311", flag = true, agents = [], registratio
   const files = {
     claudeJson,
     rule: join(home, ".claude", "agent-relay.md"),
+    aliases: join(home, ".claude", "agent-relay", "aliases.md"),
     claudeMd: join(home, ".claude", "CLAUDE.md"),
     zshrc: join(home, ".zshrc"),
     token: join(home, ".claude", "agent-relay", "channel-token"),
@@ -204,9 +207,21 @@ test("首次安装一次配好全部项，并提示新开终端与连通测试",
   const mcp = JSON.parse(readFileSync(files.claudeJson, "utf8")).mcpServers["agent-relay"];
   assert.deepEqual(mcp, { command: "/usr/local/bin/node", args: [channelEntry] });
   assert.equal(readFileSync(files.rule, "utf8"), ruleText());
+  assert.equal(readFileSync(files.aliases, "utf8"), aliasesRuleText());
+  assert.match(ruleText(), /<!-- agent-relay-rule v3 -->/);
+  assert.match(ruleText(), /所有会话均适用/);
+  assert.match(ruleText(), /@agent-relay\/aliases\.md/);
   assert.match(ruleText(), /dsh-notify/);
-  assert.match(ruleText(), /不是 MCP 工具/);
-  assert.match(ruleText(), /另一个 Claude 会话/);
+  assert.match(ruleText(), /不是\*\* MCP 工具/);
+  assert.match(aliasesRuleText(), /另一个 Claude 会话/);
+  assert.match(aliasesRuleText(), /大肥鱼、蓝鲸/);
+  assert.match(aliasesRuleText(), /哈基米、反重力/);
+  assert.match(aliasesRuleText(), /爱马仕、赫尔墨斯/);
+  assert.match(aliasesRuleText(), /豆姐、豆糕/);
+  assert.match(ruleText(), /agent-aliases\.json/);
+  assert.match(ruleText(), /~\/\.claude\/skills\/<skill名>\/SKILL\.md/);
+  assert.match(ruleText(), /多会话防串话确认/);
+  assert.match(ruleText(), /严禁凭记忆乱填来源 ID/);
   assert.equal(readFileSync(files.claudeMd, "utf8"), "@agent-relay.md\n");
   assert.equal(readFileSync(files.zshrc, "utf8"), shellBlock());
   // Windows 不实现 POSIX 权限位；其余安装断言仍在所有平台执行。
@@ -369,6 +384,7 @@ test("卸载只删除 Relay 写入的内容，保留用户内容", async (t) => 
   assert.equal(report.overall, "changed");
   assert.equal(JSON.parse(readFileSync(files.claudeJson, "utf8")).mcpServers["agent-relay"], undefined);
   assert.equal(existsSync(files.rule), false);
+  assert.equal(existsSync(files.aliases), false);
   assert.equal(existsSync(files.token), false);
   assert.equal(readFileSync(files.claudeMd, "utf8").trim(), "@RTK.md");
   assert.equal(readFileSync(files.zshrc, "utf8"), "export A=1\n");
@@ -863,4 +879,68 @@ test("setup.overview 返回各 Agent 本机探测状态（detected_agents）与�
   assert.equal(expiredOverview.doubao?.configured, false);
   assert.equal(expiredOverview.detected_agents?.doubao?.installed, false);
   assert.equal(expiredOverview.needs_attention, true);
+});
+
+test("agent-aliases.json 更新后 syncClaudeAliases 动态刷新 aliases.md，未接入 Claude 不创建文件且不备份 agent-relay.md", async (t) => {
+  const aliasDir = mkdtempSync(join(tmpdir(), "relay-setup-aliases-"));
+  t.after(() => rmSync(aliasDir, { recursive: true, force: true }));
+  const aliasFile = join(aliasDir, "agent-aliases.json");
+  const agentAliases = createAgentAliasStore(aliasFile);
+  agentAliases.ensure();
+
+  const { service, files, home } = fixture(t, { agentAliases });
+
+  // 未安装 Claude 规则前，syncClaudeAliases 安全空转，不创建 aliases.md。
+  assert.equal(service.syncClaudeAliases(), false);
+  assert.equal(existsSync(files.aliases), false);
+
+  await service.install("claude");
+  assert.equal(existsSync(files.aliases), true);
+  assert.equal(service.syncClaudeAliases(), false);
+
+  // 修改 agent-aliases.json 后，check 识别为需同步，syncClaudeAliases 立即刷新 aliases.md 且不生成 agent-relay.md.bak。
+  writeFileSync(
+    aliasFile,
+    JSON.stringify({
+      format: 1,
+      agents: {
+        dsh: { display_name: "蓝鲸总管", aliases: ["大肥鱼", "小蓝"] },
+        doubao: { display_name: "豆包", aliases: ["豆姐", "豆糕", "甜豆"] },
+      },
+    }),
+  );
+  const beforeSync = await service.check("claude");
+  assert.equal(byKey(beforeSync).rule.status, "outdated");
+  assert.match(byKey(beforeSync).rule.message, /昵称视图需要同步/);
+
+  assert.equal(service.syncClaudeAliases(), true);
+  assert.equal(service.syncClaudeAliases(), false);
+  const rendered = readFileSync(files.aliases, "utf8");
+  assert.match(rendered, /蓝鲸总管、大肥鱼、小蓝/);
+  assert.match(rendered, /豆包、豆姐、豆糕、甜豆/);
+  const claudeDirEntries = readdirSync(join(home, ".claude"));
+  assert.equal(
+    claudeDirEntries.some((n) => n.startsWith("agent-relay.md.agent-relay-")),
+    false,
+    "仅同步 aliases.md 时不应重复备份 agent-relay.md",
+  );
+  const afterSync = await service.check("claude");
+  assert.equal(byKey(afterSync).rule.status, "ok");
+
+  // 手工在 agent-aliases.json 造成跨 Agent 撞名时，aliases.md 过滤撞名词并输出冲突提示，不误导模型猜测。
+  writeFileSync(
+    aliasFile,
+    JSON.stringify({
+      format: 1,
+      agents: {
+        agy: { display_name: "撞名", aliases: ["反重力"] },
+        codex: { display_name: "撞名", aliases: ["CDX"] },
+      },
+    }),
+  );
+  assert.equal(service.syncClaudeAliases(), true);
+  const conflictedMd = readFileSync(files.aliases, "utf8");
+  assert.match(conflictedMd, /- \*\*Antigravity \/ `agy`\*\*（`agy-notify`）：反重力\n/);
+  assert.match(conflictedMd, /- \*\*Codex\*\*（`codex-notify`）：CDX\n/);
+  assert.match(conflictedMd, /存在跨 Agent 撞名.*撞名（Antigravity \/ Codex）/);
 });
