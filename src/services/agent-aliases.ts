@@ -453,7 +453,33 @@ export function createAgentAliasStore(file: string): AgentAliasStore {
     const targetName = basename(file);
     let stopped = false;
     let timer: ReturnType<typeof setTimeout> | null = null;
-    let watcher: FSWatcher | null = null;
+    let dirWatcher: FSWatcher | null = null;
+    let fileWatcher: FSWatcher | null = null;
+    const closeFileWatcher = () => {
+      if (!fileWatcher) return;
+      try {
+        fileWatcher.close();
+      } catch {
+        /* 忽略关闭异常 */
+      }
+      fileWatcher = null;
+    };
+    const attachFileWatcher = () => {
+      closeFileWatcher();
+      if (stopped || !existsSync(file)) return;
+      try {
+        fileWatcher = watchFs(file, { persistent: false }, (eventType) => {
+          schedule();
+          if (eventType === "rename") attachFileWatcher();
+        });
+        fileWatcher.on("error", () => {
+          closeFileWatcher();
+        });
+        fileWatcher.unref?.();
+      } catch {
+        /* 文件可能在并发替换瞬间不可用，由目录监听兜底重挂 */
+      }
+    };
     const schedule = () => {
       if (stopped) return;
       if (timer) clearTimeout(timer);
@@ -470,14 +496,17 @@ export function createAgentAliasStore(file: string): AgentAliasStore {
     };
     try {
       mkdirSync(dir, { recursive: true, mode: 0o700 });
-      watcher = watchFs(dir, (_eventType, filename) => {
+      // 同时监听父目录（捕获原子 rename/新建）与目标文件本身（兼容 macOS kqueue 捕获原地写入）。
+      dirWatcher = watchFs(dir, { persistent: false }, (_eventType, filename) => {
         if (filename && String(filename) !== targetName) return;
+        attachFileWatcher();
         schedule();
       });
-      watcher.on("error", (error) => {
+      dirWatcher.on("error", (error) => {
         onError?.(error);
       });
-      watcher.unref?.();
+      dirWatcher.unref?.();
+      attachFileWatcher();
     } catch (error) {
       onError?.(error);
     }
@@ -487,13 +516,14 @@ export function createAgentAliasStore(file: string): AgentAliasStore {
         clearTimeout(timer);
         timer = null;
       }
-      if (watcher) {
+      closeFileWatcher();
+      if (dirWatcher) {
         try {
-          watcher.close();
+          dirWatcher.close();
         } catch {
           /* 忽略关闭异常 */
         }
-        watcher = null;
+        dirWatcher = null;
       }
     };
   }

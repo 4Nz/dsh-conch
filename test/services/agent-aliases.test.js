@@ -245,11 +245,23 @@ test("agent-aliases：watch 监听 JSON 修改与原子替换并支持清理停�
     }),
   );
 
-  const deadline = Date.now() + 2000;
-  while (Date.now() < deadline && !seen.includes("蓝鲸大哥")) {
-    await new Promise((r) => setTimeout(r, 25));
-  }
-  assert.ok(seen.includes("蓝鲸大哥"), "修改 agent-aliases.json 后 watch 应回调最新昵称");
+  const waitFor = async (expected) => {
+    const deadline = Date.now() + 2000;
+    while (Date.now() < deadline && !seen.includes(expected)) {
+      await new Promise((r) => setTimeout(r, 25));
+    }
+    assert.ok(seen.includes(expected), `修改 agent-aliases.json 后 watch 应回调最新昵称：${expected}`);
+  };
+  await waitFor("蓝鲸大哥");
+
+  // 原子替换（temp + rename）后同样继续触发，且不会丢失后续原地写入监听。
+  store.save({
+    format: 1,
+    agents: {
+      dsh: { display_name: "原子蓝鲸", aliases: ["大肥鱼"] },
+    },
+  });
+  await waitFor("原子蓝鲸");
 
   stop();
   const countAfterStop = seen.length;
