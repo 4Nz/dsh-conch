@@ -1,4 +1,5 @@
 import { execFile } from "node:child_process";
+import { readFile } from "node:fs/promises";
 import type {
   QueueBlockInfo,
   ReceiveProbeResult,
@@ -58,6 +59,12 @@ const NO_CHANNEL_FLAG_HINT =
 
 export type ReadProcessArgs = (pid: number) => Promise<string | null>;
 
+// 检查命令行是否确实对应 Claude Code 进程（避免将复用的系统/内核/无关进程误判为缺 channel 参数）。
+export function isClaudeProcessCommand(argsLine: string): boolean {
+  if (!argsLine || !argsLine.trim()) return false;
+  return /(?:^|[\s/\\"'=])claude(?:\.exe|-code)?(?=$|[\s"'/\\])/i.test(argsLine);
+}
+
 // 检查 Claude 进程启动参数是否显式启用了目标 channel（支持 --dangerously-load-development-channels 与 --channels）。
 export function hasClaudeChannelFlag(
   argsLine: string,
@@ -71,11 +78,27 @@ export function hasClaudeChannelFlag(
   return flagRe.test(argsLine);
 }
 
-export function defaultReadProcessArgs(
+export async function defaultReadProcessArgs(
   pid: number,
   platform: NodeJS.Platform = process.platform,
 ): Promise<string | null> {
-  if (!Number.isInteger(pid) || pid <= 0) return Promise.resolve(null);
+  if (!Number.isInteger(pid) || pid <= 0) return null;
+  try {
+    process.kill(pid, 0);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException | null)?.code === "ESRCH") {
+      return null;
+    }
+  }
+  if (platform === "linux") {
+    try {
+      const raw = await readFile(`/proc/${pid}/cmdline`, "utf8");
+      const line = raw.replace(/\0+/g, " ").trim();
+      if (line) return line;
+    } catch {
+      // 权限受限或非 procfs 环境回退到 ps。
+    }
+  }
   return new Promise((resolve) => {
     const cmd = platform === "win32" ? "powershell.exe" : "ps";
     const args =
@@ -181,7 +204,7 @@ export function createClaudeChannelService({
   // 连通测试的探测消息不入库，只在内存中等待 ack。
   const probes = new Map<string, (summary: string | null) => void>();
   // 绑定到进程 PID 的启动参数检查缓存与 (pid, sessionId) 实例健康状态；进程重启换 PID 自动失效。
-  const pidChannelFlags = new Map<number, "enabled" | "missing" | "unknown">();
+  const pidChannelFlags = new Map<number, "enabled" | "missing" | "ignored">();
   const processHealth = new Map<string, ProcessHealthRecord>();
   // 已在只读会话记录中确认本轮结束（completed/failed）且会话已空闲的消息 ID：
   // 仅用于解除同会话后续队列阻塞，不伪造 acked_at。
@@ -212,7 +235,8 @@ export function createClaudeChannelService({
     pid: number,
   ): Promise<"enabled" | "missing" | "unknown"> {
     const cached = pidChannelFlags.get(pid);
-    if (cached && cached !== "unknown") return cached;
+    if (cached === "enabled" || cached === "missing") return cached;
+    if (cached === "ignored") return "unknown";
     let argsLine: string | null = null;
     try {
       argsLine = await readProcessArgs(pid);
@@ -220,9 +244,17 @@ export function createClaudeChannelService({
       argsLine = null;
     }
     if (!argsLine) return "unknown";
-    const status = hasClaudeChannelFlag(argsLine) ? "enabled" : "missing";
-    pidChannelFlags.set(pid, status);
-    return status;
+    if (hasClaudeChannelFlag(argsLine)) {
+      pidChannelFlags.set(pid, "enabled");
+      return "enabled";
+    }
+    // 非 Claude 进程（如测试模拟 PID 或宿主系统进程）不误判为缺少 channel 参数，保守按 unknown 处理。
+    if (!isClaudeProcessCommand(argsLine)) {
+      pidChannelFlags.set(pid, "ignored");
+      return "unknown";
+    }
+    pidChannelFlags.set(pid, "missing");
+    return "missing";
   }
 
   function online(entry: Entry) {

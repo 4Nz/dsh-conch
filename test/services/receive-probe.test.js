@@ -8,6 +8,7 @@ import { openRelayStore } from "../../lib/storage/index.js";
 import {
   createClaudeChannelService,
   hasClaudeChannelFlag,
+  isClaudeProcessCommand,
 } from "../../lib/services/claude-channel.js";
 import { createClaudeAdapter } from "../../lib/adapters/claude/index.js";
 import { createCodexAdapter } from "../../lib/adapters/codex/index.js";
@@ -44,6 +45,21 @@ test("hasClaudeChannelFlag 精确识别 channel 启动参数", () => {
     false,
   );
   assert.equal(hasClaudeChannelFlag(""), false);
+  assert.equal(isClaudeProcessCommand("claude --resume abc"), true);
+  assert.equal(
+    isClaudeProcessCommand("/opt/homebrew/bin/claude --dangerously-load-development-channels server:agent-relay"),
+    true,
+  );
+  assert.equal(
+    isClaudeProcessCommand('"C:\\Users\\me\\npm\\claude.exe" --resume abc'),
+    true,
+  );
+  assert.equal(
+    isClaudeProcessCommand("node /usr/local/lib/node_modules/@anthropic-ai/claude-code/cli.js"),
+    true,
+  );
+  assert.equal(isClaudeProcessCommand("[rcu_tasks_kthread]"), false);
+  assert.equal(isClaudeProcessCommand("/usr/libexec/opendirectoryd"), false);
 });
 
 test("Claude 进程缺少 channel 参数时，探针零污染秒拒且不产生 sent 阻塞", async (t) => {
@@ -216,13 +232,15 @@ test("Claude 队头未 ack 超过阈值、连续未观察到与离线队列快�
 
 test("Codex、Agy、Hermes 与豆包声明接收探针能力并按各自边界返回结果", async (t) => {
   const root = mkdtempSync(join(tmpdir(), "relay-probe-adapters-"));
-  t.after(() => rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 }));
 
   // Codex: daemon 在线 -> ready；仅历史只读 stdio -> unready；专用会话 active -> unready。
   let codexTransport = "daemon";
   let codexStatus = "idle";
   const codexStore = openRelayStore({ dataDir: join(root, "codex-db") });
-  t.after(() => codexStore.close());
+  t.after(() => {
+    codexStore.close();
+    rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
+  });
   const codex = createCodexAdapter({
     bindings: codexStore.codexSessions,
     connect: async () => ({
