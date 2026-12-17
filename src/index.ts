@@ -316,9 +316,10 @@ function startFullRuntime(
     scheduler,
   });
   const checks = createCheckService({ store, adapters, scheduler });
+  const dshDelivery = createDshDelivery(host, store.unread);
   const notifications = createNotificationService({
     store,
-    transport: createDshDelivery(host, store.unread),
+    transport: dshDelivery,
   });
   let getPushStatus = () => ({
     listening: false,
@@ -362,7 +363,7 @@ function startFullRuntime(
     store,
     adapters,
     scheduler,
-    transport: createDshDelivery(host, store.unread),
+    transport: dshDelivery,
     createSession: createReceiveSession,
   });
   // 生产环境全部通知经 bridge 投递；旧表排空后短路，避免每 30 秒空轮询旧表。
@@ -394,6 +395,7 @@ function startFullRuntime(
     listDshSessions: () => dshSessions.list(),
     hasDshSession: (id) => dshSessions.has(id),
     dshSessionStatus: (id) => dshSessions.status(id),
+    injectSystemNotice: (id, text) => dshDelivery.injectNotice(id, text),
     onQueued: () => channel.tick(),
     setup,
   });

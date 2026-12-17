@@ -1,6 +1,46 @@
-import type { SubscriptionFilter, SubscriptionStatus } from "../../storage/index.js";
+import type {
+  Subscription,
+  SubscriptionFilter,
+  SubscriptionStatus,
+} from "../../storage/index.js";
 import { fail, type EndpointHandler, type RelayContext } from "./types.js";
 import { integer, object, text } from "./validators.js";
+
+const AGENT_DISPLAY: Record<string, string> = {
+  claude: "Claude",
+  codex: "Codex",
+  agy: "Antigravity",
+  hermes: "Hermes",
+  doubao: "豆包",
+};
+
+function formatPausedNotice(paused: readonly Subscription[]): string {
+  const labels = paused.map((sub) => {
+    const name = AGENT_DISPLAY[sub.agent] ?? sub.agent;
+    const title =
+      sub.external_session_title?.trim() || sub.external_session_id.slice(0, 8);
+    return `${name} · ${title}`;
+  });
+  const scope =
+    labels.length === 1
+      ? `「${labels[0]}」`
+      : `${labels.length} 条订阅（${labels.join("、")}）`;
+  return `[Agent Relay · 系统提示] 订阅已暂停：${scope}。已删除对应的 Relay 定时提醒，固定 24 小时截止时间不顺延，已有事件和消息记录保留；不会触发额外检查。如需恢复，可在「任务跟踪」面板或本会话顶部提示条点击「继续关注」。`;
+}
+
+function toSessionSubscriptionItem(sub: Subscription) {
+  return {
+    id: sub.id,
+    agent: sub.agent,
+    external_session_id: sub.external_session_id,
+    external_session_title: sub.external_session_title,
+    dsh_session_id: sub.dsh_session_id!,
+    status: sub.status as "active" | "paused",
+    topic: sub.topic ?? null,
+    hard_expires_at: sub.hard_expires_at,
+    updated_at: sub.updated_at,
+  };
+}
 
 export function createSubscriptionHandlers(
   ctx: RelayContext,
@@ -8,6 +48,8 @@ export function createSubscriptionHandlers(
   | "subscribe"
   | "update"
   | "list"
+  | "session_subscriptions"
+  | "pause_session_subscriptions"
   | "get"
   | "pause"
   | "resume"
@@ -26,8 +68,23 @@ export function createSubscriptionHandlers(
     setup,
     hasDshSession,
     createDshSession,
+    injectSystemNotice,
     agent,
   } = ctx;
+
+  function listByStatus(status: "active" | "paused"): Subscription[] {
+    const items: Subscription[] = [];
+    let cursor: { created_at: number; id: string } | undefined;
+    for (let pageIndex = 0; pageIndex < 5; pageIndex++) {
+      const page = store.subscriptions.list({ status, limit: 100, cursor });
+      for (const item of page.items) {
+        if (item.dsh_session_id) items.push(item);
+      }
+      if (!page.next_cursor) break;
+      cursor = page.next_cursor;
+    }
+    return items;
+  }
 
   async function lifecycleAction(
     endpoint: "get" | "pause" | "resume" | "stop" | "check",
@@ -52,6 +109,17 @@ export function createSubscriptionHandlers(
     }
     const result = await (bridge ?? subscriptions)[endpoint](id);
     if (!result.ok) return fail(result.code, result.message);
+    if (
+      endpoint === "pause" &&
+      args.notify_session === true &&
+      result.subscription?.dsh_session_id &&
+      injectSystemNotice
+    ) {
+      await injectSystemNotice(
+        result.subscription.dsh_session_id,
+        formatPausedNotice([result.subscription]),
+      ).catch(() => false);
+    }
     return bridge ? bridge.view(result.subscription!) : result.subscription;
   }
 
@@ -276,6 +344,69 @@ export function createSubscriptionHandlers(
           ...(bridge ? bridge.view(sub) : sub),
           notification: store.notifications.getBySubscription(sub.id),
         })),
+      };
+    },
+    session_subscriptions() {
+      const items = [
+        ...listByStatus("active"),
+        ...listByStatus("paused"),
+      ].map(toSessionSubscriptionItem);
+      return { items };
+    },
+    async pause_session_subscriptions(args) {
+      const dshSessionId = text(args.dsh_session_id, "dsh_session_id");
+      let filterIds: Set<string> | null = null;
+      if (args.subscription_ids !== undefined) {
+        if (
+          !Array.isArray(args.subscription_ids) ||
+          args.subscription_ids.length === 0 ||
+          args.subscription_ids.some(
+            (id) => typeof id !== "string" || !id.trim(),
+          )
+        ) {
+          throw new TypeError("subscription_ids 必须是非空字符串数组");
+        }
+        filterIds = new Set(args.subscription_ids.map((id) => id.trim()));
+      }
+      const candidates = listByStatus("active").filter(
+        (sub) =>
+          sub.dsh_session_id === dshSessionId &&
+          (!filterIds || filterIds.has(sub.id)),
+      );
+      if (candidates.length === 0) {
+        return fail("conflict", "当前会话没有活跃中的 Agent Relay 订阅可暂停");
+      }
+      const pausedSubs: Subscription[] = [];
+      const skipped: { id: string; message: string }[] = [];
+      for (const candidate of candidates) {
+        const result = await (bridge ?? subscriptions).pause(candidate.id);
+        if (result.ok && result.subscription) {
+          pausedSubs.push(result.subscription);
+        } else {
+          skipped.push({
+            id: candidate.id,
+            message: result.ok ? "暂停未生效" : result.message,
+          });
+        }
+      }
+      if (pausedSubs.length === 0) {
+        return fail(
+          "conflict",
+          skipped[0]?.message ?? "没有可暂停的活跃订阅",
+        );
+      }
+      const noticeText = formatPausedNotice(pausedSubs);
+      const noticeInjected = injectSystemNotice
+        ? await injectSystemNotice(dshSessionId, noticeText).catch(() => false)
+        : false;
+      return {
+        dsh_session_id: dshSessionId,
+        paused: pausedSubs.map((sub) =>
+          bridge ? bridge.view(sub) : toSessionSubscriptionItem(sub),
+        ),
+        skipped,
+        notice_text: noticeText,
+        notice_injected: noticeInjected,
       };
     },
     get: (args, session) => lifecycleAction("get", args, session),

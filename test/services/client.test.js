@@ -65,8 +65,23 @@ test("客户端面板注入 RPC 和会话跳转，卸载回收注册", () => {
   assert.equal(rowText(statusRow, "succeeded"), "豆包已返回结果");
   assert.equal(rowText(statusRow, "unknown"), "豆包结果待确认");
   assert.equal(rowText(statusRow, "failed"), "豆包执行失败");
+  const subPauseHover = entries.find(
+    (e) =>
+      e.options.name === "sidebar.session.row.hover" &&
+      e.options.id === "agent-relay.subscription-pause",
+  );
+  const subOverlay = entries.find(
+    (e) =>
+      e.options.name === "shell.overlay" &&
+      e.options.id === "agent-relay.subscription-overlay",
+  );
+  assert.ok(subPauseHover && subOverlay, "通过官方插槽提供侧栏暂停订阅与聊天窗系统提示");
+  assert.equal(
+    subPauseHover.options.inject().subscriptions,
+    subOverlay.options.inject().subscriptions,
+  );
   for (const cleanup of cleanups.reverse()) cleanup();
-  assert.equal(disposed, 7);
+  assert.equal(disposed, 9);
 });
 
 test("新建订阅选择已有 Codex 会话，不展示专用会话创建和过时发送限制",async()=>{

@@ -10,6 +10,12 @@ import {
   type UnreadController,
   type UnreadHost,
 } from "./client/unread.js";
+import {
+  createSessionSubscriptionController,
+  pausedSignature,
+  type SessionSubscriptionController,
+  type SessionSubscriptionItem,
+} from "./client/subscription-controls.js";
 import { TeamTaskRow } from "./client/team-task-row.js";
 export { TeamRelaySettings } from "./client/team-settings.js";
 import {
@@ -981,6 +987,275 @@ function RelayUnreadHover({
     : null;
 }
 
+function formatSubSource(item: SessionSubscriptionItem): string {
+  const title =
+    item.external_session_title?.trim() || item.external_session_id.slice(0, 8);
+  return `${agentName(item.agent)} · ${title}`;
+}
+
+function RelaySubscriptionHover({
+  sessionId,
+  subscriptions,
+}: {
+  sessionId: string;
+  subscriptions: SessionSubscriptionController;
+}) {
+  const state = useSyncExternalStore(
+    subscriptions.subscribe,
+    subscriptions.getSnapshot,
+  );
+  const [expanded, setExpanded] = useState(false);
+  const active = (state.bySession.get(sessionId) ?? []).filter(
+    (item) => item.status === "active",
+  );
+  if (active.length === 0) return null;
+  const busy = state.busySessions.has(sessionId);
+
+  const stopEvent = (event: { stopPropagation(): void; preventDefault(): void }) => {
+    event.stopPropagation();
+    event.preventDefault();
+  };
+
+  if (active.length === 1) {
+    const only = active[0]!;
+    return h(
+      "button",
+      {
+        type: "button",
+        disabled: busy,
+        "data-dsh-part": "relay-pause-subscription",
+        title: `暂停订阅：${formatSubSource(only)}`,
+        "aria-label": `暂停订阅：${formatSubSource(only)}`,
+        onClick: (event: MouseEvent) => {
+          stopEvent(event);
+          void subscriptions.pauseSession(sessionId, [only.id]);
+        },
+        style: {
+          marginLeft: 6,
+          padding: "2px 7px",
+          fontSize: 11,
+          lineHeight: "16px",
+          borderRadius: 6,
+          border: "1px solid rgba(148, 163, 184, 0.45)",
+          background: "rgba(15, 23, 42, 0.06)",
+          color: "inherit",
+          cursor: busy ? "wait" : "pointer",
+        },
+      },
+      busy ? "暂停中…" : "暂停订阅",
+    );
+  }
+
+  return h(
+    "span",
+    {
+      "data-dsh-part": "relay-pause-subscription-group",
+      onClick: (event: MouseEvent) => stopEvent(event),
+      style: {
+        display: "inline-flex",
+        flexDirection: "column",
+        alignItems: "flex-start",
+        gap: 4,
+        marginLeft: 6,
+      },
+    },
+    h(
+      "button",
+      {
+        type: "button",
+        disabled: busy,
+        "data-dsh-part": "relay-pause-subscription",
+        title: `当前会话有 ${active.length} 条活跃订阅，点击选择暂停`,
+        onClick: (event: MouseEvent) => {
+          stopEvent(event);
+          setExpanded((open) => !open);
+        },
+        style: {
+          padding: "2px 7px",
+          fontSize: 11,
+          lineHeight: "16px",
+          borderRadius: 6,
+          border: "1px solid rgba(148, 163, 184, 0.45)",
+          background: "rgba(15, 23, 42, 0.06)",
+          color: "inherit",
+          cursor: busy ? "wait" : "pointer",
+        },
+      },
+      busy ? "暂停中…" : `暂停订阅 (${active.length})`,
+    ),
+    expanded &&
+      h(
+        "div",
+        {
+          style: {
+            display: "flex",
+            flexDirection: "column",
+            gap: 4,
+            padding: 6,
+            borderRadius: 8,
+            border: "1px solid rgba(148, 163, 184, 0.35)",
+            background: "var(--bg-surface, #fff)",
+            boxShadow: "0 4px 12px rgba(15, 23, 42, 0.12)",
+            minWidth: 180,
+          },
+        },
+        ...active.map((item) =>
+          h(
+            "button",
+            {
+              key: item.id,
+              type: "button",
+              disabled: busy,
+              onClick: (event: MouseEvent) => {
+                stopEvent(event);
+                setExpanded(false);
+                void subscriptions.pauseSession(sessionId, [item.id]);
+              },
+              style: {
+                textAlign: "left",
+                padding: "3px 6px",
+                fontSize: 11,
+                borderRadius: 5,
+                border: "none",
+                background: "transparent",
+                color: "inherit",
+                cursor: busy ? "wait" : "pointer",
+              },
+            },
+            `暂停 · ${formatSubSource(item)}`,
+          ),
+        ),
+        h(
+          "button",
+          {
+            type: "button",
+            disabled: busy,
+            onClick: (event: MouseEvent) => {
+              stopEvent(event);
+              setExpanded(false);
+              void subscriptions.pauseSession(sessionId);
+            },
+            style: {
+              textAlign: "left",
+              padding: "3px 6px",
+              fontSize: 11,
+              fontWeight: 600,
+              borderRadius: 5,
+              border: "none",
+              borderTop: "1px solid rgba(148, 163, 184, 0.25)",
+              background: "transparent",
+              color: "#b45309",
+              cursor: busy ? "wait" : "pointer",
+            },
+          },
+          `全部暂停（${active.length} 条）`,
+        ),
+      ),
+  );
+}
+
+function RelaySubscriptionOverlay({
+  subscriptions,
+}: {
+  subscriptions: SessionSubscriptionController;
+}) {
+  useEffect(() => subscriptions.start(), [subscriptions]);
+  const state = useSyncExternalStore(
+    subscriptions.subscribe,
+    subscriptions.getSnapshot,
+  );
+  const sessionId = state.activeSessionId;
+  if (!sessionId) return null;
+  const sessionItems = state.bySession.get(sessionId) ?? [];
+  const paused = sessionItems.filter((item) => item.status === "paused");
+  if (paused.length === 0) return null;
+  const sig = pausedSignature(sessionItems);
+  if (sig && state.dismissedSignatures.get(sessionId) === sig) return null;
+  const busy = state.busySessions.has(sessionId);
+  const summary =
+    paused.length === 1
+      ? `订阅已暂停（${formatSubSource(paused[0]!)}）`
+      : `已有 ${paused.length} 条订阅暂停（${paused.map(formatSubSource).join("、")}）`;
+
+  return h(
+    "div",
+    {
+      role: "status",
+      "aria-live": "polite",
+      "data-dsh-part": "relay-subscription-notice",
+      style: {
+        position: "fixed",
+        top: 12,
+        left: "50%",
+        transform: "translateX(-50%)",
+        zIndex: 40,
+        display: "flex",
+        alignItems: "center",
+        gap: 10,
+        maxWidth: "min(680px, calc(100vw - 48px))",
+        padding: "8px 12px",
+        borderRadius: 10,
+        border: "1px solid rgba(217, 119, 6, 0.35)",
+        background: "rgba(255, 251, 235, 0.96)",
+        color: "#78350f",
+        boxShadow: "0 6px 18px rgba(15, 23, 42, 0.12)",
+        fontSize: 12,
+        lineHeight: "18px",
+      },
+    },
+    h(
+      "span",
+      { style: { flex: 1, minWidth: 0 } },
+      `系统提示 · ${summary}。固定 24 小时截止不顺延，不会触发额外检查；可在「任务跟踪」或右侧点击恢复。`,
+    ),
+    ...paused.slice(0, 2).map((item) =>
+      h(
+        "button",
+        {
+          key: item.id,
+          type: "button",
+          disabled: busy,
+          "data-dsh-part": "relay-resume-subscription",
+          onClick: () => void subscriptions.resumeSubscription(sessionId, item.id),
+          style: {
+            flexShrink: 0,
+            padding: "3px 9px",
+            borderRadius: 6,
+            border: "1px solid rgba(217, 119, 6, 0.45)",
+            background: "#fff",
+            color: "#92400e",
+            fontSize: 12,
+            cursor: busy ? "wait" : "pointer",
+          },
+        },
+        paused.length === 1
+          ? busy
+            ? "恢复中…"
+            : "继续关注"
+          : `继续 · ${agentName(item.agent)}`,
+      ),
+    ),
+    h(
+      "button",
+      {
+        type: "button",
+        "aria-label": "关闭提示",
+        onClick: () => subscriptions.dismissBanner(sessionId),
+        style: {
+          flexShrink: 0,
+          padding: "0 4px",
+          border: "none",
+          background: "transparent",
+          color: "#92400e",
+          fontSize: 14,
+          cursor: "pointer",
+        },
+      },
+      "×",
+    ),
+  );
+}
+
 interface RelayClientContext {
   slots: {
     inject(name: string, callback: () => () => void): () => void;
@@ -998,12 +1273,12 @@ export function apply(ctx: RelayClientContext): void {
       ctx.slots.register({ name: "tool.call.toolview", key }, TeamTaskRow),
     );
   }
-  const unread = createUnreadController(ctx.connection.rpc, {
+  const hostEvents = {
     sessions: ctx.sessions,
     layout: ctx.layout,
     visible: () =>
       document.visibilityState === "visible" && document.hasFocus(),
-    onVisibilityChange(listener) {
+    onVisibilityChange(listener: () => void) {
       document.addEventListener("visibilitychange", listener);
       window.addEventListener("focus", listener);
       return () => {
@@ -1011,11 +1286,16 @@ export function apply(ctx: RelayClientContext): void {
         window.removeEventListener("focus", listener);
       };
     },
-    every(listener) {
+    every(listener: () => void) {
       const timer = setInterval(listener, 5_000);
       return () => clearInterval(timer);
     },
-  });
+  };
+  const unread = createUnreadController(ctx.connection.rpc, hostEvents);
+  const sessionSubscriptions = createSessionSubscriptionController(
+    ctx.connection.rpc,
+    hostEvents,
+  );
   for (const [name, component] of [
     ["shell.overlay", UnreadWatcher],
     ["sidebar.session.row.leading", RelayUnreadDot],
@@ -1028,6 +1308,22 @@ export function apply(ctx: RelayClientContext): void {
           id: "agent-relay.unread",
           order: 10,
           inject: () => ({ unread }),
+        },
+        component,
+      ),
+    );
+  }
+  for (const [name, id, component] of [
+    ["shell.overlay", "agent-relay.subscription-overlay", RelaySubscriptionOverlay],
+    ["sidebar.session.row.hover", "agent-relay.subscription-pause", RelaySubscriptionHover],
+  ] as const) {
+    ctx.slots.inject(name, () =>
+      ctx.slots.register(
+        {
+          name,
+          id,
+          order: 20,
+          inject: () => ({ subscriptions: sessionSubscriptions }),
         },
         component,
       ),
