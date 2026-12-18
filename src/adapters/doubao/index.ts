@@ -80,6 +80,7 @@ export function createDoubaoAdapter(options: DoubaoAdapterOptions): AgentAdapter
         sendMessage: true,
         runPrompt: false,
         createSession: false,
+        receiveProbe: false,
       };
     },
     async listSessions(opts) {

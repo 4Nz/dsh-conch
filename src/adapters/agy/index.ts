@@ -9,6 +9,7 @@ import { setTimeout as sleep } from "node:timers/promises";
 import { AdapterError } from "../types.js";
 import type {
   AgentAdapter,
+  ReceiveProbeResult,
   RunPromptResult,
   RuntimeStatus,
   SendResult,
@@ -814,7 +815,120 @@ export function createAgyAdapter(options: AgyAdapterOptions = {}): AgentAdapter 
       snapshot: true,
       sendMessage: true,
       runPrompt: false,
+      receiveProbe: true,
     }),
+
+    async probeReceive(sessionId): Promise<ReceiveProbeResult> {
+      checkId(sessionId);
+      const checkedAt = Date.now();
+      const located = await locateSession(sessionId);
+      const bridgeOnline = options.bridge?.isOnline() === true;
+      const surface = located?.surface ?? "antigravity";
+
+      if (surface === "antigravity-cli") {
+        if (!located) {
+          return {
+            status: "unready",
+            method: "agy_cli_presence_probe",
+            reason: "外部会话不存在",
+            checked_at: checkedAt,
+          };
+        }
+        if (located.summary?.archived || located.summary?.killed) {
+          return {
+            status: "unready",
+            method: "agy_cli_presence_probe",
+            reason: "外部会话已归档或已关闭",
+            checked_at: checkedAt,
+          };
+        }
+        const presence = await presenceChecker.inspect(located.dataDir, sessionId);
+        if (presence.state === "held") {
+          const holderPid = presence.holderPids[0] ?? null;
+          return {
+            status: "unready",
+            method: "agy_cli_presence_probe",
+            reason: `目标 Antigravity CLI 会话正被终端进程（PID ${holderPid ?? "未知"}）持有，严禁并发 resume`,
+            hint: "请先退出该 CLI 终端后再续发，或改用桌面端会话 / 新建会话",
+            process_key: holderPid ? `agy-cli:pid:${holderPid}:session:${sessionId}` : null,
+            blocked: {
+              message_id: "",
+              reason: "busy",
+              message: "CLI 会话正被终端进程持有",
+              waiting_seconds: 0,
+              since: checkedAt,
+            },
+            checked_at: checkedAt,
+          };
+        }
+        if (presence.state === "unknown") {
+          return {
+            status: "uncertain",
+            method: "agy_cli_presence_probe",
+            reason: `无法确认 Antigravity CLI 会话持有状态（${presence.detail ?? "锁检查失败"}）`,
+            hint: "为避免并发 resume 损坏会话，请先确认目标终端已退出后再发送",
+            checked_at: checkedAt,
+          };
+        }
+        if (isDbBusy(located.summary ?? null)) {
+          return {
+            status: "unready",
+            method: "agy_cli_presence_probe",
+            reason: "目标 Antigravity CLI 会话仍在运行中",
+            blocked: {
+              message_id: "",
+              reason: "busy",
+              message: "CLI 会话处理中",
+              waiting_seconds: 0,
+              since: checkedAt,
+            },
+            checked_at: checkedAt,
+          };
+        }
+        return {
+          status: "ready",
+          method: "agy_cli_presence_probe",
+          process_key: null,
+          blocked: null,
+          checked_at: checkedAt,
+        };
+      }
+
+      if (!bridgeOnline || !options.bridge) {
+        return {
+          status: "unready",
+          method: "agy_bridge_probe",
+          reason: BRIDGE_OFFLINE_NOTE,
+          checked_at: checkedAt,
+        };
+      }
+      const liveMeta = await options.bridge
+        .getConversation(sessionId, { preferredAppDataDir: located?.dataDir })
+        .catch(() => null);
+      if (!liveMeta) {
+        return {
+          status: "uncertain",
+          method: "agy_bridge_probe",
+          reason: "Antigravity Sidecar 响应超时或查询失败，无法确认桌面会话接收能力",
+          checked_at: checkedAt,
+        };
+      }
+      if (!liveMeta.found || liveMeta.archived || located?.summary?.archived || located?.summary?.killed) {
+        return {
+          status: "unready",
+          method: "agy_bridge_probe",
+          reason: "目标 Antigravity 桌面会话不存在或已归档",
+          checked_at: checkedAt,
+        };
+      }
+      return {
+        status: "ready",
+        method: "agy_bridge_probe",
+        process_key: `agy-bridge:${sessionId}`,
+        blocked: null,
+        checked_at: checkedAt,
+      };
+    },
 
     async listSessions({ limit = 50 } = {}): Promise<SessionInfo[]> {
       const bridgeOnline = options.bridge?.isOnline() === true;

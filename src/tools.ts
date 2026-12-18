@@ -91,7 +91,7 @@ export function registerTools(
     {
       name: "relay_send",
       endpoint: "send",
-      description: `向指定外部会话发消息（上限 2000 UTF-16 码元，超长请汇总或落文档传路径）。当前对话关联 ≥2 个同 Agent 会话且用户未指明具体目标时，先列标题/目录/短 ID 确认，勿猜 ID。sent/queued 仅表示已受理或排队，不代表任务完成；可选发送后复用/创建关注。${aliasHint}`,
+      description: `向指定外部会话发消息（上限 2000 UTF-16 码元，超长请汇总或落文档传路径）。当前对话关联 ≥2 个同 Agent 会话且用户未指明具体目标时，先列标题/目录/短 ID 确认，勿猜 ID。发送前会执行零污染接收探针，若目标未加载 channel、daemon/Sidecar 离线或队头长期未确认则直接拒绝并返回阻塞原因与消息 ID。sent/queued 仅表示已受理或排队，不代表任务完成；可选发送后复用/创建关注。${aliasHint}`,
       parameters: {
         agent,
         external_session_id: { type: "string", required: true },
