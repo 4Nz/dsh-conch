@@ -21,7 +21,7 @@ import { createClaudeSetupProvider } from "./claude.js";
 import { createCodexSetupProvider } from "./codex.js";
 import { createHermesSetupProvider } from "./hermes.js";
 import { createSetupCommon } from "./common.js";
-import { agySidecarConfigText, ruleText, shellBlock } from "./templates.js";
+import { agySidecarConfigText, aliasesRuleText, ruleText, shellBlock } from "./templates.js";
 import {
   ALL_AGENTS,
   CONFIGURED_ITEM_KEYS,
@@ -44,6 +44,7 @@ export {
   NOTIFICATION_SKILL,
   SETUP_VERSION,
   agySidecarConfigText,
+  aliasesRuleText,
   ruleText,
   shellBlock,
   type DetectedAgentStatus,
@@ -75,6 +76,7 @@ export function createSetupService({
   pushServerStatus,
   doubaoStatus,
   supportedNotifyAgents = () => ["claude", "codex", "agy", "hermes", "doubao"],
+  agentAliases,
   homeDir = homedir(),
   env = process.env,
   platform = process.platform,
@@ -178,6 +180,7 @@ export function createSetupService({
     resolvedNodePath,
     electronRunAsNode,
     channelEntry,
+    agentAliases,
     now,
     log,
   });
@@ -743,6 +746,7 @@ export function createSetupService({
     },
     probeStart: () => claudeProvider.probeStart(),
     probeStatus: () => claudeProvider.probeStatus(),
+    syncClaudeAliases: () => claudeProvider.syncAliases(),
     requireReady,
     // 供页面展示的规则与说明。
     instructions: INSTRUCTIONS,

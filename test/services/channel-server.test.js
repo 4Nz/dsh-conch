@@ -79,6 +79,9 @@ test("握手声明 channel 能力并拒绝 server/discover", async (t) => {
   assert.match(init.instructions, /ack/);
   assert.match(init.instructions, /dsh-notify Skill/);
   assert.match(init.instructions, /大肥鱼/);
+  assert.match(init.instructions, /爱马仕/);
+  assert.match(init.instructions, /豆糕/);
+  assert.match(init.instructions, /agent-aliases\.json/);
   assert.match(init.instructions, /本 Agent 的其他会话/);
   assert.deepEqual(sent.find((m) => m.id === 1).result.tools.map((x) => x.name), ["ack"]);
 });

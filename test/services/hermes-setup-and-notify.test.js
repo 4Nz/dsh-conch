@@ -325,10 +325,24 @@ test("hermes-notify 与 dsh-notify：HTTP 端到端支持非 UUID 会话 ID 发�
   assert.equal(prog.progress.status, "completed");
   assert.equal(prog.progress.reply, "巡检完毕，全部正常。");
 
+  // 同 Agent 环境变量与显式 external_session_id 不一致时直接拦截，防止路由串话。
+  await assert.rejects(
+    sendNotification(
+      {
+        agent: "hermes",
+        external_session_id: "20261029_105216_080a60",
+        request_id: "req-dsh-hermes-bad",
+        summary: "串话拦截",
+      },
+      { env },
+    ),
+    /不一致.*串话/,
+  );
+
+  // 省略 external_session_id 时自动读取 HERMES_SESSION_ID。
   const notified = await sendNotification(
     {
       agent: "hermes",
-      external_session_id: "20261029_105216_080a60",
       request_id: "req-dsh-hermes-1",
       summary: "Hermes 后台辅助巡检已完成",
     },
@@ -337,4 +351,5 @@ test("hermes-notify 与 dsh-notify：HTTP 端到端支持非 UUID 会话 ID 发�
   assert.equal(notified.accepted, true);
   assert.equal(notified.dsh_session_id, "dsh-1");
   assert.equal(requests.at(-1).body.agent, "hermes");
+  assert.equal(requests.at(-1).body.external_session_id, "20261210_180000_src111");
 });

@@ -69,6 +69,24 @@ export async function readStdinText({ stream = process.stdin, maxBytes = 64 * 10
   });
 }
 
+function unambiguousEnvSessionId(agent, env = process.env) {
+  if (agent === 'codex') {
+    const thread = env.CODEX_THREAD_ID?.trim();
+    const session = env.CODEX_SESSION_ID?.trim();
+    if (thread && session && thread.toLowerCase() !== session.toLowerCase()) return null;
+    const id = thread || session;
+    return id && isValidSessionId('codex', id) ? normalizeSessionId('codex', id) : null;
+  }
+  const raw = agent === 'claude'
+    ? env.CLAUDE_CODE_SESSION_ID?.trim()
+    : agent === 'agy'
+      ? env.ANTIGRAVITY_CONVERSATION_ID?.trim()
+      : agent === 'hermes'
+        ? env.HERMES_SESSION_ID?.trim()
+        : null;
+  return raw && isValidSessionId(agent, raw) ? normalizeSessionId(agent, raw) : null;
+}
+
 export function resolveSource(input = {}, env = process.env) {
   const explicit = input.source_agent !== undefined || input.source_session_id !== undefined;
   if (input.omit_source === true) {
@@ -92,7 +110,14 @@ export function resolveSource(input = {}, env = process.env) {
   }
   if (!['codex', 'claude', 'agy', 'hermes'].includes(agent) || !isValidSessionId(agent, id))
     throw new Error('来源必须同时提供 Agent（codex/claude/agy/hermes）与真实会话 ID');
-  return { agent, session_id: normalizeSessionId(agent, id) };
+  const normalized = normalizeSessionId(agent, id);
+  if (explicit) {
+    const envId = unambiguousEnvSessionId(agent, env);
+    if (envId && envId !== normalized) {
+      throw new Error(`显式传入的来源会话 ID（${normalized}）与当前环境中的 ${agent} 会话 ID（${envId}）不一致，已阻止发送以避免回传串话；请省略 --source-session-id 由脚本自动读取环境，或核对当前真实会话 ID`);
+    }
+  }
+  return { agent, session_id: normalized };
 }
 
 export function withSource(content, source, requestId) {
