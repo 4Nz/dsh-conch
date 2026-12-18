@@ -226,14 +226,19 @@ test("Relay 与工具接入：agent_aliases 只读返回配置，外部 Agent �
 
 test("agent-aliases：watch 监听 JSON 修改与原子替换并支持清理停止", async (t) => {
   const dir = mkdtempSync(join(tmpdir(), "relay-alias-watch-"));
-  t.after(() => rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 }));
   const file = join(dir, "agent-aliases.json");
   const store = createAgentAliasStore(file);
   store.ensure();
 
   const seen = [];
   const stop = store.watch((snapshot) => seen.push(snapshot.agents.dsh.display_name), { debounceMs: 30 });
-  t.after(() => stop());
+  t.after(() => {
+    stop();
+    rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
+  });
+
+  // 等待 macOS FSEvents 监听流就绪后再写入，避免同步写入早于内核注册完成而偶发漏事件。
+  await new Promise((r) => setTimeout(r, 120));
 
   writeFileSync(
     file,
