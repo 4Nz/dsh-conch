@@ -54,6 +54,8 @@ export const endpoints = [
   "setup_dismiss_notice",
   "runtime_retry",
   "list",
+  "session_subscriptions",
+  "pause_session_subscriptions",
   "notify_poll",
   "unread",
   "mark_read",
@@ -88,6 +90,8 @@ export interface RelayServiceOptions {
   createDshSession?: (context: ReceiveSessionContext) => Promise<string>;
   // 消息进入 channel 队列后触发一次推送检查。
   onQueued?: () => Promise<void>;
+  // 静默向接收会话写入系统提示上下文（走 agent.inject，不唤醒模型）。
+  injectSystemNotice?: (sessionId: string, text: string) => Promise<boolean>;
   // 前置安装接入：按 Agent 安装、自检、卸载与连通测试。
   setup?: SetupService;
 }

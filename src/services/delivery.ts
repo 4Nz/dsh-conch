@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import type { Notification } from "../storage/index.js";
 import { ARCHIVED_RECEIVER, type DshSessionArchiveRegistry } from "./dsh-sessions.js";
 import type {
@@ -21,6 +22,7 @@ export interface DshDeliveryContext {
             status?: string;
             session: unknown;
             followup(message: RelayMessage): void;
+            inject?(message: RelayMessage): void;
           };
         }
       | { error: unknown }
@@ -36,7 +38,11 @@ export interface DshDeliveryContext {
 export function createDshDelivery(
   ctx: DshDeliveryContext,
   unread?: { record(sessionId: string, deliveryKey: string): void },
-): DeliveryTransport & { idle(session: string): Promise<boolean>; archived(session: string): boolean } {
+): DeliveryTransport & {
+  idle(session: string): Promise<boolean>;
+  archived(session: string): boolean;
+  injectNotice(session: string, text: string): Promise<boolean>;
+} {
   const archived = (id: string) => ctx.workspaceRegistry?.archivedSessionIds.includes(id) ?? false;
   async function contains(sessionId: string, key: string) {
     const log = await ctx.sessionQuery.readSession(sessionId);
@@ -64,6 +70,27 @@ export function createDshDelivery(
   }
   return {
     archived,
+    async injectNotice(sessionId: string, text: string): Promise<boolean> {
+      if (!text.trim() || archived(sessionId)) return false;
+      try {
+        const resolved = await ctx.sessionController.resolveAgent(sessionId);
+        if ("error" in resolved || typeof resolved.agent.inject !== "function") {
+          return false;
+        }
+        if (archived(sessionId)) return false;
+        // 使用 agent.inject 而非 followup：静默记入上下文但不唤醒模型，不触发额外轮次检查。
+        resolved.agent.inject({
+          id: `relay-notice-${randomUUID()}`,
+          role: "user",
+          source: { kind: "agent-relay" },
+          content: [{ type: "text", text }],
+        });
+        await ctx.sessions.flush(resolved.agent.session).catch(() => false);
+        return true;
+      } catch {
+        return false;
+      }
+    },
     async idle(sessionId) {
       if (archived(sessionId)) return false;
       const resolved = await ctx.sessionController.resolveAgent(sessionId);
