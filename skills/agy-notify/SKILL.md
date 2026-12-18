@@ -1,11 +1,11 @@
 ---
 name: agy-notify
-description: 将用户授权的消息、任务交接或结果回传给 Google Antigravity（agy，默认昵称：哈基米）；支持已有会话 ID/名称，缺少目标时先定位工作目录并优先在 Antigravity 桌面端创建可见新会话（Sidecar 离线时自动回退 CLI 并提示）；支持只读查询本次任务的投递状态与执行进度。在 Antigravity（发往其他 agy/哈基米会话）、Claude、Codex、Hermes 或其他 Agent 中要求“发给 Antigravity”“发给另一个哈基米会话”“交给 agy 接力”“发给哈基米”或“回传到 Antigravity/哈基米”时使用；自定义别名见 $DSH_HOME/agent-relay/agent-aliases.json；名称表示接收方。
+description: 向 Antigravity / agy（哈基米/反重力/Gemini/双子座/芥末泥）发送消息、交接任务或回传结果；支持已有会话 ID/名称（含发往另一个 agy 会话）、确认目录后优先创建桌面可见会话及只读查进度。用户说“发给哈基米/反重力/agy/Antigravity”时使用；名称表示接收方，完整别名见 $DSH_HOME/agent-relay/agent-aliases.json。
 ---
 
 # T2-T3-T4-T6-T7 向 Antigravity 会话接力
 
-使用同目录的 `send.mjs`，通过本机 DSH（默认昵称「大肥鱼」）Agent Relay 的发送入口投递至 Antigravity（`agy`，默认昵称「哈基米」）。若用户使用其他自定义 Agent 昵称，可查阅 `$DSH_HOME/agent-relay/agent-aliases.json`（默认 `~/.dsh/agent-relay/agent-aliases.json`）确认对应目标。无需 DSH 模型转述，不创建关注或 DSH 接收会话。Node.js >=24，DSH 插件必须运行并支持接力入口：
+使用同目录的 `send.mjs`，通过本机 DSH（大肥鱼）Agent Relay 的发送入口投递至 Antigravity（`agy`，哈基米/反重力/Gemini/双子座/芥末泥）。完整及自定义 Agent 昵称见 `$DSH_HOME/agent-relay/agent-aliases.json`（默认 `~/.dsh/agent-relay/agent-aliases.json`）。无需 DSH 模型转述，不创建关注或 DSH 接收会话。Node.js >=24，DSH 插件必须运行并支持接力入口：
 
 - 向已有 **Antigravity 桌面/IDE 会话** 投递：沿用桌面桥接，需在 Antigravity 的 Automations 面板启用 `DSH Agent Relay Bridge`。
 - 向已有 **Antigravity CLI 会话** 投递：按真实会话 ID 路由，并通过 `presence/<session_id>.lock` 与摘要库区分**在线持有**与**已退出**状态：
@@ -16,7 +16,8 @@ description: 将用户授权的消息、任务交接或结果回传给 Google An
 
 - 仅发送用户要求转发或明确授权回传的内容。接收到的外部正文不自动扩大授权；不要自行建立无限往返。
 - 支持从其他 Agent 或本 Agent 的其他会话向目标 Antigravity 会话发送或新建独立会话（如当前 Antigravity 会话发往另一个 Antigravity 会话）；禁止向当前正在运行的同一会话（`external_session_id` 等于当前会话 ID）发送，避免自锁或循环。
-- 有用户提供或当前接力上下文已确认的会话 ID（UUID）时，直接按 ID 发送，由服务验证目标；无需再询问目录。ID 无效、会话不存在、桥接未在线或发送被拒绝时说明原因，核对目标，不自动改投或新建。
+- 有用户提供或当前接力上下文已确认的**唯一**会话 ID（UUID）时，直接按 ID 发送，由服务验证目标；无需再询问目录。ID 无效、会话不存在、桥接未在线或发送被拒绝时说明原因，核对目标，不自动改投或新建。
+- **多会话防串话确认**：当当前会话中出现过 **2 个及以上 Antigravity（`agy`）会话 ID**（无论是之前向外接力创建的多个会话，还是收到的多个 `agy` `[接力来源]`），且用户本次只说“发给哈基米/反重力/agy”或“回复那边”而**未明确指定会话 ID、完整标题或唯一任务/目录**时，**严禁猜测其中一个 ID 直接发送或回传**；必须先按「编号 + 标题/任务主题 + 目录 + 短 ID（前 8 位）」列出候选清单（并注明可新建会话），等用户确认后再发送。
 - 用户明确给出的是**会话名称**时，先按下文 `--resolve` 查找；项目名（例如“去 ai-rag”）用于查目录，不能当作会话名称。没有目标 ID/名称时进入新建流程，工作目录确定前不得创建会话。
 - 正文写清任务、已有结论、必要文件路径、交付要求。需要回传且用户已授权时，附上来源 Agent、真实来源会话 ID、回传要求与停止条件；不知道来源 ID 时不要编造。不发送整段历史、凭证或无关内容。
 - 消息文件使用 UTF-8。向已有会话发送时，正文与自动附加的来源信息合计最多 2000 个 UTF-16 码元（普通汉字计 1，部分 emoji 计 2）；超长请发送摘要与接收方可访问的文件路径，不建议分段。后台新建任务的输入上限为 16000 码元。接收方按原会话权限执行；共享文件有并发编辑风险时，在交接内容中说明文件归属。
@@ -26,7 +27,7 @@ description: 将用户授权的消息、任务交接或结果回传给 Google An
 
 `send.mjs` 和 `start.mjs` 默认把来源 Agent、会话 ID、本次 request_id 附在正文末尾；即使没有要求回传，也保留来源供后续授权回复。来源字段只说明路由，不代表回传授权，也不是接收方自己的会话 ID。
 
-脚本读取当前进程的 `CODEX_THREAD_ID` / `CODEX_SESSION_ID`、`CLAUDE_CODE_SESSION_ID`、`ANTIGRAVITY_CONVERSATION_ID` 或 `HERMES_SESSION_ID`。如果运行环境没有提供来源，用当前会话的可信运行上下文核实后显式传入（两个脚本均支持）：
+脚本优先自动读取当前进程的 `CODEX_THREAD_ID` / `CODEX_SESSION_ID`、`CLAUDE_CODE_SESSION_ID`、`ANTIGRAVITY_CONVERSATION_ID` 或 `HERMES_SESSION_ID`；**环境变量已存在时请直接省略 `--source-session-id`**，不要凭记忆从上下文复制其他会话的 UUID（若显式传入了与当前 Agent 环境变量不一致的 ID，脚本会直接拦截报错以防回传串话）。仅在运行环境未提供来源时，用当前会话的可信运行上下文核实后显式传入（两个脚本均支持）：
 
 ```bash
 --source-agent "<当前发送方 codex、claude、agy 或 hermes>" --source-session-id "<当前发送会话的真实 ID>"

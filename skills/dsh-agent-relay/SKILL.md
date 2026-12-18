@@ -9,7 +9,7 @@ description: 用户需要在 DSH 中发现、查阅、持续关注 Claude、Code
 
 ## 查阅、创建与规划
 
-1. 用 `relay_list_sessions` 找候选，按 Agent 和真实会话 ID 路由；标题、目录仅供核对，多个候选请用户确认。只问现状用 `relay_inspect`，不默认订阅。`unknown`、Codex `notLoaded` 均不代表空闲或完成。
+1. 用 `relay_list_sessions` 找候选，按 Agent 和真实会话 ID 路由；标题、目录仅供核对，多个候选请用户确认。当当前 DSH 会话已关联或出现 **2 个及以上同 Agent 的外部会话**且用户未明确指出具体目标（ID、完整标题或唯一任务/目录）时，**禁止猜测其中一个 ID 直接发送或查阅**，必须先按「编号 + 标题/任务主题 + 目录 + 短 ID（前 8 位）」列出候选向用户确认。只问现状用 `relay_inspect`，不默认订阅。`unknown`、Codex `notLoaded` 均不代表空闲或完成。
 2. 要持续关注时调用 `relay_subscribe({agent,external_session_id,topic})`。主题可省略，默认“定期汇报新的进展或回复”。固定从创建起最长 24 小时，读消息、发送、暂停、重启不顺延；截止不会取消外部任务。连续检查失败阈值默认 3。
 3. 用户明确指定频率优先；未指定时根据意图选择并告知，再传 `check_interval_seconds` 或调用 `relay_plan({subscription_id,check_interval_seconds})`。间隔至少 60 秒，不超过剩余关注期（最大 86400 秒）。例如“每 5 分钟关注审查结果”选 300 秒。`pending` 必须继续规划，不能把未规划理解成默认每分钟；`ready` 为频率已选，`deciding` 为等待批次判断。`schedule_ready=false` 不等于关注失败或完成。
 4. 结束后重新关注默认省略 `dsh_session_id`，复用原 DSH 会话；只有用户明确选择新会话才传新 ID。同主题复用；冲突时解释原主题和接收会话，让用户选择“停止重新来”或“继续原关注”，不能悄悄覆盖。停止须明确调用 `relay_stop` 后才新建。原关注为 paused 时，继续必须调用 `relay_resume({subscription_id})`；同主题 subscribe 只复用，不代替恢复。暂停用 `relay_pause`，两者均不延长截止；过期则需明确重新关注。

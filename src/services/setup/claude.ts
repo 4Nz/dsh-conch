@@ -1,7 +1,12 @@
-import { existsSync, rmSync } from "node:fs";
-import { basename, join } from "node:path";
+import { randomUUID } from "node:crypto";
+import { existsSync, mkdirSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { basename, dirname, join } from "node:path";
 import type { ClaudeRunner } from "../../adapters/claude/runner.js";
 import { CHANNEL_NAME } from "../../channel/server.js";
+import {
+  defaultAgentAliasConfig,
+  type AgentAliasStore,
+} from "../agent-aliases.js";
 import type { ChannelCredentialService } from "../credentials.js";
 import type {
   ClaudeChannelService,
@@ -13,6 +18,7 @@ import {
   BLOCK_START_RE,
   INCLUDE,
   RULE_MARK_RE,
+  aliasesRuleText,
   extractBlock,
   removeBlock,
   ruleText,
@@ -37,6 +43,7 @@ export function createClaudeSetupProvider({
   resolvedNodePath,
   electronRunAsNode,
   channelEntry,
+  agentAliases,
   now,
   log,
 }: {
@@ -50,6 +57,7 @@ export function createClaudeSetupProvider({
   resolvedNodePath: string;
   electronRunAsNode: boolean;
   channelEntry: string;
+  agentAliases?: Pick<AgentAliasStore, "read" | "file">;
   now: () => number;
   log: (text: string) => void;
 }) {
@@ -58,9 +66,34 @@ export function createClaudeSetupProvider({
     ? join(env.CLAUDE_CONFIG_DIR, ".claude.json")
     : join(homeDir, ".claude.json");
   const ruleFile = join(claudeDir, "agent-relay.md");
+  const aliasesFile = join(claudeDir, "agent-relay", "aliases.md");
   const claudeMd = join(claudeDir, "CLAUDE.md");
   const tokenPath = join(claudeDir, "agent-relay", "channel-token");
   let probeState: ProbeState = { status: "idle" };
+
+  function expectedAliasesText(): string {
+    return aliasesRuleText(agentAliases?.read() ?? defaultAgentAliasConfig());
+  }
+
+  function writeAliasesAtomically(content: string): void {
+    mkdirSync(dirname(aliasesFile), { recursive: true, mode: 0o700 });
+    const temporary = `${aliasesFile}.${randomUUID()}.tmp`;
+    try {
+      writeFileSync(temporary, content, { flag: "wx" });
+      renameSync(temporary, aliasesFile);
+    } finally {
+      rmSync(temporary, { force: true });
+    }
+  }
+
+  function syncAliases(): boolean {
+    // 仅在 Claude 已写入 Agent Relay 规则或已存在 aliases.md 时同步，绝不触碰未接入 Claude 的机器。
+    if (!existsSync(ruleFile) && !existsSync(aliasesFile)) return false;
+    const expected = expectedAliasesText();
+    if (common.read(aliasesFile) === expected) return false;
+    writeAliasesAtomically(expected);
+    return true;
+  }
 
   async function exec(args: string[], timeoutMs = 15_000) {
     try {
@@ -233,6 +266,12 @@ export function createClaudeSetupProvider({
         status: "outdated",
         message: "Agent Relay 规则需要更新",
       };
+    if (common.read(aliasesFile) !== expectedAliasesText())
+      return {
+        key: "rule",
+        status: "outdated",
+        message: "Agent Relay 昵称视图需要同步",
+      };
     return { key: "rule", status: "ok", message: "Agent Relay 规则已写入" };
   }
 
@@ -360,12 +399,20 @@ export function createClaudeSetupProvider({
   }
 
   function fixRule(item: SetupItem): SetupItem {
-    const backupPath = common.backup(ruleFile);
-    common.write(ruleFile, ruleText());
+    const expectedRule = ruleText();
+    let backupPath: string | undefined;
+    if (common.read(ruleFile) !== expectedRule) {
+      backupPath = common.backup(ruleFile);
+      common.write(ruleFile, expectedRule);
+    }
+    const expectedAliases = expectedAliasesText();
+    if (common.read(aliasesFile) !== expectedAliases) {
+      writeAliasesAtomically(expectedAliases);
+    }
     return {
       ...ruleItem(),
       action: item.status === "missing" ? "installed" : "updated",
-      backup: backupPath,
+      ...(backupPath ? { backup: backupPath } : {}),
     };
   }
 
@@ -509,6 +556,7 @@ export function createClaudeSetupProvider({
     if (rule.status === "ok" || rule.status === "outdated") {
       const backupPath = common.backup(ruleFile);
       rmSync(ruleFile, { force: true });
+      rmSync(aliasesFile, { force: true });
       items.push({
         key: "rule",
         status: "missing",
@@ -516,7 +564,10 @@ export function createClaudeSetupProvider({
         message: "已删除 Agent Relay 规则",
         backup: backupPath,
       });
-    } else items.push({ ...rule, action: "none" });
+    } else {
+      if (existsSync(aliasesFile)) rmSync(aliasesFile, { force: true });
+      items.push({ ...rule, action: "none" });
+    }
     const md = common.read(claudeMd);
     if (md !== null && md.split(/\r?\n/).some((l) => l.trim() === INCLUDE)) {
       const backupPath = common.backup(claudeMd);
@@ -642,6 +693,7 @@ export function createClaudeSetupProvider({
     check,
     install,
     autoFixItem,
+    syncAliases,
     uninstall,
     probeStart,
     probeStatus: () => probeState,

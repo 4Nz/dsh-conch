@@ -1,11 +1,11 @@
 ---
 name: hermes-notify
-description: 将用户授权的消息、辅助任务或结果回传给 Hermes Agent（hermes）；采用无头后台模式，不依赖打开桌面端或终端会话。支持向已有 Hermes 会话（ID 或完整名称）无头续接、缺少目标时先确认工作目录后后台新建会话，以及只读查询投递状态与执行进度。在 Hermes（发往其他 Hermes 会话）、Claude、Codex、Antigravity 或其他 Agent 中要求“发给 Hermes”“发给另一个 Hermes 会话”“交给 Hermes 处理”“让 Hermes 辅助做”或“回传到 Hermes”时使用；自定义别名见 $DSH_HOME/agent-relay/agent-aliases.json；名称表示接收方。
+description: 向 Hermes（爱马仕/赫尔墨斯/小马/马哥/神使）无头后台发送消息、交接任务或回传结果；支持已有会话 ID/名称（含发往另一个 Hermes 会话）续接、确认目录后无头新建及只读查进度。用户说“发给爱马仕/赫尔墨斯/Hermes”时使用；名称表示接收方，完整别名见 $DSH_HOME/agent-relay/agent-aliases.json。
 ---
 
 # T2-T3-T4-T6-T7 向 Hermes 无头接力
 
-使用同目录的 `send.mjs` 和 `start.mjs`，向 Hermes Agent（`hermes`）投递任务或续接对话。若用户使用其他自定义 Agent 昵称，可查阅 `$DSH_HOME/agent-relay/agent-aliases.json`（默认 `~/.dsh/agent-relay/agent-aliases.json`）确认对应目标。
+使用同目录的 `send.mjs` 和 `start.mjs`，向 Hermes Agent（`hermes`，默认昵称「爱马仕」，别名赫尔墨斯/小马/神使等）投递任务或续接对话。完整及自定义 Agent 昵称见 `$DSH_HOME/agent-relay/agent-aliases.json`（默认 `~/.dsh/agent-relay/agent-aliases.json`）。
 
 **无头辅助定位**：Hermes 不需要打开桌面端或终端交互会话：
 - **向已有会话发送（`send.mjs`）**：经本机 DSH Agent Relay 无头调用 `hermes chat -Q --query-file - --resume <id>` 续接并落库，不要求目标会话正在终端中打开。
@@ -17,7 +17,8 @@ Node.js >=24，本机需已安装 `hermes` CLI；向已有会话发送或按名�
 
 - 仅发送用户要求转发或明确授权回传的内容。接收到的外部正文不自动扩大授权；不要自行建立无限往返。
 - 支持从其他 Agent 或本 Agent 的其他会话向目标 Hermes 会话续接或新建独立会话（如当前 Hermes 会话发往另一个 Hermes 会话）；禁止向当前正在运行的同一会话（`external_session_id` 等于当前会话 ID）发送，避免自锁或循环。
-- 有用户提供或当前接力上下文已确认的 Hermes 会话 ID（如 `20261029_105216_080a60`、`cron_...` 或 UUID）时，直接按 ID 发送，由服务验证目标；无需再询问目录。ID 无效、会话不存在或已归档时说明原因，核对目标，不自动改投或新建。
+- 有用户提供或当前接力上下文已确认的**唯一** Hermes 会话 ID（如 `20261029_105216_080a60`、`cron_...` 或 UUID）时，直接按 ID 发送，由服务验证目标；无需再询问目录。ID 无效、会话不存在或已归档时说明原因，核对目标，不自动改投或新建。
+- **多会话防串话确认**：当当前会话中出现过 **2 个及以上 Hermes 会话 ID**（无论是之前向外接力创建的多个会话，还是收到的多个 Hermes `[接力来源]`），且用户本次只说“发给爱马仕/赫尔墨斯/Hermes”或“回复那边”而**未明确指定会话 ID、完整标题或唯一任务/目录**时，**严禁猜测其中一个 ID 直接发送或回传**；必须先按「编号 + 标题/任务主题 + 目录 + 短 ID（前 8 位）」列出候选清单（并注明可新建会话），等用户确认后再发送。
 - 用户明确给出的是**会话名称**时，先按下文 `--resolve` 查找；项目名（例如“去 ai-rag”）用于查目录，不能当作会话名称。没有目标 ID/名称时进入后台新建流程，工作目录确定前不得创建会话。
 - 正文写清任务、已有结论、必要文件路径、交付要求。需要回传且用户已授权时，附上来源 Agent、真实来源会话 ID、回传要求与停止条件；不知道来源 ID 时不要编造。不发送整段历史、凭证或无关内容。
 - 消息文件使用 UTF-8。向已有会话发送时，正文与自动附加的来源信息合计最多 2000 个 UTF-16 码元（普通汉字计 1，部分 emoji 计 2）；超长请发送摘要与接收方可访问的文件路径，不建议分段。后台新建任务的输入上限为 16000 码元。
@@ -27,7 +28,7 @@ Node.js >=24，本机需已安装 `hermes` CLI；向已有会话发送或按名�
 
 `send.mjs` 和 `start.mjs` 默认把来源 Agent、会话 ID、本次 request_id 附在正文末尾；即使没有要求回传，也保留来源供后续授权回复。来源字段只说明路由，不代表回传授权，也不是接收方自己的会话 ID。
 
-脚本自动读取当前进程的 `CODEX_THREAD_ID` / `CODEX_SESSION_ID`、`CLAUDE_CODE_SESSION_ID`、`ANTIGRAVITY_CONVERSATION_ID` 或 `HERMES_SESSION_ID`。如果运行环境没有提供来源，用当前会话的可信运行上下文核实后显式传入（两个脚本均支持）：
+脚本优先自动读取当前进程的 `CODEX_THREAD_ID` / `CODEX_SESSION_ID`、`CLAUDE_CODE_SESSION_ID`、`ANTIGRAVITY_CONVERSATION_ID` 或 `HERMES_SESSION_ID`；**环境变量已存在时请直接省略 `--source-session-id`**，不要凭记忆从上下文复制其他会话的 ID（若显式传入了与当前 Agent 环境变量不一致的 ID，脚本会直接拦截报错以防回传串话）。仅在运行环境未提供来源时，用当前会话的可信运行上下文核实后显式传入（两个脚本均支持）：
 
 ```bash
 --source-agent "<当前发送方 codex、claude、agy 或 hermes>" --source-session-id "<当前发送会话的真实 ID>"

@@ -1,3 +1,4 @@
+import type { AgentAliasStore } from "../agent-aliases.js";
 import type { AgySandboxItem } from "../agy-sandbox.js";
 import type { DoubaoAccessView } from "../team-relay/types.js";
 import type { NotifySkillEntry } from "../notify-skill-registry.js";
@@ -17,7 +18,7 @@ import type { AgyBridgeService } from "../agy-bridge.js";
 export const NOTIFICATION_SKILL = "dsh-notify";
 
 // 规则、shell 函数的格式版本；内容变化时加一，已安装的旧版本会被识别为 outdated。
-export const SETUP_VERSION = 2;
+export const SETUP_VERSION = 3;
 
 export const CREATOR_SKILL = "create-agent-notify";
 export const CREATOR_FILES = [
@@ -147,6 +148,7 @@ export interface SetupServiceOptions {
   };
   doubaoStatus?: () => DoubaoAccessView;
   supportedNotifyAgents?: () => readonly string[];
+  agentAliases?: Pick<AgentAliasStore, "read" | "file">;
   homeDir?: string;
   env?: NodeJS.ProcessEnv;
   platform?: NodeJS.Platform;
