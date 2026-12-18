@@ -1,5 +1,22 @@
 # 变更记录
 
+## 0.4.2 - 2026-12-18
+
+- **侧栏快捷暂停订阅与聊天窗系统提示（合入 #53，关闭 #49）**：
+  - 服务端新增 `session_subscriptions` 与 `pause_session_subscriptions` 接口，仅暂停本插件在对应 DSH 会话上的活跃订阅并清理 Relay 定时提醒，固定 24 小时截止不顺延、历史记录完整保留，绝不触碰非 Relay 宿主定时任务。
+  - DSH 投递层新增 `injectNotice`，仅通过 `agent.inject()` 静默写入系统提示上下文，绝不调用 `agent.followup()` 唤醒模型或触发额外检查。
+  - 客户端通过官方 `sidebar.session.row.hover` 插槽为有活跃 Relay 订阅的会话提供快捷暂停按钮（单订阅一键暂停，多订阅展开来源单条或「全部暂停」），并通过 `shell.overlay` 在聊天窗顶部展示持久化系统提示条，支持一键「继续关注」或关闭提示条。
+- **发送前零污染接收探针与队头解阻（合入 #52，关闭 #48）**：
+  - `relay_send` 在向外部 Agent 发送前执行零污染接收探针，`unready` 时快速拒绝不入队并返回明确原因与下一步修复提示；`inspect` 同步附带 `receive_probe` 诊断。
+  - Claude 通道新增进程启动参数检测（仅对真实 Claude 进程判定是否缺少 `--dangerously-load-development-channels` / `--channels`）、进程健康态与队头阻塞快速失败收敛，不伪造 `acked_at`；Codex、Antigravity 与 Hermes 同步接入只读接收探针，豆包保持 `receiveProbe: false`。
+- **六方 Agent 别名扩展、动态同步与多会话防串话（合入 #51）**：
+  - 扩充 DSH、Antigravity、Claude、Codex、Hermes、豆包六方默认中文/英文常用昵称与别名，支持旧版未改动配置自动平滑升级及跨 Agent 撞名检测与隔离。
+  - 升级 Claude 常驻规则至 `SETUP_VERSION = 3`，拆分为 `~/.claude/agent-relay.md` 与动态引用的 `~/.claude/agent-relay/aliases.md`（监听 `agent-aliases.json` 实时同步，解决 Claude Skill 预算裁剪与压缩后遗忘「大肥鱼」等昵称及调用方式的问题）。
+  - 在 `dsh-notify` 与全部双向 `*-notify` 发送器加入环境变量跨 Agent 防呆拦截，并在规则与 Skill 中强化同 Agent 多会话防串话确认约束。
+- **Claude 反向通知提示词补齐与双向跨本 Agent 会话支持（合入 #50）**：
+  - 明确 Claude channel `ack` 仅用于推送确认，向 DSH（大肥鱼）回报或求助须调用 `dsh-notify` Skill（非 MCP 工具）。
+  - 双向接力 Skill（`claude-notify`、`codex-notify`、`agy-notify`、`hermes-notify`，豆包除外）支持跨同 Agent 其他会话发送并本地拦截向当前同一会话 ID 自发；前置安装自动推荐勾选包含本 Agent 自身的接力 Skill。
+
 ## 0.4.1 - 2026-12-16
 
 - **DSH `0.3.0`（桌面版与浏览器版）兼容适配（合入 #44）**：
