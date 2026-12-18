@@ -1,5 +1,6 @@
 import {
   defaultAgentAliasConfig,
+  findAgentAliasConflicts,
   formatAgentAliasSummary,
 } from "../agent-aliases.js";
 import type { EndpointHandler, RelayContext } from "./types.js";
@@ -46,6 +47,7 @@ export function createSessionHandlers(
             ...defaults,
             file: null,
             summary: formatAgentAliasSummary(defaults),
+            conflicts: findAgentAliasConflicts(defaults),
           };
     },
     runtime_retry: () => ({ active: true }),

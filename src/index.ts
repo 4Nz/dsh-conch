@@ -58,7 +58,10 @@ import {
 } from "./adapters/claude/runner.js";
 import { resolveCodexCommand } from "./adapters/codex/cli.js";
 import { createSetupService } from "./services/setup.js";
-import { createAgentAliasStore } from "./services/agent-aliases.js";
+import {
+  createAgentAliasStore,
+  formatAgentAliasConflicts,
+} from "./services/agent-aliases.js";
 import { randomUUID } from "node:crypto";
 import { PLUGIN_VERSION } from "./version.js";
 import {
@@ -231,6 +234,13 @@ function startFullRuntime(
   const agentAliases = createAgentAliasStore(join(dataDir, "agent-aliases.json"));
   try {
     agentAliases.ensure();
+    const initialAliases = agentAliases.read();
+    if (initialAliases.conflicts.length > 0) {
+      ctx.logger.warn(
+        "[agent-relay] agent aliases contain cross-agent conflicts (ignored): %s",
+        formatAgentAliasConflicts(initialAliases.conflicts),
+      );
+    }
   } catch (error) {
     ctx.logger.warn("[agent-relay] agent aliases init failed: %s", error);
   }
@@ -340,6 +350,7 @@ function startFullRuntime(
     pushServerStatus: () => getPushStatus(),
     doubaoStatus: () => teamBootstrap.doubaoAccess.status(),
     supportedNotifyAgents: () => adapters.list().filter(item => item.capabilities.sendMessage).map(item => item.agent),
+    agentAliases,
     channel,
     listAgents: listClaudeAgents,
     channelCredentials,
@@ -433,6 +444,28 @@ function startFullRuntime(
     },
   };
   let stopCleanup = () => {};
+  const stopAliasWatch = agentAliases.watch(
+    (snapshot) => {
+      if (isStopping()) return;
+      if (snapshot.conflicts.length > 0) {
+        ctx.logger.warn(
+          "[agent-relay] agent aliases contain cross-agent conflicts (ignored): %s",
+          formatAgentAliasConflicts(snapshot.conflicts),
+        );
+      }
+      try {
+        if (setup.syncClaudeAliases()) {
+          ctx.logger.info("[agent-relay] synced Claude aliases view from agent-aliases.json");
+        }
+      } catch (error) {
+        ctx.logger.warn("[agent-relay] sync Claude aliases view failed: %s", error);
+      }
+    },
+    {
+      onError: (error) =>
+        ctx.logger.warn("[agent-relay] agent-aliases watch error: %s", error),
+    },
+  );
   const pushHandler = createPushHandler({
     bridge,
     credentials: notificationCredentials,
@@ -463,6 +496,7 @@ function startFullRuntime(
   const stop = async () => {
     teamBootstrap.stop();
     stopCleanup();
+    stopAliasWatch();
     stopChannel();
     channel.dispose();
     agyBridge.dispose();

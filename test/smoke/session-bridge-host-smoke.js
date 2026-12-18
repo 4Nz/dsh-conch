@@ -27,7 +27,7 @@ import {
   createChannelCredentialService,
   createNotificationCredentialService,
 } from "../../lib/services/credentials.js";
-import { ruleText, shellBlock } from "../../lib/services/setup.js";
+import { aliasesRuleText, ruleText, shellBlock } from "../../lib/services/setup.js";
 
 const install =
   process.env.DSH_INSTALL_ROOT ??
@@ -128,6 +128,7 @@ write(
   }),
 );
 write(join(claudeHome, "agent-relay.md"), ruleText());
+write(join(claudeHome, "agent-relay", "aliases.md"), aliasesRuleText());
 write(join(claudeHome, "CLAUDE.md"), "@agent-relay.md\n");
 write(join(root, ".zshrc"), shellBlock());
 cpSync(join(plugin, "skills"), join(claudeHome, "skills"), { recursive: true });

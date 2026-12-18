@@ -1,15 +1,16 @@
 ---
 name: dsh-notify
-description: 外部 Agent 向 DSH（默认昵称：大肥鱼）Agent Relay 主动发送消息、回复、提问、请求协助或汇报任务结果。用户说“发给大肥鱼”“通知 DSH”“让大肥鱼发过来/查一下”“回复大肥鱼”“完成后通知 DSH”，或在收到 Agent Relay 推送后需要反向联系 DSH、把 Claude、Codex、Antigravity（默认昵称：哈基米）或 Hermes 的进展/结果/请求发回 DSH 时使用；自定义别名见 $DSH_HOME/agent-relay/agent-aliases.json。支持按 DSH 会话名或 ID 定向发送，以及按 request_id 查询通知投递状态；不负责创建订阅或查询外部会话。
+description: 向 DSH（大肥鱼/蓝鲸/鲸鱼/小鲸鱼/D老师/DeepSeek/DS）发送消息、通知、回复、提问、请求协助或汇报结果。用户说“通知大肥鱼”“发给大肥鱼”“回复大肥鱼”“通知 DSH”“让大肥鱼查一下”或需要反向联系 DSH 时使用；支持按会话名/ID 定向发送及按 request_id 查状态，完整别名见 $DSH_HOME/agent-relay/agent-aliases.json。
 ---
 
 # T2-T3-T7 外部 Agent 消息通知
 
-这个 Skill 供 Claude、Codex、Antigravity（`agy`，默认昵称「哈基米」）、Hermes（`hermes`）以及后续接入的外部 Agent 共用。它把任务结果摘要、中间进展、提问请求或用户授权的回复消息推送到本机 DSH（默认昵称「大肥鱼」）Agent Relay（通过同目录 `send.mjs` 执行，不是 MCP 工具；收到 Claude channel 消息时调用 `ack` 只确认推送，不会代替本 Skill 向 DSH 发消息）。未指定目标时，由 Relay 按 `(agent, external_session_id)` 创建或复用唯一会话路由、复用原 DSH 接收会话并持久保存事件。Agent 不需要为了发送通知预先创建订阅。若用户提到其他自定义 Agent 昵称，可查阅 `$DSH_HOME/agent-relay/agent-aliases.json`（默认 `~/.dsh/agent-relay/agent-aliases.json`）核对映射。
+这个 Skill 供 Claude（CC/克劳德）、Codex（CDX）、Antigravity（`agy`，哈基米/反重力）、Hermes（`hermes`，爱马仕/赫尔墨斯）以及后续接入的外部 Agent 共用。它把任务结果摘要、中间进展、提问请求或用户授权的回复消息推送到本机 DSH（大肥鱼/蓝鲸/鲸鱼/D老师/DeepSeek/DS）Agent Relay（通过同目录 `send.mjs` 执行，不是 MCP 工具；收到 Claude channel 消息时调用 `ack` 只确认推送，不会代替本 Skill 向 DSH 发消息）。未指定目标时，由 Relay 按 `(agent, external_session_id)` 创建或复用唯一会话路由、复用原 DSH 接收会话并持久保存事件。Agent 不需要为了发送通知预先创建订阅。完整默认及自定义 Agent 昵称见 `$DSH_HOME/agent-relay/agent-aliases.json`（默认 `~/.dsh/agent-relay/agent-aliases.json`）。
 
 ## 发送前准备
 
-- 只使用当前 Agent 上下文中真实的 `agent` 和 `external_session_id`；不要按标题、工作目录或猜测生成会话 ID。
+- 只使用当前 Agent 上下文中真实的 `agent` 和 `external_session_id`；不要按标题、工作目录或猜测生成会话 ID，也不要从上下文复制其他同 Agent 会话的 UUID。若运行环境已提供当前 Agent 的会话环境变量（`CODEX_THREAD_ID`/`CODEX_SESSION_ID`、`CLAUDE_CODE_SESSION_ID`、`ANTIGRAVITY_CONVERSATION_ID`、`HERMES_SESSION_ID`），可省略 `--external-session-id` 由脚本自动读取；若显式传入了与环境变量不一致的同 Agent 会话 ID，脚本会直接拦截报错以防路由串话。
+- **多目标防串话确认**：当上下文中出现过多个不同的 DSH 目标会话且用户要求定向通知却未明确指出具体目标时，不要猜一个 ID 直接发，先列出候选名称/ID 向用户确认；未要求定向时省略目标参数，由 Relay 复用默认路由。
 - 使用本 Skill 同目录的 `send.mjs` 发送。脚本每次调用读取本机配置，不要把凭证读出到工具输出、会话记录、命令行、代码、日志或通知摘要。
 - 为本次结果事件生成稳定的 `request_id`。重试同一个 HTTP 请求时必须复用同一个值，不能为同一结果生成新 ID；同一会话的不同结果使用不同 ID，不能把一个 ID 用于不同外部来源。
 - 如果调用方已经通过 DSH 侧流程拿到 `subscription_id`，可以带上它供 Relay 核对已有关注与来源；否则省略该字段，Relay 会按外部会话身份复用原接收会话；首次才创建路由和接收会话。`request_id` 用于事件幂等，不是创建新会话的键。
