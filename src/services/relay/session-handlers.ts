@@ -103,14 +103,33 @@ export function createSessionHandlers(
     async inspect(args) {
       const selected = agent(args.agent);
       const external = text(args.external_session_id, "external_session_id");
-      if (!adapters.get(selected).capabilities().snapshot)
+      const adapter = adapters.get(selected);
+      if (!adapter.capabilities().snapshot)
         throw new TypeError("该 Agent 不支持查阅会话");
-      if (bridge) return bridge.inspect(selected, external);
-      const snapshot = await subscriptions.inspect(selected, external);
-      if (!snapshot.closed && !snapshot.check_error)
-        observeTitle?.(selected, external, snapshot.title);
-      await notifications.drain();
-      return snapshot;
+      const result = bridge
+        ? await bridge.inspect(selected, external)
+        : await (async () => {
+            const snapshot = await subscriptions.inspect(selected, external);
+            if (!snapshot.closed && !snapshot.check_error)
+              observeTitle?.(selected, external, snapshot.title);
+            await notifications.drain();
+            return snapshot;
+          })();
+      if (
+        result &&
+        typeof result === "object" &&
+        !("closed" in result && (result as { closed?: boolean }).closed) &&
+        !("check_error" in result && (result as { check_error?: string | null }).check_error) &&
+        adapter.probeReceive
+      ) {
+        const probe = await adapter
+          .probeReceive(external, { fresh: false })
+          .catch(() => null);
+        if (probe) {
+          return { ...result, receive_probe: probe };
+        }
+      }
+      return result;
     },
     dsh_sessions: () => listDshSessions(),
     async dsh_session_status(args) {

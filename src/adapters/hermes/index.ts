@@ -5,6 +5,7 @@ import type {
   AgentAdapter,
   IncrementalPage,
   MessageProgress,
+  ReceiveProbeResult,
   RunPromptResult,
   SendResult,
   SessionCursor,
@@ -247,7 +248,61 @@ export function createHermesAdapter(
       snapshot: true,
       sendMessage: true,
       runPrompt: false,
+      receiveProbe: true,
     }),
+
+    async probeReceive(sessionId): Promise<ReceiveProbeResult> {
+      checkId(sessionId);
+      const checkedAt = Date.now();
+      const transcript = readHermesTranscript(dbPath, sessionId);
+      if (!transcript) {
+        return {
+          status: "unready",
+          method: "hermes_cli_probe",
+          reason: "外部会话不存在",
+          checked_at: checkedAt,
+        };
+      }
+      if (transcript.session.archived || transcript.session.hidden) {
+        return {
+          status: "unready",
+          method: "hermes_cli_probe",
+          reason: "外部会话已归档或已隐藏",
+          checked_at: checkedAt,
+        };
+      }
+      const perm = cliPermission();
+      if (!perm.send_allowed) {
+        return {
+          status: "unready",
+          method: "hermes_cli_probe",
+          reason: perm.send_reason ?? "未检测到可用的 hermes CLI",
+          checked_at: checkedAt,
+        };
+      }
+      if (activeWrites.has(sessionId)) {
+        return {
+          status: "unready",
+          method: "hermes_cli_probe",
+          reason: "该 Hermes 会话正在执行无头续接，请等待本轮完成后再发",
+          blocked: {
+            message_id: "",
+            reason: "serial_busy",
+            message: "无头续接串行写队列占用中",
+            waiting_seconds: 0,
+            since: checkedAt,
+          },
+          checked_at: checkedAt,
+        };
+      }
+      return {
+        status: "ready",
+        method: "hermes_cli_probe",
+        process_key: null,
+        blocked: null,
+        checked_at: checkedAt,
+      };
+    },
 
     async listSessions({ limit = 50 } = {}): Promise<SessionInfo[]> {
       const perm = cliPermission();
