@@ -33,7 +33,7 @@ import {
 } from "./client/format.js";
 import { panelCss } from "./client/styles.js";
 import { filterSelect } from "./client/drawer.js";
-import { AgentRelayIcon } from "./client/notifications.js";
+import { AgentRelayIcon, NotifyWatcher } from "./client/notifications.js";
 import { renderInstallDrawer } from "./client/install-drawer.js";
 import {
   renderConflictDrawer,
@@ -993,6 +993,90 @@ function formatSubSource(item: SessionSubscriptionItem): string {
   return `${agentName(item.agent)} · ${title}`;
 }
 
+function RelaySubscriptionAction({
+  sessionId,
+  subscriptions,
+}: {
+  sessionId: string;
+  subscriptions: SessionSubscriptionController;
+}) {
+  const state = useSyncExternalStore(
+    subscriptions.subscribe,
+    subscriptions.getSnapshot,
+  );
+  const active = (state.bySession.get(sessionId) ?? []).filter(
+    (item) => item.status === "active",
+  );
+  if (active.length === 0) return null;
+  const busy = state.busySessions.has(sessionId);
+  const title =
+    active.length === 1
+      ? `暂停订阅：${formatSubSource(active[0]!)}`
+      : `暂停全部 ${active.length} 条活跃订阅（悬停卡片可逐条暂停）`;
+
+  return h(
+    "button",
+    {
+      type: "button",
+      disabled: busy,
+      "data-dsh-part": "relay-pause-subscription-action",
+      title,
+      "aria-label": title,
+      onClick: (event: MouseEvent) => {
+        event.stopPropagation();
+        event.preventDefault();
+        if (active.length === 1) {
+          void subscriptions.pauseSession(sessionId, [active[0]!.id]);
+        } else {
+          void subscriptions.pauseSession(sessionId);
+        }
+      },
+      style: {
+        display: "inline-flex",
+        alignItems: "center",
+        justifyContent: "center",
+        width: 22,
+        height: 22,
+        padding: 0,
+        border: "none",
+        borderRadius: 6,
+        background: "transparent",
+        color: "inherit",
+        opacity: busy ? 0.45 : 0.85,
+        cursor: busy ? "wait" : "pointer",
+      },
+    },
+    h(
+      "svg",
+      {
+        viewBox: "0 0 16 16",
+        width: "14",
+        height: "14",
+        fill: "none",
+        xmlns: "http://www.w3.org/2000/svg",
+        "aria-hidden": "true",
+        focusable: "false",
+      },
+      h("rect", {
+        x: "3.5",
+        y: "3",
+        width: "3",
+        height: "10",
+        rx: "1",
+        fill: "currentColor",
+      }),
+      h("rect", {
+        x: "9.5",
+        y: "3",
+        width: "3",
+        height: "10",
+        rx: "1",
+        fill: "currentColor",
+      }),
+    ),
+  );
+}
+
 function RelaySubscriptionHover({
   sessionId,
   subscriptions,
@@ -1031,14 +1115,14 @@ function RelaySubscriptionHover({
           void subscriptions.pauseSession(sessionId, [only.id]);
         },
         style: {
-          marginLeft: 6,
-          padding: "2px 7px",
+          marginTop: 6,
+          padding: "2px 8px",
           fontSize: 11,
           lineHeight: "16px",
           borderRadius: 6,
-          border: "1px solid rgba(148, 163, 184, 0.45)",
-          background: "rgba(15, 23, 42, 0.06)",
-          color: "inherit",
+          border: "1px solid rgba(255, 255, 255, 0.24)",
+          background: "rgba(255, 255, 255, 0.1)",
+          color: "var(--dsw-alias-hovercard-label-primary, inherit)",
           cursor: busy ? "wait" : "pointer",
         },
       },
@@ -1056,7 +1140,7 @@ function RelaySubscriptionHover({
         flexDirection: "column",
         alignItems: "flex-start",
         gap: 4,
-        marginLeft: 6,
+        marginTop: 6,
       },
     },
     h(
@@ -1071,13 +1155,13 @@ function RelaySubscriptionHover({
           setExpanded((open) => !open);
         },
         style: {
-          padding: "2px 7px",
+          padding: "2px 8px",
           fontSize: 11,
           lineHeight: "16px",
           borderRadius: 6,
-          border: "1px solid rgba(148, 163, 184, 0.45)",
-          background: "rgba(15, 23, 42, 0.06)",
-          color: "inherit",
+          border: "1px solid rgba(255, 255, 255, 0.24)",
+          background: "rgba(255, 255, 255, 0.1)",
+          color: "var(--dsw-alias-hovercard-label-primary, inherit)",
           cursor: busy ? "wait" : "pointer",
         },
       },
@@ -1093,9 +1177,11 @@ function RelaySubscriptionHover({
             gap: 4,
             padding: 6,
             borderRadius: 8,
-            border: "1px solid rgba(148, 163, 184, 0.35)",
-            background: "var(--bg-surface, #fff)",
-            boxShadow: "0 4px 12px rgba(15, 23, 42, 0.12)",
+            border: "1px solid rgba(255, 255, 255, 0.18)",
+            background:
+              "var(--dsw-alias-hovercard-bg, rgba(15, 23, 42, 0.94))",
+            color: "var(--dsw-alias-hovercard-label-primary, #f8fafc)",
+            boxShadow: "0 4px 12px rgba(15, 23, 42, 0.28)",
             minWidth: 180,
           },
         },
@@ -1118,7 +1204,7 @@ function RelaySubscriptionHover({
                 borderRadius: 5,
                 border: "none",
                 background: "transparent",
-                color: "inherit",
+                color: "var(--dsw-alias-hovercard-label-primary, inherit)",
                 cursor: busy ? "wait" : "pointer",
               },
             },
@@ -1142,9 +1228,9 @@ function RelaySubscriptionHover({
               fontWeight: 600,
               borderRadius: 5,
               border: "none",
-              borderTop: "1px solid rgba(148, 163, 184, 0.25)",
+              borderTop: "1px solid rgba(255, 255, 255, 0.16)",
               background: "transparent",
-              color: "#b45309",
+              color: "#fbbf24",
               cursor: busy ? "wait" : "pointer",
             },
           },
@@ -1185,10 +1271,11 @@ function RelaySubscriptionOverlay({
       "data-dsh-part": "relay-subscription-notice",
       style: {
         position: "fixed",
-        top: 12,
+        top: "var(--dsh-frame-overlay-top, 20px)",
         left: "50%",
         transform: "translateX(-50%)",
         zIndex: 40,
+        WebkitAppRegion: "no-drag",
         display: "flex",
         alignItems: "center",
         gap: 10,
@@ -1296,6 +1383,20 @@ export function apply(ctx: RelayClientContext): void {
     ctx.connection.rpc,
     hostEvents,
   );
+  ctx.slots.inject("shell.overlay", () =>
+    ctx.slots.register(
+      {
+        name: "shell.overlay",
+        id: "agent-relay.notify-watcher",
+        order: 5,
+        inject: () => ({
+          rpc: ctx.connection.rpc,
+          openSession: (id: string) => ctx.uiWorkspace.openSession(id),
+        }),
+      },
+      NotifyWatcher,
+    ),
+  );
   for (const [name, component] of [
     ["shell.overlay", UnreadWatcher],
     ["sidebar.session.row.leading", RelayUnreadDot],
@@ -1313,16 +1414,32 @@ export function apply(ctx: RelayClientContext): void {
       ),
     );
   }
-  for (const [name, id, component] of [
-    ["shell.overlay", "agent-relay.subscription-overlay", RelaySubscriptionOverlay],
-    ["sidebar.session.row.hover", "agent-relay.subscription-pause", RelaySubscriptionHover],
+  for (const [name, id, order, component] of [
+    [
+      "shell.overlay",
+      "agent-relay.subscription-overlay",
+      20,
+      RelaySubscriptionOverlay,
+    ],
+    [
+      "sidebar.workspaces.session.row.action",
+      "agent-relay.subscription-pause-action",
+      50,
+      RelaySubscriptionAction,
+    ],
+    [
+      "sidebar.session.row.hover",
+      "agent-relay.subscription-pause",
+      20,
+      RelaySubscriptionHover,
+    ],
   ] as const) {
     ctx.slots.inject(name, () =>
       ctx.slots.register(
         {
           name,
           id,
-          order: 20,
+          order,
           inject: () => ({ subscriptions: sessionSubscriptions }),
         },
         component,

@@ -13,6 +13,8 @@ test("客户端面板注入 RPC 和会话跳转，卸载回收注册", () => {
             plugin = entry.factory(() => ({
               createElement: (type, props, ...children) => ({ type, props, children }),
               useSyncExternalStore: (_subscribe, getSnapshot) => getSnapshot(),
+              useEffect() {},
+              useState: (initial) => [initial, () => {}],
             }));
           },
         },
@@ -44,11 +46,17 @@ test("客户端面板注入 RPC 和会话跳转，卸载回收注册", () => {
   const settings = entries.find(e => e.options.name === "settings.section");
   assert.equal(settings, undefined, "前端默认屏蔽 TeamRelay 设置页入口");
   const leading = entries.find(e => e.options.name === 'sidebar.session.row.leading');
-  const hover = entries.find(e => e.options.name === 'sidebar.session.row.hover');
-  const watcher = entries.find(e => e.options.name === 'shell.overlay');
+  const hover = entries.find(e => e.options.name === 'sidebar.session.row.hover' && e.options.id === 'agent-relay.unread');
+  const watcher = entries.find(e => e.options.name === 'shell.overlay' && e.options.id === 'agent-relay.unread');
+  const notifyWatcher = entries.find(e => e.options.name === 'shell.overlay' && e.options.id === 'agent-relay.notify-watcher');
+  const panelIcon = entries.find(e => e.options.name === 'sidebar.panellist');
   assert.ok(leading, '通过官方插槽提供会话未读标记');
   assert.ok(hover);
-  assert.ok(watcher, '轮询不依赖侧栏展开或浏览器通知权限');
+  assert.ok(watcher, '未读轮询不依赖侧栏展开或浏览器通知权限');
+  assert.ok(notifyWatcher, '桌面通知轮询常驻 shell.overlay，不随侧栏图标 unpin 卸载');
+  assert.equal(typeof notifyWatcher.options.inject().rpc.call, 'function');
+  assert.equal(typeof notifyWatcher.options.inject().openSession, 'function');
+  assert.ok(panelIcon);
   assert.equal(leading.options.inject().unread, watcher.options.inject().unread);
   const unread = { subscribe() {}, getSnapshot: () => new Map([['receiver', { sequence: 1 }]]) };
   assert.equal(leading.component({ sessionId: 'other', unread }), null);
@@ -65,6 +73,11 @@ test("客户端面板注入 RPC 和会话跳转，卸载回收注册", () => {
   assert.equal(rowText(statusRow, "succeeded"), "豆包已返回结果");
   assert.equal(rowText(statusRow, "unknown"), "豆包结果待确认");
   assert.equal(rowText(statusRow, "failed"), "豆包执行失败");
+  const subPauseAction = entries.find(
+    (e) =>
+      e.options.name === "sidebar.workspaces.session.row.action" &&
+      e.options.id === "agent-relay.subscription-pause-action",
+  );
   const subPauseHover = entries.find(
     (e) =>
       e.options.name === "sidebar.session.row.hover" &&
@@ -75,13 +88,60 @@ test("客户端面板注入 RPC 和会话跳转，卸载回收注册", () => {
       e.options.name === "shell.overlay" &&
       e.options.id === "agent-relay.subscription-overlay",
   );
-  assert.ok(subPauseHover && subOverlay, "通过官方插槽提供侧栏暂停订阅与聊天窗系统提示");
+  assert.ok(
+    subPauseAction && subPauseHover && subOverlay,
+    "通过官方插槽提供行内暂停按钮、悬停逐条暂停与聊天窗系统提示",
+  );
+  assert.equal(
+    subPauseAction.options.inject().subscriptions,
+    subOverlay.options.inject().subscriptions,
+  );
   assert.equal(
     subPauseHover.options.inject().subscriptions,
     subOverlay.options.inject().subscriptions,
   );
+  // 验证行内快捷暂停按钮（单条暂停指定 ID、多条暂停全部、无活跃订阅不渲染）。
+  const pauseCalls = [];
+  const makeSubs = (items) => ({
+    subscribe() { return () => {}; },
+    getSnapshot: () => ({
+      bySession: new Map([["s1", items]]),
+      activeSessionId: "s1",
+      busySessions: new Set(),
+      dismissedSignatures: new Map(),
+      lastError: null,
+    }),
+    pauseSession(sessionId, ids) {
+      pauseCalls.push({ sessionId, ids });
+      return Promise.resolve({ ok: true });
+    },
+    resumeSubscription() { return Promise.resolve({ ok: true }); },
+    dismissBanner() {},
+    start() { return () => {}; },
+  });
+  const singleSub = [{ id: "sub-1", agent: "claude", external_session_id: "ext-1", external_session_title: "任务1", dsh_session_id: "s1", status: "active", topic: null, hard_expires_at: 999, updated_at: 1 }];
+  const multiSubs = [...singleSub, { id: "sub-2", agent: "codex", external_session_id: "ext-2", external_session_title: "任务2", dsh_session_id: "s1", status: "active", topic: null, hard_expires_at: 999, updated_at: 2 }];
+  assert.equal(subPauseAction.component({ sessionId: "none", subscriptions: makeSubs(singleSub) }), null);
+  const singleActionBtn = subPauseAction.component({ sessionId: "s1", subscriptions: makeSubs(singleSub) });
+  singleActionBtn.props.onClick({ stopPropagation() {}, preventDefault() {} });
+  const multiActionBtn = subPauseAction.component({ sessionId: "s1", subscriptions: makeSubs(multiSubs) });
+  multiActionBtn.props.onClick({ stopPropagation() {}, preventDefault() {} });
+  assert.equal(pauseCalls.length, 2);
+  assert.equal(pauseCalls[0].sessionId, "s1");
+  assert.equal(Array.from(pauseCalls[0].ids).join(","), "sub-1");
+  assert.equal(pauseCalls[1].sessionId, "s1");
+  assert.equal(pauseCalls[1].ids, undefined);
+  // 验证 HoverCard 暂停按钮使用深色卡片兼容配色，不使用失效的 --bg-surface。
+  const hoverSingleBtn = subPauseHover.component({ sessionId: "s1", subscriptions: makeSubs(singleSub) });
+  assert.match(String(hoverSingleBtn.props.style.color), /hovercard-label-primary/);
+  assert.equal(String(hoverSingleBtn.props.style.background).includes("--bg-surface"), false);
+  // 验证顶部悬浮提示条适配桌面端安全顶部偏移与 no-drag。
+  const pausedOverlaySubs = makeSubs([{ ...singleSub[0], status: "paused" }]);
+  const overlayEl = subOverlay.component({ subscriptions: pausedOverlaySubs });
+  assert.equal(overlayEl.props.style.top, "var(--dsh-frame-overlay-top, 20px)");
+  assert.equal(overlayEl.props.style.WebkitAppRegion, "no-drag");
   for (const cleanup of cleanups.reverse()) cleanup();
-  assert.equal(disposed, 9);
+  assert.equal(disposed, 11);
 });
 
 test("新建订阅选择已有 Codex 会话，不展示专用会话创建和过时发送限制",async()=>{
@@ -264,10 +324,39 @@ function clientHarness(rpc, extra = {}) {
  const nodes = tree => [tree, ...tree.children.filter(x => typeof x === 'object').flatMap(nodes)];
  const render = () => { cursor = 0; return plugin.AgentRelayPanel({ rpc, openSession(id) { opened.push(id); } }); };
  const flush = async () => { for (const run of effects.splice(0)) run(); await new Promise(r => setImmediate(r)); };
- return { nodes, render, flush, timers, opened, mountIcon() {
+ return { nodes, render, flush, timers, opened, mountIcon(iconProps = {}) {
   let icon;
-  plugin.apply({ slots: { inject(_n, run) { return run(); }, register(options, component) { if (options.name === 'sidebar.panellist') icon = component; return () => {}; } }, connection: { rpc }, uiWorkspace: { openSession() {} } });
-  cursor = 0; icon({ rpc,openSession:id=>opened.push(id) });
+  let notifyWatcher;
+  plugin.apply({
+   slots: {
+    inject(_n, run) { return run(); },
+    register(options, component) {
+     if (options.name === 'sidebar.panellist') icon = component;
+     if (options.name === 'shell.overlay' && options.id === 'agent-relay.notify-watcher') notifyWatcher = component;
+     return () => {};
+    },
+   },
+   connection: { rpc },
+   uiWorkspace: { openSession(id) { opened.push(id); } },
+  });
+  cursor = 0;
+  notifyWatcher({ rpc, openSession: id => opened.push(id) });
+  return icon({ rpc, ...iconProps });
+ }, mountNotifyOnly() {
+  let notifyWatcher;
+  plugin.apply({
+   slots: {
+    inject(_n, run) { return run(); },
+    register(options, component) {
+     if (options.name === 'shell.overlay' && options.id === 'agent-relay.notify-watcher') notifyWatcher = component;
+     return () => {};
+    },
+   },
+   connection: { rpc },
+   uiWorkspace: { openSession(id) { opened.push(id); } },
+  });
+  cursor = 0;
+  notifyWatcher({ rpc, openSession: id => opened.push(id) });
  } };
 }
 
@@ -345,10 +434,52 @@ test('通知分页使用时间加ID游标，同毫秒50条续页不漏报并持�
  const first=Array.from({length:50},(_,i)=>({id:`n${i}`,created_at:101,cursor:{created_at:101,id:`n${i}`},result:'progress',delivery_status:'delivered',summary:`进展${i}`}));
  const rpc={async call(_c,_method,args){calls.push(args);return{ok:true,value:calls.length===1?first:calls.length===2?[{id:'z',created_at:101,cursor:{created_at:101,id:'z'},result:'progress',delivery_status:'unknown_attention',summary:'最后进展'}]:[]};}};
  const ui=clientHarness(rpc,{Notification:Notify,localStorage:{getItem:k=>storage.get(k)??null,setItem:(k,v)=>storage.set(k,v)}});
- ui.mountIcon();await ui.flush();
+ ui.mountNotifyOnly();await ui.flush();
  assert.equal(notifications.length,51);assert.equal(calls[1].after,101);assert.equal(calls[1].after_id,'n49');
  assert.deepEqual(JSON.parse(storage.get('dsh-agent-relay:notify:lastSeen')),{created_at:101,id:'z'});
  await ui.timers[0]();assert.equal(calls[2].after_id,'z');assert.ok(notifications.at(-1).body.includes('待人工核对'));
+});
+
+test('AgentRelayIcon 适配宿主传入的侧栏尺寸且不重复挂载通知轮询', async () => {
+ const methods = [];
+ const rpc = { async call(_c, method) { methods.push(method); return { ok: true, value: {} }; } };
+ const ui = clientHarness(rpc, {
+  Notification: class { static permission = 'granted'; },
+  localStorage: { getItem: () => '1', setItem() {} },
+ });
+ let iconComponent;
+ let plugin;
+ runInNewContext(readFileSync(new URL('../../lib/client.js', import.meta.url), 'utf8'), {
+  window: { __ModuleLoader__: { load(e) { plugin = e.factory(() => ({
+   createElement: (type, props, ...children) => ({ type, props: props ?? {}, children: children.flat(Infinity).filter(Boolean) }),
+   useState: (initial) => [initial, () => {}],
+   useEffect: (run) => run(),
+  })); } } },
+  setInterval: () => 1,
+  clearInterval() {},
+ });
+ plugin.apply({
+  slots: {
+   inject(_n, run) { return run(); },
+   register(options, component) {
+    if (options.name === 'sidebar.panellist') iconComponent = component;
+    return () => {};
+   },
+  },
+  connection: { rpc },
+  uiWorkspace: { openSession() {} },
+ });
+ const expanded = iconComponent({ rpc, size: 16, active: false });
+ assert.equal(expanded.props.style.width, '16px');
+ assert.equal(expanded.props.style.height, '16px');
+ assert.equal(expanded.children.at(-1).props.width, '16');
+ const collapsed = iconComponent({ rpc, size: 18, active: true });
+ assert.equal(collapsed.props.style.width, '18px');
+ assert.equal(collapsed.children.at(-1).props.height, '18');
+ const fallback = iconComponent({ rpc });
+ assert.equal(fallback.props.style.width, '20px');
+ await ui.flush();
+ assert.equal(methods.some(m => m.endsWith('/notify_poll')), false, '侧栏图标不再持有桌面通知轮询');
 });
 
 test('同主题新建返回暂停关注时如实提示，明确继续才恢复原关注', async () => {

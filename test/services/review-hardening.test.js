@@ -844,15 +844,17 @@ test("R-15 前端浏览器通知解析 JSON 摘要，多页分页上一页退回
   tree = render();
   assert.equal(calls.filter((c) => c.ep === "list").at(-1).args.cursor, null);
 
-  // 浏览器通知应把 JSON summary 解析为可读正文
-  let icon;
+  // 浏览器通知应把 JSON summary 解析为可读正文（常驻 shell.overlay 的 NotifyWatcher）
+  let notifyWatcher;
   plugin.apply({
     slots: {
       inject(_n, run) {
         return run();
       },
       register(options, component) {
-        if (options.name === "sidebar.panellist") icon = component;
+        if (options.name === "shell.overlay" && options.id === "agent-relay.notify-watcher") {
+          notifyWatcher = component;
+        }
         return () => {};
       },
     },
@@ -860,7 +862,7 @@ test("R-15 前端浏览器通知解析 JSON 摘要，多页分页上一页退回
     uiWorkspace: { openSession() {} },
   });
   cursor = 100;
-  icon({ rpc });
+  notifyWatcher({ rpc });
   await flush();
   assert.equal(notifications.length, 3);
   assert.match(notifications[0].body, /构建和测试全部通过/);

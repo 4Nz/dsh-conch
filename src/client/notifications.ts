@@ -142,7 +142,8 @@ function useNotifyPolling(
   }, [rpc, openSession]);
 }
 
-export function AgentRelayIcon({
+// 常驻通知监听：挂载在 shell.overlay，不随侧栏图标 unpin/折叠而卸载。
+export function NotifyWatcher({
   rpc,
   openSession,
 }: {
@@ -150,6 +151,20 @@ export function AgentRelayIcon({
   openSession?: (id: string) => void;
 }) {
   useNotifyPolling(rpc, openSession);
+  return null;
+}
+
+export function AgentRelayIcon({
+  rpc,
+  size,
+}: {
+  rpc: Rpc;
+  size?: number;
+  active?: boolean;
+  openSession?: (id: string) => void;
+}) {
+  const iconSize =
+    typeof size === "number" && Number.isFinite(size) && size > 0 ? size : 20;
   const setupBadge = useSetupBadge(rpc);
   const title =
     setupBadge === "conflict"
@@ -169,8 +184,8 @@ export function AgentRelayIcon({
       style: {
         position: "relative",
         display: "inline-flex",
-        width: "20px",
-        height: "20px",
+        width: `${iconSize}px`,
+        height: `${iconSize}px`,
         alignItems: "center",
         justifyContent: "center",
       },
@@ -195,8 +210,8 @@ export function AgentRelayIcon({
       "svg",
       {
         viewBox: "0 0 24 24",
-        width: "20",
-        height: "20",
+        width: String(iconSize),
+        height: String(iconSize),
         fill: "none",
         xmlns: "http://www.w3.org/2000/svg",
         "aria-hidden": "true",
