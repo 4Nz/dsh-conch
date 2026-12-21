@@ -114,9 +114,10 @@ node "<当前 Skill 绝对目录>/send.mjs" --status --request-id "<原请求 ID
 
 ```bash
 node "<当前 Skill 绝对目录>/send.mjs" --progress --request-id "<原发送请求 ID>"
+node "<当前 Skill 绝对目录>/send.mjs" --progress --request-id "<原发送请求 ID>" --wait 30
 ```
 
-此入口只读原目标，返回本次消息对应的回复与轮次状态，不发“做完了吗”，不触碰订阅。`observed` 仅表示历史中已观察到本次任务；`not_observed` 不证明未发送。匹配歧义、分页上限或历史状态不足时返回 `unknown`，不把会话最近一条旧回复当成本次结果。正文过长会标记 `truncated`。后台新建的任务使用 `start.mjs --status`，已有会话投递使用 `send.mjs --progress`，两种 request_id 记录分开。
+此入口只读原目标，返回本次消息对应的回复与轮次状态，不发“做完了吗”，不触碰订阅。`observed` 仅表示历史中已观察到本次任务；`not_observed` 不证明未发送。匹配歧义、分页上限或历史状态不足时返回 `unknown`，不把会话最近一条旧回复当成本次结果。正文过长会标记 `truncated`。响应同时附带只读滞留诊断字段 `target_runtime`（`idle` / `busy` / `closed` / `unknown`）、`elapsed_seconds`、`suspected_unreceived`（已送达但超过 60 秒未在空闲会话观察到时为 `true`）及 `delivery_hint`。可选 `--wait <1-120>` 在客户端按约 3 秒间隔只读轮询，进入 `completed`/`failed`、投递失败、目标已关闭或命中 `suspected_unreceived` 时提前返回，超时返回 `wait_timed_out: true`（不自动重发）。后台新建的任务使用 `start.mjs --status`，已有会话投递使用 `send.mjs --progress`，两种 request_id 记录分开。
 
 - `queued` / `sending`：等待投递或正在发送，按需查询，不代表完成。
 - `sent`：底层已接收；Codex 队列回执不代表已开始处理，Claude 的 `acked_at` / `ack_summary` 是其确认信息，仍应按摘要判断实际结果。

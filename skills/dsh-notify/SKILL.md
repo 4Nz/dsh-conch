@@ -127,7 +127,22 @@ node "<本 Skill 目录>/send.mjs" --status --request-id "<原请求ID>"
 - 默认桥梁还可能返回 `muted`（屏蔽）、`processed`（批次已确认）、`needs_attention` / `unknown_attention`（需要人工核对）。这些都不代表用户已读或 DSH 执行完新的业务任务。
 - 返回原接收会话 ID、投递次数、重试时间等白名单字段，不返回通知正文或凭证。已绑定批次查询其固定目标，不跟随默认路由后来重绑。
 - HTTP 404 可能是请求未记录、记录已清理、旧通知没有保存 request_id，或宿主尚不支持查询。不能据此推断完成，也不能自动新 ID 重发。
-- 本 Skill 不提供 DSH 任务执行的 `--progress`；外部 Agent 的执行进度使用对应 `claude-notify` / `codex-notify` / `agy-notify` / `hermes-notify`。
+
+## 主动查询 DSH 处理进度（`--progress`）
+
+发送给 DSH 后，如需主动查看 DSH 是否已收到消息、正在处理还是已经给出回复（不发送“收到了吗”，不触发重发、唤醒或关注变更），可只读查询本次请求在目标 DSH 会话中的处理进度：
+
+```bash
+node "<本 Skill 目录>/send.mjs" --progress --request-id "<原请求ID>"
+node "<本 Skill 目录>/send.mjs" --progress --request-id "<原请求ID>" --wait 30
+```
+
+只读 `POST /api/agent-relay/notifications/progress`（检查目标 DSH 会话日志与在线运行态）：
+
+- `progress.status`：`not_observed`（尚未在目标会话日志观察到本次消息）、`running`（目标 DSH 会话正在处理本轮）、`observed`（已观察到本轮消息但尚未看到结束事件）、`completed`（本轮已结束并返回最终回复 `progress.reply`，超长标记 `truncated: true`）、`failed`（本轮因错误或中断结束）、`unknown`（目标会话日志或状态不足以确认）。
+- 滞留诊断字段：返回 `target_runtime`（`idle` / `busy` / `archived` / `missing` / `unknown`）、`elapsed_seconds`（距上次更新经过秒数）、`suspected_unreceived`（已投递但超过 60 秒未在空闲会话观察到本轮时为 `true`）与 `delivery_hint`（可读诊断建议）。
+- 可选 `--wait <1-120>`：在客户端本地按约 3 秒间隔做只读轮询，直到 `completed` / `failed`、投递终态失败/屏蔽、命中 `suspected_unreceived: true` 或目标会话处于 `archived` / `missing` 时提前返回；超过等待秒数返回当前状态并附带 `wait_timed_out: true`。绝不自动换 `request_id` 重发。
+- 查询其他外部 Agent（Claude / Codex / Antigravity / Hermes）的执行进度仍使用对应的 `claude-notify` / `codex-notify` / `agy-notify` / `hermes-notify`。
 
 ## Agent 差异
 

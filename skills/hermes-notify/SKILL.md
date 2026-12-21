@@ -105,9 +105,10 @@ EOF
 ```bash
 node "<当前 Skill 绝对目录>/send.mjs" --status --request-id "<原请求 ID>"
 node "<当前 Skill 绝对目录>/send.mjs" --progress --request-id "<原发送请求 ID>"
+node "<当前 Skill 绝对目录>/send.mjs" --progress --request-id "<原发送请求 ID>" --wait 30
 ```
 
-`--progress` 只读本机 Hermes `state.db`，返回本次消息对应的回复与轮次状态，不触碰订阅。`observed` 仅表示历史中已观察到本次任务；`not_observed` 不证明未发送。匹配歧义或会话加密无法只读解析时返回 `unknown`，不把最近一条旧回复当成本次结果。
+`--progress` 只读本机 Hermes `state.db`，返回本次消息对应的回复与轮次状态，不触碰订阅。`observed` 仅表示历史中已观察到本次任务；`not_observed` 不证明未发送。匹配歧义或会话加密无法只读解析时返回 `unknown`，不把最近一条旧回复当成本次结果。响应同时附带只读滞留诊断字段 `target_runtime`（`idle` / `busy` / `closed` / `unknown`）、`elapsed_seconds`、`suspected_unreceived`（已送达但超过 60 秒未在空闲会话观察到时为 `true`）及 `delivery_hint`。可选 `--wait <1-120>` 在客户端按约 3 秒间隔只读轮询，进入 `completed`/`failed`、投递失败、目标已关闭或命中 `suspected_unreceived` 时提前返回，超时返回 `wait_timed_out: true`（不自动重发）。
 
 - `sending`：正在无头提交，按需查询，不代表完成。
 - `sent`：已确认写入目标 Hermes 会话并由后台无头进程处理，不代表本轮已完成；请结合 `--progress` 查看实际回复。

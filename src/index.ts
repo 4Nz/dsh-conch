@@ -493,7 +493,23 @@ function startFullRuntime(
       ...createChannelRoutes({ channel, credentials: channelCredentials }),
       ...createAgyBridgeRoutes({ agyBridge, credentials: agyBridgeCredentials }),
       ...createMessageRoutes({ relay, credentials: notificationCredentials }),
-      ...createNotificationStatusRoutes({ store, credentials: notificationCredentials }),
+      ...createNotificationStatusRoutes({
+        store,
+        credentials: notificationCredentials,
+        inspector: {
+          sessionStatus: (id) => dshSessions.status(id),
+          agentRuntime: async (id) => {
+            const resolved = await host.sessionController.resolveAgent(id);
+            if ("error" in resolved) return "unknown";
+            return resolved.agent.status === "idle"
+              ? "idle"
+              : resolved.agent.status
+                ? "busy"
+                : "unknown";
+          },
+          readSession: (id) => host.sessionQuery.readSession(id),
+        },
+      }),
     },
   });
   getPushStatus = () => pushServer.status();

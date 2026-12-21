@@ -506,12 +506,66 @@ export function createMessagingHandlers(
           created_at: message.created_at,
         },
       );
+      const observedAt = Date.now();
+      const elapsedSeconds = Math.max(
+        0,
+        Math.floor((observedAt - (message.sent_at ?? message.created_at)) / 1000),
+      );
+      let targetRuntime: "idle" | "busy" | "closed" | "unknown" | null = null;
+      let suspectedUnreceived = false;
+      let deliveryHint: string | null = null;
+
+      // 忽略豆包（云端单向）；对本地 Agent 在未终态时补充只读实时运行态与滞留诊断。
+      if (message.agent !== "doubao") {
+        if (message.status === "rejected" || message.status === "failed") {
+          deliveryHint = message.error ?? "消息未能发出，请先核对原因后再决定下一步";
+        } else if (progress.status !== "completed" && progress.status !== "failed") {
+          try {
+            const snap = await adapter.snapshot(message.external_session_id);
+            targetRuntime = snap.closed ? "closed" : (snap.runtime ?? "unknown");
+          } catch {
+            targetRuntime = "unknown";
+          }
+          if (targetRuntime === "closed") {
+            deliveryHint = "目标会话已关闭或归档，消息未被接收";
+          } else if (message.status === "queued") {
+            deliveryHint =
+              targetRuntime === "busy"
+                ? "目标会话正在处理其他任务，消息已排队等待空闲后自动投递，请稍后再查，不要重发"
+                : "消息正在队列中等待投递，请稍后再查，不要重发";
+          } else if (progress.status === "observed") {
+            deliveryHint = "目标会话已收到该消息并正在处理中，请稍后再查";
+          } else if (message.status === "unknown" && progress.status === "not_observed") {
+            deliveryHint =
+              "投递结果尚未确认且暂未在会话记录中观测到该消息，请先核对目标会话，不要盲目换 request_id 重发";
+          } else if (message.status === "sent" && progress.status === "not_observed") {
+            if (targetRuntime === "busy") {
+              deliveryHint = "目标会话正在处理中，请稍后再查，不要重发";
+            } else if (targetRuntime === "idle" && elapsedSeconds >= 60) {
+              suspectedUnreceived = true;
+              deliveryHint =
+                "目标会话当前空闲且超过 60 秒未在会话记录中观测到该消息，疑似未收到；请先核对目标终端或经用户确认后再用新 request_id 重发";
+            } else {
+              deliveryHint = "消息已发出，正在等待目标会话接收并写入记录，请稍后再查，不要重发";
+            }
+          }
+        }
+      }
+
       return {
         agent: message.agent,
         external_session_id: message.external_session_id,
         message_id: message.id,
         delivery_status: message.status,
-        observed_at: Date.now(),
+        observed_at: observedAt,
+        elapsed_seconds: elapsedSeconds,
+        ...(message.agent !== "doubao"
+          ? {
+              target_runtime: targetRuntime,
+              suspected_unreceived: suspectedUnreceived,
+              delivery_hint: deliveryHint,
+            }
+          : {}),
         progress,
         acked_at: message.acked_at,
         ack_summary: message.ack_summary,
