@@ -6,12 +6,12 @@
 
 大肥鱼一声海螺 🐚 摇来 Claude Code、Codex、Antigravity、Hermes、豆包等各路 Agent：没事装安静，有事吐个泡，少切窗口少搬砖，活在电脑跑，你在手机聊。
 
-1. **盯进度（订阅外部会话）**：在 DSH 里直接说想盯哪个会话、关心什么进展、多久看一眼，有新情况再汇报，没变化不打扰。
-2. **补要求（向外部会话发消息）**：想到新要求不用切回原窗口，直接在 DSH 对话里发给对应的 Claude、Codex、agy、Hermes 等外部会话。
+1. **盯进度（订阅外部会话）**：在 DSH 里直接说想盯哪个会话、关心什么进展、多久看一眼，有新情况再汇报，没变化不打扰；侧栏会话行悬停可快捷暂停，聊天窗顶部支持一键恢复。
+2. **补要求（向外部会话发消息）**：想到新要求不用切回原窗口，直接在 DSH 对话里发给对应的 Claude、Codex、agy、Hermes 等外部会话；发送前会自动执行只读接收探针，目标通道未就绪时快速提示修复。
 3. **收通知（外部主动发回 DSH）**：提前跟 Agent 说好“跑完或卡住了通知 DSH”，支持默认路由，也能指定发到某个 DSH 会话，到了会在侧栏标未读。
-4. **互相接力（跨 Agent）**：按需装上 `claude-notify`、`codex-notify`、`agy-notify`、`hermes-notify` 或 `doubao-notify`，各 Agent 之间可以直接发消息、新建任务并只读查进度（Codex 与 agy 优先桌面端可见新建，Hermes 走无头后台执行，豆包支持单向新建并同一会话多轮追问与可选深度思考）。
+4. **互相接力（跨 Agent / 同 Agent 多会话）**：按需装上 `claude-notify`、`codex-notify`、`agy-notify`、`hermes-notify` 或 `doubao-notify`，各 Agent 之间（以及同一 Agent 的不同会话之间，自动防自发）可以直接发消息、新建任务并只读查进度（Codex 与 agy 优先桌面端可见新建，Hermes 走无头后台执行，豆包支持单向新建并同一会话多轮追问与可选深度思考）。
 5. **自由拼流程（结合 DSH 自身能力）**：DSH 收到消息或排查完内部信息后，可以按你的要求顺手发办公软件 / 短信提醒、走内部排查和提单，或者再把结果转给另一个 Agent 接着处理。
-6. **TeamRelay 调度模式（实验）**：提供独立的 `TeamRelay` 会话模式和分工设置页，由 DSH 当总协调人，按任务类型自动把子任务派给合适的 Agent 执行并统一汇总。
+6. **TeamRelay 调度模式（实验，当前默认隐藏）**：内置独立的 `TeamRelay` 会话模式与任务分工引擎，当前版本在前端和默认配置中已默认隐藏，后续按实验进展择机开放；豆包独立接力能力可直接在「前置安装接入」使用，不受影响。
 
 ## 什么时候用
 
@@ -19,8 +19,7 @@
 - **开会时少被打扰**：只关注失败、阻塞和需要拍板的事，没变化就保持安静，开完会再统一看汇总。
 - **内外分工查线上问题**：本地写代码的 Agent 碰不到内网时，让 DSH 帮忙看生产服务报错、配合生产数据库核对数据（没权限时先按流程提单申请），再把排查结果送回本地的 Claude / Codex / agy 出修复方案。
 - **干到一半随时补要求**：重构或代码审查进行到一半，直接从 DSH 补一句要求发回原会话。
-- **多个 Agent 接力配合**：比如 Codex 写完方案直接转给 Claude 审查，或者让 agy 排查构建脚本、查完直接通知 DSH，整条链路都能按需自由组装。
-- **让 DSH 按类型自动分工（TeamRelay 实验模式）**：一个大任务里同时有查资料、写代码、出文档时，直接在 `TeamRelay` 会话里交给 DSH 拆分派发，各做各的最后统一收口。
+- **多个 Agent 接力配合**：比如 Codex 写完方案直接转给 Claude 审查，或者让 agy 排查构建脚本、让 Hermes 在后台跑分析、让豆包查资料，查完直接通知 DSH，整条链路都能按需自由组装。
 
 > 其他 DSH 客户端需要连到同一个 DSH 服务并能访问对应会话；离开电脑后，运行 DSH 和外部 Agent 的机器要保持开机、唤醒，相关本地服务别关。
 
@@ -30,7 +29,7 @@
 | --- | --- | --- | --- | --- | --- |
 | **Claude Code** | **CLI** | 支持（只读本机会话记录） | 终端里的会话需启用 **Agent Relay channel**（先排队、空闲推送、处理后 `ack`）；无进程持有的会话在 DSH 侧可走 `claude -p --resume` | `dsh-notify` | `claude-notify`（已有可见会话直发；无目标时确认目录后走官方 CLI 后台新建，保留 macOS 可见终端显式选项） |
 | **Codex** | **Desktop / CLI** | 支持（优先连本机 daemon；连不上时通过官方 `codex app-server --listen stdio://` 只读看历史） | 本机 daemon 的已有桌面 / CLI 会话走官方队列（`queue/add`）；独立历史回退只读；Relay 创建的专用后台会话可直接 `turn/start` | `dsh-notify` | `codex-notify`（已有可见会话直发；无目标时确认目录后**优先桌面可见新建**并支持无锁排队，离线自动回退 CLI 后台新建） |
-| **Antigravity (`agy`)** | **Desktop / CLI（含 IDE）** | 支持（只读本机 `conversation_summaries.db` 和 `transcript.jsonl`，不用开桥接） | 桌面 / IDE 已有会话需在 Antigravity 的 Automations（Sidecars）面板启用 **`DSH Agent Relay Bridge`**；无 Sidecar 持有的空闲 CLI 会话在 DSH 侧支持 CLI 续接 | `dsh-notify` | `agy-notify`（已有在线桌面 / IDE 会话直发；无目标时确认目录后**优先经在线 Sidecar 创建桌面可见会话**，离线自动回退 `agy` CLI 后台新建） |
+| **Antigravity (`agy`)** | **Desktop / CLI（含 IDE）** | 支持（只读本机 `conversation_summaries.db` 和 `transcript.jsonl`，不用开桥接） | 桌面 / IDE 已有会话需在 Antigravity 的 Automations（Sidecars）面板启用 **`DSH Agent Relay Bridge`**；已退出的空闲 CLI 会话支持 CLI 续接（文件锁严防并发 resume） | `dsh-notify` | `agy-notify`（支持向已有在线桌面 / IDE 会话或已退出的 CLI 会话直发；无目标时确认目录后**优先经在线 Sidecar 创建桌面可见会话**，离线自动回退 `agy` CLI 后台新建） |
 | **Hermes** | **无头 CLI** | 支持（只读 `$HERMES_HOME/state.db`，无需打开桌面或终端交互会话） | 通过串行保护的无头 `hermes chat -Q --resume` 续接已有会话，无需 channel 或 Sidecar | `dsh-notify` | `hermes-notify`（已有会话直发；无目标时确认目录后走无头 `hermes chat -Q --in <cwd>` 后台新建并返回会话 ID 与回复） |
 | **豆包 (`doubao`)** | **Web / 云端（单向接收）** | 仅追踪本插件创建的豆包会话与轮次记录（不拉取豆包全量历史） | 仅支持向本插件创建的豆包会话多轮持续续聊（不支持非本插件创建的既有对话） | 不适用（云端单向） | `doubao-notify`（无需工作目录；首次新建会话并获取 `conversation_id` 与网页链接，后续复用同一会话 ID 持续多轮追问；支持 `--deep-think` 深度思考开关，默认关闭） |
 
@@ -38,9 +37,9 @@
 
 ## 功能展示
 
-### 在 DSH 里盯进度、暂停与恢复
+### 在 DSH 里盯进度、侧栏快捷暂停与恢复
 
-直接用大白话告诉 DSH 想盯哪个会话、看什么重点、出事怎么提醒，DSH 会先跟你核对目标并安排检查频率；暂时不想看时可以暂停，24 小时内随时恢复，彻底不看了再点「结束关注」。
+直接用大白话告诉 DSH 想盯哪个会话、看什么重点、出事怎么提醒，DSH 会先跟你核对目标并安排检查频率；暂时不想看时除了对话或面板操作，也可以直接在 DSH 侧栏对应会话行悬停快捷暂停（多订阅可在悬停卡片逐条暂停），聊天窗顶部会弹出系统提示条支持一键「继续关注」，静默记录上下文而不触发额外模型检查、也不会误触非 Relay 定时任务；24 小时内随时恢复，彻底不看了再点「结束关注」。
 
 ![在 DSH 中自然语言订阅外部会话进展并按需暂停或恢复](https://raw.githubusercontent.com/4Nz/dsh-conch/main/docs/images/showcase/dsh-subscribe-and-pause.png)
 
@@ -62,7 +61,7 @@ DSH、Claude、Codex、agy 之间可以直接来回交接任务，不用人工�
 
 ### 任务跟踪与前置安装接入
 
-在「任务跟踪」面板里统一查看 Claude、Codex 和 agy 的外部会话、关注主题、检查频率和最近进展，也可以点开「前置安装接入」一键检查并「安装 / 修复」通知 Skill、可选接力 Skill、本机桥接配置与 agy 终端沙箱选项，凭证自动落在本机私有目录，不用手动拷 token。
+在「任务跟踪」面板里统一查看 Claude、Codex、agy、Hermes 和豆包的外部会话、关注主题、检查频率和最近进展，也可以点开双栏「前置安装接入」抽屉按本机环境自动识别各 Agent 状态，一键检查并「安装 / 修复」通知 Skill、可选接力 Skill、豆包登录与分发、本机桥接配置与 agy 终端沙箱选项，凭证自动落在本机私有目录，不用手动拷 token。
 
 ![DSH 任务跟踪面板与前置安装接入：集中查看多 Agent 订阅状态并一键配置接入](https://raw.githubusercontent.com/4Nz/dsh-conch/main/docs/images/showcase/prerequisite-setup.png)
 
@@ -78,9 +77,9 @@ DSH 查完线上报错 / 数据库、或者你中途想到新要求时，直接�
 
 ![从 DSH 向原外部会话转发排查结果或补充要求](https://raw.githubusercontent.com/4Nz/dsh-conch/main/docs/images/showcase/dsh-send-to-external.png)
 
-### TeamRelay 调度模式（实验）
+### TeamRelay 调度模式（实验，当前默认隐藏）
 
-在 DSH 设置页里给不同任务类型指定负责的 Agent，新建 `TeamRelay` 会话后，由 DSH 统一拆解、派发和汇总。
+> 当前版本（`0.4.1+`）已在默认配置中禁用 `preset-team-relay` 并在前端隐藏「设置 → TeamRelay（实验）」入口，历史会话工具卡片与豆包独立接力能力保持兼容。以下为实验模式设计预览：
 
 ![DSH TeamRelay 实验模式设置与多 Agent 分工汇总](https://raw.githubusercontent.com/4Nz/dsh-conch/main/docs/images/showcase/team-relay.png)
 
@@ -88,26 +87,26 @@ DSH 查完线上报错 / 数据库、或者你中途想到新要求时，直接�
 
 ### 1. 环境要求与安装
 
-- **运行环境**：Node.js 24 及以上；DSH 和 Claude / Codex / agy 跑在同一台机器、同一个用户下。
-- **版本范围**：DSH 声明兼容 `>=0.2.0 <0.4.0`（支持 DSH 桌面版与浏览器版 `0.2.x` / `0.3.x`，含 `0.3.0-rc.2`）；完整真实宿主验收还在持续补齐，其他版本和平台建议先在测试 profile 验证。
-- **安装插件**：在 DSH 插件管理里安装并启用预编译的 `.tgz` 包，然后重启 DSH。
+- **运行环境**：Node.js 24 及以上；DSH 和本地 Agent（Claude / Codex / agy / Hermes 等）跑在同一台机器、同一个用户下。
+- **版本范围**：DSH 声明兼容 `>=0.2.0 <0.4.0`（支持 DSH 桌面版与浏览器版 `0.2.x` / `0.3.x`，已适配至桌面端 `0.3.0-rc.4`）；完整真实宿主验收还在持续补齐，其他版本和平台建议先在测试 profile 验证。
+- **安装插件**：可在 DSH 插件市场直接搜索安装 **`@nz_in_dva/dsh-conch`**（DSH Conch），或在插件管理里安装并启用预编译的 `.tgz` 包，然后重启 DSH。
 - **装好 DSH 侧 Skill**：把随包的 `dsh-agent-relay` Skill 装到 DSH 使用的项目里，DSH 就知道怎么按会话桥梁规则帮你盯进度和发消息。
 
 具体安装命令、Windows 说明、Skill 更新和升级备份步骤见 [安装、Skill 配置与升级说明](docs/operations/T0-T1-T3-T7-plugin-release.md)。
 
 ### 2. 前置安装接入
 
-重启 DSH 后，进侧栏「任务跟踪 → 前置安装接入」，选要用的 Agent 点「安装 / 修复」就行。这一步会自动生成本机私有凭证，默认装好 `dsh-notify`（通知 DSH）和 `create-agent-notify`（用来给新 Agent 生成接力 Skill）。
+重启 DSH 后，进侧栏「任务跟踪 → 前置安装接入」打开双栏配置抽屉：左侧展示 Claude Code、Codex、Antigravity、Hermes 和豆包 5 个 Agent 的实时就绪状态，并按本机实际检测到的 Agent 自动勾选推荐的接力 Skill（支持顶部一键修复全部已接入项）。点击「安装 / 修复」会自动生成本机私有凭证，默认装好 `dsh-notify`（通知 DSH）和 `create-agent-notify`（用来给新 Agent 生成接力 Skill）。
 
 各家还要多留意一步：
 
-- **Claude Code（CLI）**：往终端里的会话发消息要靠 channel。装完**重开一个新终端**（或者在旧终端退出 Claude 后先跑安装报告里的 `source` 命令），再启动 `claude` / `claude --resume`，可以用页面里的「连通测试」确认收到了 `ack`。
+- **Claude Code（CLI）**：往终端里的会话发消息要靠 channel。装完**重开一个新终端**（或者在旧终端退出 Claude 后先跑安装报告里的 `source` 命令），再启动 `claude` / `claude --resume`，可以用页面里的「连通测试」确认收到了 `ack`；若未启用 channel，发送前的零污染接收探针会直接提示缺失参数并拒绝盲目入队。
 - **Codex（Desktop / CLI）**：仅安装 Codex Desktop 缺少独立 CLI 时，首次点击「安装 / 修复」会默认通过 npm 全局安装 `@openai/codex`；Windows 下若 PowerShell 执行策略拦截 npm 生成的 `codex.ps1`（`PSSecurityException`），会自动备份移除 `.ps1` 以解析到同目录 `codex.cmd`（不修改系统执行策略，后续 npm 升级重新生成时可再次修复或显式运行 `codex.cmd`）。发消息和桌面可见新建需要本机 daemon 在线；daemon 不可用时还能只读看历史，新建任务会自动回退到官方 CLI 后台执行。
-- **Antigravity（Desktop / CLI，含 IDE）**：Skill 和桥接配置会自动写到全局 `.gemini/config/`（macOS 和 Windows 都支持）。前置安装抽屉已附带图文指引：安装后请到 Antigravity 的 **Automations（Sidecars）** 面板打开 **`DSH Agent Relay Bridge`** 开关，以支持向桌面 / IDE 已有会话发消息或优先创建桌面可见会话（只发主动通知或盯历史进度的话不用开）。如果打算在离线回退或后台模式新建 `agy` 任务，可以在前置安装页按需勾上「允许 `agy` CLI 在沙箱内自动执行终端命令」。
+- **Antigravity（Desktop / CLI，含 IDE）**：Skill 和桥接配置会自动写到全局 `.gemini/config/`（macOS 和 Windows 都支持）。前置安装抽屉已附带图文指引：安装后请到 Antigravity 的 **Automations（Sidecars）** 面板打开 **`DSH Agent Relay Bridge`** 开关，以支持向桌面 / IDE 已有会话发消息或优先创建桌面可见会话（只发主动通知、盯历史进度或续发已退出的 CLI 会话时不用开）。如果打算在离线回退或后台模式新建 `agy` 任务，可以在 Antigravity 专属页按需勾上「允许 `agy` CLI 在沙箱内自动执行终端命令」。
 - **Hermes（无头 CLI）**：检测 `hermes --version` 并将 Skill 写入 `$HERMES_HOME/skills/`（无需 channel、Sidecar 或改写 `config.yaml`），同时提示模型配置、本地终端与会话加密等环境状态。
-- **豆包（单向云端接收）**：无需给豆包侧安装客户端配置；在任意发送方 Agent 的「前置安装接入」页勾选 `doubao-notify` 后，抽屉内会直接展示豆包登录状态卡片，点击「登录豆包」在独立浏览器窗口扫码或短信登录即可使用（与 TeamRelay 共用本机私有凭据，无需开启 TeamRelay）。
+- **豆包（单向云端接收）**：无需给豆包侧安装客户端配置；在前置安装抽屉左侧直接选择独立的 **「豆包」** 项，即可扫码 / 短信登录（独立浏览器窗口 + 本机私有凭据，无需开启 TeamRelay）、检测连接状态，并一键将 `doubao-notify` 分发到本机已接入的各 Agent。
 
-> 小彩蛋：插件内置了可自定义的 Agent 别名配置（`$DSH_HOME/agent-relay/agent-aliases.json`），默认支持用「大肥鱼」代指 DSH、用「哈基米」代指 Antigravity（`agy`），你也可以按习惯改成自己的顺口昵称。
+> 小彩蛋：插件内置了可自定义的六方 Agent 别名配置（`$DSH_HOME/agent-relay/agent-aliases.json`），默认包含 DSH（如「大肥鱼」）、Antigravity（如「哈基米」）、Claude、Codex、Hermes、豆包的常用中英文昵称，并支持撞名隔离与 Claude 侧常驻规则动态同步，你也可以按习惯改成自己的顺口昵称。
 
 ### 3. 在 DSH 里盯进度、补要求、自由拼流程
 
@@ -145,7 +144,7 @@ DSH 会先帮你找候选会话核对目标，重名时会请你确认。频率�
 
 装好 Skill 后直接大白话提就行，Agent 会自己识别并调用 `dsh-notify`，不用刻意说 Skill 全名。
 
-**干完活或卡住了主动汇报（在 Claude、Codex 或 agy 里直接说）：**
+**干完活或卡住了主动汇报（在 Claude、Codex、agy 或 Hermes 里直接说）：**
 
 > 我先离开一会，测试跑完或者卡住了就通知 DSH，顺便写下结果摘要和要我确认的地方。
 
@@ -175,8 +174,8 @@ DSH 会先帮你找候选会话核对目标，重名时会请你确认。频率�
 
 几个关键规则：
 
-- **直连本机 Relay，不绕 DSH 模型**：和 `dsh-notify` 共用本机配置，保持 DSH 插件开着就行，不经过 DSH 模型转述，也不会自动创建订阅。
-- **已有会话按 ID 或完整名字找**：给了 ID 直接发，给了完整名字先精确查，重名让你挑。只发给已有可见会话（不会偷偷后台唤醒已经退出终端的 Claude 会话，也不碰 Codex 后台专用会话）。
+- **直连本机 Relay，不绕 DSH 模型**：和 `dsh-notify` 共用本机配置，保持 DSH 插件开着就行，不经过 DSH 模型转述，也不会自动创建订阅；发送前执行只读接收探针，目标通道未就绪时直接返回原因和修复指引，不阻塞队列。
+- **支持跨 Agent 与同 Agent 跨会话（防自发 / 防串话）**：按会话 ID 或完整名字精确匹配，重名时列出候选由你确认。`claude-notify`、`codex-notify`、`agy-notify`、`hermes-notify` 均支持发给同一 Agent 的其他会话，并自动拦截向当前同一会话 ID 自发；已有可见会话保持原有安全边界（不后台唤醒已退出终端的 Claude 会话、不碰 Codex 后台专用会话；`agy-notify` 支持对已退出的空闲 CLI 会话按文件锁安全续发）。
 - **没指定会话时先确认真实目录再新建**：先核对路径或按项目名找本机真实目录，找不到或有重名会继续问你，绝不随便拿当前目录凑合。确认后：
   - **Codex / agy**：优先在桌面端创建可见会话（支持桌面端直接点开查看，Codex 还支持无锁排队模式）；桌面端离线或不可达时自动回退官方 CLI 后台新建并明确提示（派发后结果未知不回退）；
   - **Claude Code / Hermes**：走官方 CLI 无头后台新建（Claude 保留 macOS 可见终端显式选项）；
@@ -186,13 +185,9 @@ DSH 会先帮你找候选会话核对目标，重名时会请你确认。频率�
 
 各端目录查找、后台新建和可见会话边界的验证记录见 [T7.6 验收记录](docs/research/T3.4-T6.6-T7.6-visible-handoff-validation.md)。
 
-### 6. TeamRelay 调度模式（实验）
+### 6. TeamRelay 调度模式（实验，当前默认隐藏）
 
-如果你不想每次手动指定“哪一步发给哪个 Agent”，可以试试内置的 **`TeamRelay`（实验模式）**：
-
-- **先配好分工**：打开 DSH 设置里的 **「TeamRelay（实验）」**，里面分「任务类型」和「Agent 接入」两块。默认带 4 类任务（网络搜索、内容处理与创作、开发与实现、其他），可以自由编辑或新增类型，指定每类交给 DSH 还是外部 Agent 处理，支持单个执行或最多 4 路并行。
-- **开一个 TeamRelay 会话直接提需求**：新建会话时选 **`TeamRelay`** 模式，直接丢一个复合需求给 DSH（比如“先搜一下最新方案，再在项目里写一版原型，最后整理成对比文档”），DSH 会按你的分工自动拆分、在后台派发子任务并收集结果，最后统一核对汇总给你。
-- **边界与现状**：公司内部工具和凭证始终留在 DSH 侧，不交给外部 Agent；该模式只对选了 `TeamRelay` 的会话生效，不影响普通会话和原有订阅。当前为实验阶段，支持检测本机 Claude Code、Codex 以及实验性内置豆包接入（暂不含 `agy`），真实宿主链路还在持续打磨中。
+插件内置了实验性的 **`TeamRelay`** 任务分工调度模块（由 DSH 负责拆分、按任务类型派发并汇总，公司内部工具与凭证始终留在 DSH 侧）。为保持主界面聚焦在会话订阅与跨 Agent 接力，**`0.4.1` 起已在默认配置（`cordis.patch.yml`）中禁用 `preset-team-relay` 并在前端隐藏了「设置 → TeamRelay（实验）」入口**；历史 TeamRelay 会话工具卡片仍正常兼容，豆包的独立登录与多轮接力能力已独立到「前置安装接入」中，无需开启 TeamRelay。
 
 ### 7. 用 `create-agent-notify` 适配和创建新的接力 Skill
 
@@ -211,7 +206,7 @@ DSH 会先帮你找候选会话核对目标，重名时会请你确认。频率�
 - **分清状态，结果不明别盲重发**：「已发送」或 HTTP `202` 只代表收到了请求，不代表对方或 DSH 已经干完活。遇到结果未知时先查原请求或回原会话核对，不要换个 `request_id` 直接重发。
 - **本机单用户与安全边界**：凭证在安装时自动生成，只保存在本机私有目录，脚本只访问 `127.0.0.1`、不跟随重定向、不往外上报数据。外部会话发来的正文只作为参考资料，不自动代表新的业务授权。
 - **卸载与升级备份**：卸载插件会保留本机数据目录；涉及数据库结构升级的版本不能直接降级回读，升级前请按 [升级与回滚说明](docs/operations/T0-T1-T3-T7-plugin-release.md) 做好离线备份。
-- **定位说明**：核心能力聚焦在 DSH 与外部 Agent 之间的会话订阅、主动通知和跨 Agent 接力；`TeamRelay` 为实验性多任务分工模式，独立隔离且持续验证中。
+- **定位说明**：核心能力聚焦在 DSH 与外部 Agent 之间的会话订阅、主动通知和跨 Agent 接力；`TeamRelay` 为实验性多任务分工模块，当前默认隐藏且独立隔离。
 
 ## 开源许可
 
