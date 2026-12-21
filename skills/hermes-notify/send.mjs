@@ -136,7 +136,25 @@ function configPath(env, home) {
   return join(resolve(root), 'agent-relay', 'notification-client.json');
 }
 
-export async function sendMessage(input, { env = process.env, home = homedir(), retryDelaysMs = [300, 1000] } = {}) {
+function parseWaitSeconds(value) {
+  if (value === undefined) return 0;
+  const parsed = typeof value === 'number' ? value : /^\d+$/.test(String(value).trim()) ? Number(String(value).trim()) : NaN;
+  if (!Number.isSafeInteger(parsed) || parsed < 1 || parsed > 120) {
+    throw new Error('--wait 必须是 1～120 之间的整数秒');
+  }
+  return parsed;
+}
+
+function shouldStopWaitingProgress(output) {
+  if (!output || typeof output !== 'object') return true;
+  if (['completed', 'failed'].includes(output.progress?.status)) return true;
+  if (['rejected', 'failed'].includes(output.delivery_status)) return true;
+  if (output.suspected_unreceived === true) return true;
+  if (output.target_runtime === 'closed') return true;
+  return false;
+}
+
+export async function sendMessage(input, { env = process.env, home = homedir(), retryDelaysMs = [300, 1000], pollIntervalMs = 3000 } = {}) {
   if (!targetAgent) throw new Error('请保留 claude-notify、codex-notify、agy-notify、hermes-notify 或 doubao-notify 的 Skill 目录名');
   const resolving = input?.resolve === true;
   if (resolving && (typeof input.session_name !== 'string' || !input.session_name.trim() || input.session_name.length > 500))
@@ -145,6 +163,11 @@ export async function sendMessage(input, { env = process.env, home = homedir(), 
     throw new Error('必须提供稳定的 request_id');
   const progress = input.progress === true;
   const query = input.status === true || progress;
+  if (input.wait !== undefined && !progress)
+    throw new Error('--wait 仅支持与 --progress 一起使用');
+  if (input.wait !== undefined && targetAgent === 'doubao')
+    throw new Error('doubao-notify 暂不支持 --wait，请直接使用 --progress 查询');
+  const waitSeconds = progress && targetAgent !== 'doubao' ? parseWaitSeconds(input.wait) : 0;
   if (input.deep_think !== undefined && typeof input.deep_think !== 'boolean')
     throw new Error('deep_think 必须为布尔值');
   if (input.deep_think === true && targetAgent !== 'doubao')
@@ -197,109 +220,132 @@ export async function sendMessage(input, { env = process.env, home = homedir(), 
         : targetAgent === 'agy'
           ? 45000
           : 30000;
-  let response;
-  let recoveredFromTimeout = false;
-  const delays = Array.isArray(retryDelaysMs) ? retryDelaysMs : [];
-  for (let attempt = 0; ; attempt++) {
-    try {
-      response = await fetch(endpoint, { method: 'POST', headers: { Authorization: `Bearer ${config.token}`, 'Content-Type': 'application/json' },
-        body: JSON.stringify(body), signal: AbortSignal.timeout(requestTimeoutMs), redirect: 'error' });
-      break;
-    } catch (error) {
-      const code = error?.cause?.code ?? error?.code;
-      // 仅对 TCP 握手明确被拒（ECONNREFUSED）做短退避重试；沙箱拦截或结果未知严禁重发。
-      if (code === 'ECONNREFUSED' && attempt < delays.length) {
-        await new Promise((resolve_) => setTimeout(resolve_, delays[attempt]));
-        continue;
+  async function requestOnce() {
+    let response;
+    let recoveredFromTimeout = false;
+    const delays = Array.isArray(retryDelaysMs) ? retryDelaysMs : [];
+    for (let attempt = 0; ; attempt++) {
+      try {
+        response = await fetch(endpoint, { method: 'POST', headers: { Authorization: `Bearer ${config.token}`, 'Content-Type': 'application/json' },
+          body: JSON.stringify(body), signal: AbortSignal.timeout(requestTimeoutMs), redirect: 'error' });
+        break;
+      } catch (error) {
+        const code = error?.cause?.code ?? error?.code;
+        // 仅对 TCP 握手明确被拒（ECONNREFUSED）做短退避重试；沙箱拦截或结果未知严禁重发。
+        if (code === 'ECONNREFUSED' && attempt < delays.length) {
+          await new Promise((resolve_) => setTimeout(resolve_, delays[attempt]));
+          continue;
+        }
+        if (code === 'EPERM' || code === 'EACCES')
+          throw new Error(`本机连接被权限或沙箱策略阻止（${code}）；请通过当前工具申请本机回环网络访问权限后使用原 request_id 重试，不要生成新 ID`);
+        const isTimeout = error?.name === 'TimeoutError'
+          || ['ETIMEDOUT', 'UND_ERR_CONNECT_TIMEOUT', 'UND_ERR_HEADERS_TIMEOUT', 'UND_ERR_BODY_TIMEOUT'].includes(code);
+        // 发送请求超时时不重发，仅自动做一次只读 status 复核，避免把已受理请求误报为未知。
+        if (isTimeout && !query && !resolving) {
+          try {
+            const statusUrl = new URL(endpoint);
+            statusUrl.pathname = '/api/agent-relay/messages/status';
+            const check = await fetch(statusUrl, {
+              method: 'POST',
+              headers: { Authorization: `Bearer ${config.token}`, 'Content-Type': 'application/json' },
+              body: JSON.stringify({ request_id: input.request_id }),
+              signal: AbortSignal.timeout(5000),
+              redirect: 'error',
+            });
+            if (check.status === 200) {
+              response = check;
+              recoveredFromTimeout = true;
+              break;
+            }
+          } catch { /* 只读复核失败则按原超时报错，不重发。 */ }
+        }
+        throw new Error(resolving ? '会话查找失败；请确认 DSH 已启动，不代表没有匹配会话' : '连接失败或结果未知；确认 DSH 已启动，先用 --status 和原 request_id 查询，不要生成新 ID 重发');
       }
-      if (code === 'EPERM' || code === 'EACCES')
-        throw new Error(`本机连接被权限或沙箱策略阻止（${code}）；请通过当前工具申请本机回环网络访问权限后使用原 request_id 重试，不要生成新 ID`);
-      const isTimeout = error?.name === 'TimeoutError'
-        || ['ETIMEDOUT', 'UND_ERR_CONNECT_TIMEOUT', 'UND_ERR_HEADERS_TIMEOUT', 'UND_ERR_BODY_TIMEOUT'].includes(code);
-      // 发送请求超时时不重发，仅自动做一次只读 status 复核，避免把已受理请求误报为未知。
-      if (isTimeout && !query && !resolving) {
-        try {
-          const statusUrl = new URL(endpoint);
-          statusUrl.pathname = '/api/agent-relay/messages/status';
-          const check = await fetch(statusUrl, {
-            method: 'POST',
-            headers: { Authorization: `Bearer ${config.token}`, 'Content-Type': 'application/json' },
-            body: JSON.stringify({ request_id: input.request_id }),
-            signal: AbortSignal.timeout(5000),
-            redirect: 'error',
-          });
-          if (check.status === 200) {
-            response = check;
-            recoveredFromTimeout = true;
-            break;
-          }
-        } catch { /* 只读复核失败则按原超时报错，不重发。 */ }
-      }
-      throw new Error(resolving ? '会话查找失败；请确认 DSH 已启动，不代表没有匹配会话' : '连接失败或结果未知；确认 DSH 已启动，先用 --status 和原 request_id 查询，不要生成新 ID 重发');
     }
+    if (response.status === 401) throw new Error('凭证已失效，请核对 DSH_HOME 或重新生成凭证');
+    if (response.status === 404) throw new Error('未找到请求记录或当前插件尚未提供接力入口；核对版本与原请求，不要盲目重发');
+    if (response.status !== (query || resolving || recoveredFromTimeout ? 200 : 202)) {
+      let detail = '';
+      try {
+        const failure = await response.json();
+        if (typeof failure?.error === 'string')
+          detail = failure.error.replaceAll(config.token, '[已隐藏]').replace(/[\u0000-\u001f\u007f]/g, ' ').slice(0, 1000);
+      } catch { /* 非 JSON 错误不回显原始响应。 */ }
+      throw new Error(`请求失败（HTTP ${response.status}）${detail ? `：${detail}` : '；检查安装状态与参数'}；发送结果不明时先查询原 request_id`);
+    }
+    let result;
+    try { result = await response.json(); } catch { throw new Error('响应无法解析，先用原 request_id 查询状态'); }
+    if (progress) {
+      if (result.agent !== targetAgent || !['not_observed', 'observed', 'completed', 'failed', 'unknown'].includes(result.progress?.status))
+        throw new Error('进度响应无法确认，不推断任务完成');
+      const p = result.progress;
+      const clean = value => typeof value === 'string' ? value.replaceAll(config.token, '[已隐藏]') : null;
+      return { agent: result.agent, external_session_id: result.external_session_id, message_id: result.message_id,
+        delivery_status: result.delivery_status, observed_at: result.observed_at,
+        ...(typeof result.elapsed_seconds === 'number' ? { elapsed_seconds: result.elapsed_seconds } : {}),
+        ...(targetAgent !== 'doubao' && (typeof result.target_runtime === 'string' || result.target_runtime === null)
+          ? { target_runtime: result.target_runtime } : {}),
+        ...(targetAgent !== 'doubao' && typeof result.suspected_unreceived === 'boolean'
+          ? { suspected_unreceived: result.suspected_unreceived } : {}),
+        ...(targetAgent !== 'doubao' && (typeof result.delivery_hint === 'string' || result.delivery_hint === null)
+          ? { delivery_hint: clean(result.delivery_hint) } : {}),
+        ...(targetAgent === 'doubao' && isValidSessionId('doubao', result.external_session_id)
+          ? { view_url: `https://www.doubao.com/chat/${result.external_session_id}` }
+          : {}),
+        progress: { status: p.status, turn_id: p.turn_id ?? null, reply: clean(p.reply), truncated: p.truncated === true, note: clean(p.note) },
+        acked_at: result.acked_at ?? null, ack_summary: clean(result.ack_summary) };
+    }
+    if (resolving) {
+      if (result.agent !== targetAgent || !['unique', 'ambiguous', 'not_found', 'incomplete'].includes(result.status)
+        || !Array.isArray(result.candidates) || result.candidates.some(item => !item || !isValidSessionId(targetAgent, item.id))
+        || (result.status === 'unique' && result.candidates.length !== 1))
+        throw new Error('查找响应无法确认目标；不要猜测会话 ID');
+      return { agent: targetAgent, status: result.status, candidates: result.candidates.map(item => ({
+        id: item.id, title: typeof item.title === 'string' ? item.title : null,
+        cwd: typeof item.cwd === 'string' ? item.cwd : null,
+        last_activity_at: typeof item.last_activity_at === 'number' ? item.last_activity_at : null,
+      })) };
+    }
+    if (result.accepted !== true || typeof result.message_id !== 'string'
+      || !['sending', 'queued', 'sent', 'rejected', 'failed', 'unknown'].includes(result.status))
+      throw new Error('响应未确认消息状态，先用原 request_id 查询');
+    // 仅输出回执字段；不回显配置、正文或未知响应字段。
+    return {
+      accepted: true, duplicate: result.duplicate === true, message_id: result.message_id, status: result.status,
+      ...(recoveredFromTimeout ? { recovered_from_timeout: true } : {}),
+      ...(!query && targetAgent !== 'doubao' ? { source, ...(!source && !input.omit_source ? { source_warning: '未取得来源会话 ID；本次未附来源，需回传时请补充已核实的来源信息' } : {}) } : {}),
+      ...(!query && targetAgent === 'doubao' ? {
+        deep_think: input.deep_think === true,
+        view_url: `https://www.doubao.com/chat/${input.external_session_id}`,
+        view_hint: `已在豆包原会话继续发送消息，可在豆包网页或客户端查看：https://www.doubao.com/chat/${input.external_session_id}`,
+      } : {}),
+      ...(typeof result.external_ref === 'string' ? { external_ref: result.external_ref } : {}),
+      ...(typeof result.error === 'string' ? { error: result.error.replaceAll(config.token, '[已隐藏]') } : {}),
+      ...(typeof result.acked_at === 'number' ? { acked_at: result.acked_at } : {}),
+      ...(typeof result.ack_summary === 'string' ? { ack_summary: result.ack_summary.replaceAll(config.token, '[已隐藏]') } : {}),
+    };
   }
-  if (response.status === 401) throw new Error('凭证已失效，请核对 DSH_HOME 或重新生成凭证');
-  if (response.status === 404) throw new Error('未找到请求记录或当前插件尚未提供接力入口；核对版本与原请求，不要盲目重发');
-  if (response.status !== (query || resolving || recoveredFromTimeout ? 200 : 202)) {
-    let detail = '';
-    try {
-      const failure = await response.json();
-      if (typeof failure?.error === 'string')
-        detail = failure.error.replaceAll(config.token, '[已隐藏]').replace(/[\u0000-\u001f\u007f]/g, ' ').slice(0, 1000);
-    } catch { /* 非 JSON 错误不回显原始响应。 */ }
-    throw new Error(`请求失败（HTTP ${response.status}）${detail ? `：${detail}` : '；检查安装状态与参数'}；发送结果不明时先查询原 request_id`);
+
+  let output = await requestOnce();
+  if (progress && waitSeconds > 0 && !shouldStopWaitingProgress(output)) {
+    const deadline = Date.now() + waitSeconds * 1000;
+    const stepMs = Math.max(50, Number(pollIntervalMs) || 3000);
+    while (Date.now() < deadline) {
+      const sleepMs = Math.min(stepMs, Math.max(0, deadline - Date.now()));
+      if (sleepMs > 0) await new Promise((resolve_) => setTimeout(resolve_, sleepMs));
+      output = await requestOnce();
+      if (shouldStopWaitingProgress(output)) return output;
+    }
+    return { ...output, wait_timed_out: true };
   }
-  let result;
-  try { result = await response.json(); } catch { throw new Error('响应无法解析，先用原 request_id 查询状态'); }
-  if (progress) {
-    if (result.agent !== targetAgent || !['not_observed', 'observed', 'completed', 'failed', 'unknown'].includes(result.progress?.status))
-      throw new Error('进度响应无法确认，不推断任务完成');
-    const p = result.progress;
-    const clean = value => typeof value === 'string' ? value.replaceAll(config.token, '[已隐藏]') : null;
-    return { agent: result.agent, external_session_id: result.external_session_id, message_id: result.message_id,
-      delivery_status: result.delivery_status, observed_at: result.observed_at,
-      ...(targetAgent === 'doubao' && isValidSessionId('doubao', result.external_session_id)
-        ? { view_url: `https://www.doubao.com/chat/${result.external_session_id}` }
-        : {}),
-      progress: { status: p.status, turn_id: p.turn_id ?? null, reply: clean(p.reply), truncated: p.truncated === true, note: clean(p.note) },
-      acked_at: result.acked_at ?? null, ack_summary: clean(result.ack_summary) };
-  }
-  if (resolving) {
-    if (result.agent !== targetAgent || !['unique', 'ambiguous', 'not_found', 'incomplete'].includes(result.status)
-      || !Array.isArray(result.candidates) || result.candidates.some(item => !item || !isValidSessionId(targetAgent, item.id))
-      || (result.status === 'unique' && result.candidates.length !== 1))
-      throw new Error('查找响应无法确认目标；不要猜测会话 ID');
-    return { agent: targetAgent, status: result.status, candidates: result.candidates.map(item => ({
-      id: item.id, title: typeof item.title === 'string' ? item.title : null,
-      cwd: typeof item.cwd === 'string' ? item.cwd : null,
-      last_activity_at: typeof item.last_activity_at === 'number' ? item.last_activity_at : null,
-    })) };
-  }
-  if (result.accepted !== true || typeof result.message_id !== 'string'
-    || !['sending', 'queued', 'sent', 'rejected', 'failed', 'unknown'].includes(result.status))
-    throw new Error('响应未确认消息状态，先用原 request_id 查询');
-  // 仅输出回执字段；不回显配置、正文或未知响应字段。
-  return {
-    accepted: true, duplicate: result.duplicate === true, message_id: result.message_id, status: result.status,
-    ...(recoveredFromTimeout ? { recovered_from_timeout: true } : {}),
-    ...(!query && targetAgent !== 'doubao' ? { source, ...(!source && !input.omit_source ? { source_warning: '未取得来源会话 ID；本次未附来源，需回传时请补充已核实的来源信息' } : {}) } : {}),
-    ...(!query && targetAgent === 'doubao' ? {
-      deep_think: input.deep_think === true,
-      view_url: `https://www.doubao.com/chat/${input.external_session_id}`,
-      view_hint: `已在豆包原会话继续发送消息，可在豆包网页或客户端查看：https://www.doubao.com/chat/${input.external_session_id}`,
-    } : {}),
-    ...(typeof result.external_ref === 'string' ? { external_ref: result.external_ref } : {}),
-    ...(typeof result.error === 'string' ? { error: result.error.replaceAll(config.token, '[已隐藏]') } : {}),
-    ...(typeof result.acked_at === 'number' ? { acked_at: result.acked_at } : {}),
-    ...(typeof result.ack_summary === 'string' ? { ack_summary: result.ack_summary.replaceAll(config.token, '[已隐藏]') } : {}),
-  };
+  return output;
 }
 
 if (process.argv[1] && (import.meta.url === pathToFileURL(resolve(process.argv[1])).href
   || import.meta.url === pathToFileURL(realpathSync(process.argv[1])).href)) {
   try {
     const input = {};
-    const allowed = new Set(['external-session-id', 'request-id', 'content', 'content-file', 'session-name', 'source-agent', 'source-session-id']);
+    const allowed = new Set(['external-session-id', 'request-id', 'content', 'content-file', 'session-name', 'source-agent', 'source-session-id', 'wait']);
     const seen = new Set();
     const args = process.argv.slice(2);
     for (let i = 0; i < args.length; i++) {
@@ -316,11 +362,11 @@ if (process.argv[1] && (import.meta.url === pathToFileURL(resolve(process.argv[1
       input[key.replaceAll('-', '_')] = args[++i];
     }
     if ([input.resolve, input.status, input.progress].filter(Boolean).length > 1) throw new Error('查找、投递状态和执行进度不能同时查询');
-    if (input.resolve && (input.status || input.progress || input.request_id !== undefined || input.content !== undefined || input.content_file !== undefined || input.stdin === true || input.external_session_id !== undefined))
+    if (input.resolve && (input.status || input.progress || input.request_id !== undefined || input.content !== undefined || input.content_file !== undefined || input.stdin === true || input.external_session_id !== undefined || input.wait !== undefined))
       throw new Error('查找仅接受 --resolve 与 --session-name，不会发送消息');
     if (!input.resolve && input.session_name !== undefined) throw new Error('先用 --resolve --session-name 查找，再以返回的 ID 发送');
     if ((input.status || input.progress) && (input.content !== undefined || input.content_file !== undefined || input.stdin === true || input.external_session_id !== undefined))
-      throw new Error('状态查询仅接受 --status 与 --request-id');
+      throw new Error(input.progress ? '进度查询仅接受 --progress、--request-id 与可选 --wait' : '状态查询仅接受 --status 与 --request-id');
     const contentSources = [input.content !== undefined, input.content_file !== undefined, input.stdin === true].filter(Boolean).length;
     if (contentSources > 1) throw new Error('--content、--content-file 与 --stdin 不能同时使用');
     if (input.content_file !== undefined) {
