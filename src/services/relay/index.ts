@@ -33,6 +33,7 @@ export function createRelayService(options: RelayServiceOptions) {
     agent: (value: unknown): Agent =>
       parseAgent(value, options.agentAliases, options.adapters),
     sending: new Set<string>(),
+    sendLocks: new Map<string, Promise<void>>(),
   };
 
   const handlers: Record<RelayEndpoint, EndpointHandler> = {

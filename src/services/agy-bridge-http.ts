@@ -48,6 +48,7 @@ export function createAgyBridgeRoutes({
           version: optional(input.version, 100),
         },
         pollWaitMs,
+        request.signal,
       );
       return Response.json({ commands });
     },

@@ -316,22 +316,46 @@ export function createBridgeStore(db: DatabaseSync) {
       now: number,
       error: string | null = null,
       expected?: string,
+      options?: { retryAt?: number | null; rollbackAttempt?: boolean },
     ) {
+      const retryAt =
+        options && "retryAt" in options
+          ? (options.retryAt ?? null)
+          : state === "pending"
+            ? now + 60000
+            : null;
+      const attemptDelta = options?.rollbackAttempt
+        ? -1
+        : Number(state === "delivering");
       return (
         db
           .prepare(
-            "UPDATE relay_bridge_batch SET state=?,attempts=attempts+?,retry_at=?,error=? WHERE id=? AND state NOT IN ('processed','muted','needs_attention','unknown_attention') AND (? IS NULL OR state=?)",
+            "UPDATE relay_bridge_batch SET state=?,attempts=MAX(0,attempts+?),retry_at=?,error=? WHERE id=? AND state NOT IN ('processed','muted','needs_attention','unknown_attention') AND (? IS NULL OR state=?)",
           )
           .run(
             state,
-            Number(state === "delivering"),
-            state === "pending" ? now + 60000 : null,
+            attemptDelta,
+            retryAt,
             error,
             id,
             expected ?? null,
             expected ?? null,
           ).changes === 1
       );
+    },
+    hasPendingDelivery() {
+      const openBatch = db
+        .prepare(
+          "SELECT 1 FROM relay_bridge_batch WHERE state IN ('pending','unknown') LIMIT 1",
+        )
+        .get();
+      if (openBatch) return true;
+      const pendingEvent = db
+        .prepare(
+          "SELECT 1 FROM relay_bridge_event e JOIN relay_bridge r ON r.id=e.bridge_id WHERE e.processed_at IS NULL AND e.batch_id IS NULL AND r.dsh_session_id IS NOT NULL AND (r.muted=0 OR e.kind!='push') LIMIT 1",
+        )
+        .get();
+      return Boolean(pendingEvent);
     },
     acknowledge(id: string, now: number) {
       transaction(db, () => {

@@ -84,8 +84,36 @@ export function startChannelServer({
       body: JSON.stringify(body),
       signal,
     });
-    if (!response.ok) throw new Error(`Relay 返回 ${response.status}：${(await response.text()).slice(0, 200)}`);
+    if (!response.ok) {
+      throw Object.assign(
+        new Error(`Relay 返回 ${response.status}：${(await response.text()).slice(0, 200)}`),
+        { status: response.status },
+      );
+    }
     return response.json() as Promise<Record<string, unknown>>;
+  }
+
+  async function relayAckWithRetry(
+    body: { msg_id: string; summary: string | null },
+    delaysMs = [300, 1_000],
+  ) {
+    let lastError: unknown;
+    for (let attempt = 0; attempt <= delaysMs.length; attempt++) {
+      try {
+        return await relay("ack", body, AbortSignal.timeout(10_000));
+      } catch (error) {
+        lastError = error;
+        const status = (error as { status?: number })?.status;
+        if (stopped || (typeof status === "number" && status >= 400 && status < 500) || attempt === delaysMs.length) {
+          throw error;
+        }
+        await new Promise<void>((resolve) => {
+          const timer = setTimeout(resolve, delaysMs[attempt]!);
+          timer.unref?.();
+        });
+      }
+    }
+    throw lastError;
   }
 
   async function pollLoop() {
@@ -112,7 +140,7 @@ export function startChannelServer({
           const timer = setTimeout(() => {
             stopController.signal.removeEventListener("abort", onAbort);
             resolve();
-          }, Math.min(30_000, 2_000 * failures));
+          }, Math.min(5_000, 1_000 * failures));
           const onAbort = () => {
             clearTimeout(timer);
             resolve();
@@ -155,10 +183,10 @@ export function startChannelServer({
         return;
       }
       try {
-        const result = await relay("ack", {
+        const result = await relayAckWithRetry({
           msg_id: args.msg_id,
           summary: typeof args.summary === "string" ? args.summary : null,
-        }, AbortSignal.timeout(10_000));
+        });
         send({ id, result: { content: [{ type: "text", text: String(result.message ?? "已确认") }] } });
       } catch (error) {
         send({ id, result: { isError: true, content: [{ type: "text", text: error instanceof Error ? error.message : String(error) }] } });

@@ -35,6 +35,12 @@ export function createTargetedNotificationStore(db: DatabaseSync) {
     claim(id: string) {
       return db.prepare("UPDATE relay_targeted_notification SET state='delivering',attempts=attempts+1 WHERE request_id=? AND state='pending'").run(id).changes > 0;
     },
+    releaseBusy(id: string, error: string | null = null) {
+      db.prepare("UPDATE relay_targeted_notification SET state='pending',attempts=MAX(0,attempts-1),retry_at=NULL,error=? WHERE request_id=? AND state='delivering'").run(error, id);
+    },
+    hasPending() {
+      return Boolean(db.prepare("SELECT 1 FROM relay_targeted_notification WHERE state IN ('pending','unknown') LIMIT 1").get());
+    },
     finish(id: string, state: TargetedNotification["state"], retryAt: number | null, error: string | null = null) {
       db.prepare("UPDATE relay_targeted_notification SET state=?,retry_at=?,error=? WHERE request_id=?").run(state, retryAt, error, id);
     },

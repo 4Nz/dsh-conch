@@ -43,6 +43,10 @@ export function createTargetedNotifications({ store, sessions, transport, now }:
           let result: DeliveryResult;
           try { result = await transport.deliver(n.dsh_session_id, notice(n)); }
           catch { result = {status: "unknown", error: "投递结果未知，等待核对"}; }
+          if (result.status === "failed" && result.busy === true) {
+            store.releaseBusy(n.request_id, result.error ?? null);
+            continue;
+          }
           const retry = result.status === "failed" && n.attempts + 1 < 3;
           store.finish(n.request_id, retry ? "pending" : result.status,
             retry ? now() + 60000 * 2 ** n.attempts : null, result.error ?? null);

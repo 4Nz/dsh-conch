@@ -39,7 +39,44 @@ export function createMessagingHandlers(
     onQueued,
     agent,
     sending,
+    sendLocks,
+    sendLockWaitMs = 12_000,
   } = ctx;
+
+  // 同路由串行等待锁：外部跨 Agent 接力（带 request_id）在前序发送在途时短暂排队等待，
+  // 避免多 Agent 连续发往同一目标会话时被误拒；内部无 request_id 并发保持立即拒绝。
+  async function acquireRouteLock(route: string, allowWait: boolean): Promise<(() => void) | null> {
+    const deadline = allowWait ? Date.now() + Math.max(0, sendLockWaitMs) : 0;
+    while (sending.has(route)) {
+      if (!allowWait) return null;
+      const active = sendLocks.get(route);
+      const remaining = deadline - Date.now();
+      if (!active || remaining <= 0) return null;
+      await new Promise<void>((resolve) => {
+        let settled = false;
+        const done = () => {
+          if (settled) return;
+          settled = true;
+          clearTimeout(timer);
+          resolve();
+        };
+        const timer = setTimeout(done, remaining);
+        timer.unref?.();
+        void active.finally(done);
+      });
+    }
+    sending.add(route);
+    let releaseLock!: () => void;
+    const gate = new Promise<void>((resolve) => {
+      releaseLock = resolve;
+    });
+    sendLocks.set(route, gate);
+    return () => {
+      sending.delete(route);
+      if (sendLocks.get(route) === gate) sendLocks.delete(route);
+      releaseLock();
+    };
+  }
 
   return {
     async send(args, currentSession) {
@@ -115,11 +152,14 @@ export function createMessagingHandlers(
       }
 
       const route = JSON.stringify([selected, external]);
-      // requireReady 会让出执行权；在创建前再次检查，覆盖并发重试。
+      const releaseRouteLock = await acquireRouteLock(route, requestMessageId !== null);
+      const ownsLock = releaseRouteLock !== null;
+      // requireReady 与等待前序发送均会让出执行权；拿到锁后再核对一次幂等，覆盖并发重试。
       const concurrent = requestMessageId
         ? store.messages.get(requestMessageId)
         : null;
       if (concurrent) {
+        releaseRouteLock?.();
         if (
           concurrent.agent !== selected ||
           concurrent.external_session_id !== external ||
@@ -129,8 +169,6 @@ export function createMessagingHandlers(
         return { message: concurrent, duplicate: true };
       }
 
-      const ownsLock = !sending.has(route);
-      if (ownsLock) sending.add(route);
       try {
         const message = store.messages.create({
           id: requestMessageId ?? randomUUID(),
@@ -309,7 +347,7 @@ export function createMessagingHandlers(
             : {}),
         };
       } finally {
-        if (ownsLock) sending.delete(route);
+        releaseRouteLock?.();
       }
     },
 

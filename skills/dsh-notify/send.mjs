@@ -38,7 +38,7 @@ function unambiguousEnvSessionId(agent, env = process.env) {
   return raw ? normalizeEnvSessionId(agent, raw) : null;
 }
 
-export async function sendNotification(input, { env = process.env, home } = {}) {
+export async function sendNotification(input, { env = process.env, home, retryDelaysMs = [300, 1000] } = {}) {
   const path = notificationConfigPath(env, home);
   let config;
   try { config = JSON.parse(await readFile(path, 'utf8')); }
@@ -79,17 +79,28 @@ export async function sendNotification(input, { env = process.env, home } = {}) 
     ...(input.dsh_session_name !== undefined ? {dsh_session_name: input.dsh_session_name} : {}),
     ...(input.subscription_id ? {subscription_id:input.subscription_id} : {}), ...(input.external_ref ? {external_ref:input.external_ref} : {}) };
   let response;
-  try { response = await fetch(endpoint, { method: 'POST', headers: { Authorization: `Bearer ${config.token}`, 'Content-Type': 'application/json' }, body: JSON.stringify(body), signal: AbortSignal.timeout(15000), redirect: 'error' }); }
-  catch (error) {
-    // fetch 会把系统错误放在 cause 中。只输出白名单诊断，不能打印原始错误或请求头。
-    const code = error?.cause?.code ?? error?.code;
-    if (code === 'EPERM' || code === 'EACCES')
-      throw new Error(`本机通知连接被权限或沙箱策略阻止（${code}）；不能据此判断 DSH 未启动。请通过执行工具申请本机回环网络访问权限，获准后使用原 request_id 和原摘要重试；不要在同一受限环境中反复重试`);
-    if (code === 'ECONNREFUSED')
-      throw new Error('本机通知连接被拒绝（ECONNREFUSED）；请核对 DSH 通知服务是否监听配置中的地址和端口，恢复后使用原 request_id 重试');
-    if (error?.name === 'TimeoutError' || ['ETIMEDOUT', 'UND_ERR_CONNECT_TIMEOUT', 'UND_ERR_HEADERS_TIMEOUT', 'UND_ERR_BODY_TIMEOUT'].includes(code))
-      throw new Error('通知请求超时，结果未知；先核对接收记录，重试必须复用原 request_id 和原摘要');
-    throw new Error('通知连接中断或结果未知；请核对网络权限及 DSH 通知服务，重试必须复用原 request_id 和原摘要');
+  const delays = Array.isArray(retryDelaysMs) ? retryDelaysMs : [];
+  for (let attempt = 0; ; attempt++) {
+    try {
+      response = await fetch(endpoint, { method: 'POST', headers: { Authorization: `Bearer ${config.token}`, 'Content-Type': 'application/json' }, body: JSON.stringify(body), signal: AbortSignal.timeout(15000), redirect: 'error' });
+      break;
+    } catch (error) {
+      // fetch 会把系统错误放在 cause 中。只输出白名单诊断，不能打印原始错误或请求头。
+      const code = error?.cause?.code ?? error?.code;
+      // 仅对 TCP 握手明确被拒（ECONNREFUSED，服务端未收到字节）做短退避重试，覆盖 DSH 重启/热重载窗口；
+      // EPERM/EACCES（沙箱拦截）与 ETIMEDOUT/ECONNRESET（结果未知）严禁自动重发。
+      if (code === 'ECONNREFUSED' && attempt < delays.length) {
+        await new Promise((resolve_) => setTimeout(resolve_, delays[attempt]));
+        continue;
+      }
+      if (code === 'EPERM' || code === 'EACCES')
+        throw new Error(`本机通知连接被权限或沙箱策略阻止（${code}）；不能据此判断 DSH 未启动。请通过执行工具申请本机回环网络访问权限，获准后使用原 request_id 和原摘要重试；不要在同一受限环境中反复重试`);
+      if (code === 'ECONNREFUSED')
+        throw new Error('本机通知连接被拒绝（ECONNREFUSED）；请核对 DSH 通知服务是否监听配置中的地址和端口，恢复后使用原 request_id 重试');
+      if (error?.name === 'TimeoutError' || ['ETIMEDOUT', 'UND_ERR_CONNECT_TIMEOUT', 'UND_ERR_HEADERS_TIMEOUT', 'UND_ERR_BODY_TIMEOUT'].includes(code))
+        throw new Error('通知请求超时，结果未知；先核对接收记录，重试必须复用原 request_id 和原摘要');
+      throw new Error('通知连接中断或结果未知；请核对网络权限及 DSH 通知服务，重试必须复用原 request_id 和原摘要');
+    }
   }
   if (response.status === 401) throw new Error('通知凭证已失效，请核对 DSH_HOME 或重新生成凭证后使用原 request_id 重试');
   if (query && response.status === 404) throw new Error('未找到原通知记录，或当前插件不支持状态查询；不能据此判断已完成或直接重发');

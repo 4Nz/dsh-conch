@@ -7,6 +7,8 @@ export type DeliveryNotice =
     });
 export type DeliveryResult = {
   status: "delivered" | "failed" | "unknown";
+  /** 仅因接收会话临时忙碌导致的延迟失败，不应消耗硬失败重试次数。 */
+  busy?: boolean;
   error?: string;
 };
 export interface DeliveryTransport {

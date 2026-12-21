@@ -50,7 +50,10 @@ export function createDshSessions(host: DshSessionHost, registry?: DshSessionArc
         throw new DshTargetError("invalid_target", "需要指定 DSH 会话 ID 或名称");
       const all = await host.listSessions();
       if (id !== undefined && !all.some(s => s.header.id === id))
-        throw new DshTargetError("target_missing", "指定的 DSH 会话不存在");
+        throw new DshTargetError(
+          "target_missing",
+          "指定的 DSH 会话不存在（可能已删除）；请询问用户是要指定另一个已有 DSH 会话，还是改用默认通知（不传目标会话，自动在「Agent 通知」新建或复用会话）",
+        );
       let chosen = id;
       if (name !== undefined) {
         const ids = id !== undefined ? [id] : all.map(s => s.header.id);
@@ -60,12 +63,21 @@ export function createDshSessions(host: DshSessionHost, registry?: DshSessionArc
         const matches = observations.filter(o => ids.includes(o.sessionId) && o.value.title?.title === name)
           .map(o => ({id: o.sessionId, title: o.value.title!.title}));
         if (matches.length === 0)
-          throw new DshTargetError(id ? "target_mismatch" : "target_missing", id ? "会话名称与 ID 不一致，请确认目标" : "没有找到完整名称匹配的 DSH 会话");
+          throw new DshTargetError(
+            id ? "target_mismatch" : "target_missing",
+            id
+              ? "会话名称与 ID 不一致，请确认目标"
+              : "没有找到完整名称匹配的 DSH 会话；请询问用户是要指定另一个已有 DSH 会话，还是改用默认通知（不传目标会话，自动在「Agent 通知」新建或复用会话）",
+          );
         if (matches.length !== 1)
           throw new DshTargetError("target_ambiguous", "存在重名 DSH 会话，请确认后使用会话 ID 发送", matches);
         chosen = matches[0].id;
       }
-      if (archived(chosen!)) throw new DshTargetError("target_archived", ARCHIVED_RECEIVER);
+      if (archived(chosen!))
+        throw new DshTargetError(
+          "target_archived",
+          `${ARCHIVED_RECEIVER}；或询问用户是否改用默认通知（不传目标会话，自动新建或复用接收会话）`,
+        );
       return chosen!;
     },
     // 导航前核对当前状态；历史目标不存在时不回退到其他路由或创建新会话。

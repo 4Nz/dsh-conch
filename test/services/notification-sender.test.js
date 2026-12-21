@@ -75,13 +75,13 @@ test('配置缺失或指向远程地址时拒绝发送，错误不包含 token',
  await assert.rejects(sendNotification(input,options),e=>/本机/.test(e.message)&&!e.message.includes('sensitive'));
 });
 
-for (const [code, expected] of [
- ['EPERM', /权限.*沙箱|沙箱.*权限/],
- ['EACCES', /权限.*沙箱|沙箱.*权限/],
- ['ECONNREFUSED', /连接被拒绝/],
- ['ETIMEDOUT', /超时.*结果未知/],
- ['ECONNRESET', /结果未知/],
-]) test(`发送失败保留安全诊断 ${code}，不泄露凭证或自动重发`, async t => {
+for (const [code, expected, expectedAttempts] of [
+ ['EPERM', /权限.*沙箱|沙箱.*权限/, 1],
+ ['EACCES', /权限.*沙箱|沙箱.*权限/, 1],
+ ['ECONNREFUSED', /连接被拒绝/, 3],
+ ['ETIMEDOUT', /超时.*结果未知/, 1],
+ ['ECONNRESET', /结果未知/, 1],
+]) test(`发送失败保留安全诊断 ${code}，不泄露凭证并仅对 ECONNREFUSED 有限重试`, async t => {
  const {sendNotification} = await import('../../skills/dsh-notify/send.mjs');
  const {writeFileSync} = await import('node:fs');
  const dir = mkdtempSync(join(tmpdir(),'relay-network-'));
@@ -93,7 +93,7 @@ for (const [code, expected] of [
   attempts++;
   throw new TypeError(`fetch failed ${token}`,{cause:Object.assign(Error(`private detail ${token}`),{code})});
  });
- await assert.rejects(sendNotification({agent:'codex',external_session_id:'test',request_id:'stable',summary:'测试'}, {env:{DSH_AGENT_RELAY_CONFIG:path}}), error=>{
+ await assert.rejects(sendNotification({agent:'codex',external_session_id:'test',request_id:'stable',summary:'测试'}, {env:{DSH_AGENT_RELAY_CONFIG:path}, retryDelaysMs:[0, 0]}), error=>{
   assert.match(error.message,expected);
   assert.match(error.message,/原 request_id/);
   assert.ok(!error.message.includes(token));
@@ -105,7 +105,7 @@ for (const [code, expected] of [
   }
   return true;
  });
- assert.equal(attempts,1);
+ assert.equal(attempts, expectedAttempts);
 });
 
 
