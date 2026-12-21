@@ -37,6 +37,7 @@ export function createBridgeService({
     idle(session: string): Promise<boolean>;
     // 仅来自宿主归档注册表；不能由 idle=false 或查询异常推断。
     archived?(session: string): boolean;
+    injectNotice?(session: string, text: string): Promise<boolean>;
   };
   createSession: (context: {
     agent: Agent;
@@ -63,10 +64,29 @@ export function createBridgeService({
     : null;
   const locks = new Map<string, Promise<unknown>>();
   let draining: Promise<void> | undefined;
+  let drainAgain = false;
   let reconciling:
     | Promise<{ created: number; deleted: number; errors: string[] }>
     | undefined;
   let reconcileAgain = false;
+
+  // push 入库后限时尝试快速排空，避免其他慢路由拖慢或撑爆外部 15s HTTP 超时。
+  function waitDrainBounded(timeoutMs = 2_000): Promise<void> {
+    const work = service.drain().catch(() => {});
+    if (timeoutMs <= 0) return work;
+    return new Promise<void>((resolve) => {
+      let settled = false;
+      const done = () => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        resolve();
+      };
+      const timer = setTimeout(done, timeoutMs);
+      timer.unref?.();
+      void work.finally(done);
+    });
+  }
 
   const routeKey = (agent: Agent, external: string) => `${agent}/${external}`;
 
@@ -106,6 +126,7 @@ export function createBridgeService({
     store,
     scheduler,
     transport,
+    sessionStatus: dshSessions ? (id) => dshSessions.status(id) : undefined,
     createSession,
     cancel,
     now,
@@ -527,7 +548,7 @@ export function createBridgeService({
               "当前宿主不支持指定 DSH 会话",
             );
           const result = await targeted.accept(input);
-          await service.drain();
+          await waitDrainBounded();
           return {
             ...result,
             delivery_status: store.targetedNotifications.get(input.request_id)!
@@ -585,7 +606,7 @@ export function createBridgeService({
             };
           },
         );
-        await service.drain();
+        await waitDrainBounded();
         return {
           accepted: accepted.accepted,
           duplicate: accepted.duplicate,
@@ -805,13 +826,28 @@ export function createBridgeService({
         };
       return { status: batch.state, ...buildBatchFacts(db, batch) };
     },
+    hasPendingDelivery() {
+      return (
+        db.hasPendingDelivery() ||
+        (targeted ? store.targetedNotifications.hasPending() : false)
+      );
+    },
     drain() {
-      if (!draining)
-        draining = drainRun()
-          .then(() => targeted?.drain())
-          .finally(() => {
-            draining = undefined;
-          });
+      if (draining) {
+        drainAgain = true;
+        return draining;
+      }
+      draining = (async () => {
+        try {
+          do {
+            drainAgain = false;
+            await drainRun();
+            await targeted?.drain();
+          } while (drainAgain);
+        } finally {
+          draining = undefined;
+        }
+      })();
       return draining;
     },
     recover() {

@@ -71,7 +71,7 @@ function normalizeAppDataDir(value: string | null | undefined): string | null {
 export function createAgyBridgeService({
   now = Date.now,
   onlineMs = 60_000,
-  requestTimeoutMs = 20_000,
+  requestTimeoutMs = 30_000,
 }: {
   now?: () => number;
   onlineMs?: number;
@@ -179,8 +179,9 @@ export function createAgyBridgeService({
     poll(
       input: { pid: number; app_data_dir: string | null; version: string | null },
       waitMs = 25_000,
+      signal?: AbortSignal,
     ): Promise<AgyBridgeCommand[]> {
-      if (disposed) return Promise.resolve([]);
+      if (disposed || signal?.aborted) return Promise.resolve([]);
       pruneStaleEntries();
       let entry = entries.get(input.pid);
       if (!entry) {
@@ -207,14 +208,26 @@ export function createAgyBridgeService({
 
       const target = entry;
       return new Promise<AgyBridgeCommand[]>((resolve) => {
+        const onAbort = () => {
+          const idx = target.waiters.indexOf(waiter);
+          if (idx >= 0) target.waiters.splice(idx, 1);
+          clearTimeout(waiter.timer);
+          if (target.waiters.length === 0) target.last_seen = 0;
+          resolve([]);
+        };
         const waiter: Waiter = {
-          resolve,
+          resolve: (commands) => {
+            signal?.removeEventListener("abort", onAbort);
+            resolve(commands);
+          },
           timer: setTimeout(() => {
+            signal?.removeEventListener("abort", onAbort);
             target.waiters = target.waiters.filter((w) => w !== waiter);
             target.last_seen = now();
             resolve([]);
           }, waitMs),
         };
+        signal?.addEventListener("abort", onAbort, { once: true });
         target.waiters.push(waiter);
       });
     },

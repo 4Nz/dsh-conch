@@ -130,7 +130,7 @@ export function createDshDelivery(
             resolved.agent.status !== undefined) &&
           resolved.agent.status !== "idle"
         )
-          return { status: "failed", error: "接收会话忙碌，稍后重试" };
+          return { status: "failed", busy: true, error: "接收会话忙碌，稍后重试" };
         attempted = true;
         resolved.agent.followup(message);
         if (!(await ctx.sessions.flush(resolved.agent.session)))

@@ -94,11 +94,14 @@ export interface RelayServiceOptions {
   injectSystemNotice?: (sessionId: string, text: string) => Promise<boolean>;
   // 前置安装接入：按 Agent 安装、自检、卸载与连通测试。
   setup?: SetupService;
+  // 同会话并发发送时的最长排队等待时长（毫秒，默认 12000）。
+  sendLockWaitMs?: number;
 }
 
 export interface RelayContext extends RelayServiceOptions {
   agent: (value: unknown) => Agent;
   sending: Set<string>;
+  sendLocks: Map<string, Promise<void>>;
 }
 
 // Handler 返回普通值即视作 { ok: true, value }，或通过 fail() 返回显式业务错误。

@@ -68,6 +68,21 @@ export function startAgyBridgeClient({
   const relayBase = `http://127.0.0.1:${env.DSH_AGENT_RELAY_PORT ?? 37421}/api/agent-relay/agy-bridge`;
   const pid = Number(env.AGENT_RELAY_AGY_PID ?? process.pid);
   let stopped = false;
+  const stopController = new AbortController();
+  const sessionLocks = new Map<string, Promise<unknown>>();
+  const inFlightTasks = new Set<Promise<void>>();
+
+  function serializeSession<T>(key: string, fn: () => Promise<T>): Promise<T> {
+    const prev = sessionLocks.get(key) ?? Promise.resolve();
+    const next = prev.catch(() => {}).then(fn);
+    sessionLocks.set(key, next);
+    void next
+      .finally(() => {
+        if (sessionLocks.get(key) === next) sessionLocks.delete(key);
+      })
+      .catch(() => {});
+    return next;
+  }
 
   function readToken(): string | null {
     try {
@@ -106,7 +121,7 @@ export function startAgyBridgeClient({
       } catch (error) {
         lastError = error;
         const status = (error as { status?: number })?.status;
-        if (stopped || (typeof status === "number" && status >= 400 && status < 500) || attempt === resultRetryDelaysMs.length) {
+        if ((typeof status === "number" && status >= 400 && status < 500) || attempt === resultRetryDelaysMs.length) {
           throw error;
         }
         await new Promise((resolve) => setTimeout(resolve, resultRetryDelaysMs[attempt]!));
@@ -244,10 +259,34 @@ export function startAgyBridgeClient({
     }
   }
 
+  function dispatchCommand(cmd: AgyBridgeCommand) {
+    const run = async () => {
+      const outcome =
+        cmd.action === "send_message" && typeof cmd.payload?.conversation_id === "string"
+          ? await serializeSession(`send:${cmd.payload.conversation_id}`, () => executeCommand(cmd))
+          : await executeCommand(cmd);
+      await reportResult({
+        request_id: cmd.request_id,
+        ok: outcome.ok,
+        value: outcome.value,
+        error: outcome.error ?? null,
+      });
+    };
+    const task = run()
+      .catch((error) => {
+        if (!stopped) log(error instanceof Error ? error.message : String(error));
+      })
+      .finally(() => {
+        inFlightTasks.delete(task);
+      });
+    inFlightTasks.add(task);
+  }
+
   async function loop() {
     let failures = 0;
     while (!stopped) {
       try {
+        const signal = AbortSignal.any([stopController.signal, AbortSignal.timeout(60_000)]);
         const polled = await callRelay(
           "poll",
           {
@@ -255,28 +294,35 @@ export function startAgyBridgeClient({
             app_data_dir: env.ANTIGRAVITY_APP_DATA_DIR ?? null,
             version: env.ANTIGRAVITY_LS_VERSION ?? null,
           },
-          AbortSignal.timeout(60_000),
+          signal,
         );
+        if (stopped) break;
         failures = 0;
         const commands = Array.isArray(polled.commands) ? (polled.commands as AgyBridgeCommand[]) : [];
         for (const cmd of commands) {
           if (!cmd || typeof cmd.request_id !== "string") continue;
-          const outcome = await executeCommand(cmd);
-          await reportResult({
-            request_id: cmd.request_id,
-            ok: outcome.ok,
-            value: outcome.value,
-            error: outcome.error ?? null,
-          });
+          // 异步派发命令执行，主循环立即回池续 poll，避免单条慢命令阻塞探针和其他会话。
+          dispatchCommand(cmd);
         }
       } catch (error) {
         if (stopped) break;
         if (failures++ === 0) {
           log(error instanceof Error ? error.message : String(error));
         }
-        await new Promise((resolve) => setTimeout(resolve, Math.min(30_000, 2_000 * failures)));
+        await new Promise<void>((resolve) => {
+          const timer = setTimeout(() => {
+            stopController.signal.removeEventListener("abort", onAbort);
+            resolve();
+          }, Math.min(5_000, 1_000 * failures));
+          const onAbort = () => {
+            clearTimeout(timer);
+            resolve();
+          };
+          stopController.signal.addEventListener("abort", onAbort, { once: true });
+        });
       }
     }
+    await Promise.allSettled([...inFlightTasks]);
   }
 
   const running = loop();
@@ -284,6 +330,7 @@ export function startAgyBridgeClient({
     running,
     stop() {
       stopped = true;
+      stopController.abort();
     },
   };
 }

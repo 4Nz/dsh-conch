@@ -136,7 +136,7 @@ function configPath(env, home) {
   return join(resolve(root), 'agent-relay', 'notification-client.json');
 }
 
-export async function sendMessage(input, { env = process.env, home = homedir() } = {}) {
+export async function sendMessage(input, { env = process.env, home = homedir(), retryDelaysMs = [300, 1000] } = {}) {
   if (!targetAgent) throw new Error('请保留 claude-notify、codex-notify、agy-notify、hermes-notify 或 doubao-notify 的 Skill 目录名');
   const resolving = input?.resolve === true;
   if (resolving && (typeof input.session_name !== 'string' || !input.session_name.trim() || input.session_name.length > 500))
@@ -167,7 +167,11 @@ export async function sendMessage(input, { env = process.env, home = homedir() }
   if (!query && !resolving && source && source.agent === targetAgent && normalizeSessionId(targetAgent, input.external_session_id) === source.session_id)
     throw new Error('不能向当前正在运行的同一会话发送消息；跨本 Agent 协作请指定其他会话 ID 或使用 start.mjs 新建会话');
   const content = query || resolving ? null : withSource(input.content, source, input.request_id);
-  if (content?.length > 2000) throw new Error(`正文加来源信息超过 2000 个 UTF-16 码元（当前 ${content.length}，正文 ${input.content.length}，来源 ${content.length - input.content.length}）；请缩短正文或发送摘要与文件路径，未发送`);
+  if (content?.length > 2000) {
+    const sourceLen = content.length - input.content.length;
+    const maxBodyLen = Math.max(0, 2000 - sourceLen);
+    throw new Error(`正文加来源信息超过 2000 个 UTF-16 码元（当前 ${content.length}，正文 ${input.content.length}，来源 ${sourceLen}，扣除来源后正文最多 ${maxBodyLen} 码元）；请缩短正文或发送摘要与文件路径，未发送`);
+  }
   let config;
   try { config = JSON.parse(await readFile(configPath(env, home), 'utf8')); }
   catch { throw new Error('未找到有效的本机配置，请在 DSH 前置安装接入生成凭证；自定义位置使用 DSH_AGENT_RELAY_CONFIG'); }
@@ -184,19 +188,59 @@ export async function sendMessage(input, { env = process.env, home = homedir() }
     agent: targetAgent, external_session_id: input.external_session_id, request_id: input.request_id, content,
     ...(input.deep_think === true ? { deep_think: true } : {}),
   };
+  const requestTimeoutMs = progress
+    ? 30000
+    : (query || resolving)
+      ? 15000
+      : (targetAgent === 'hermes' || targetAgent === 'doubao')
+        ? 90000
+        : targetAgent === 'agy'
+          ? 45000
+          : 30000;
   let response;
-  try {
-    response = await fetch(endpoint, { method: 'POST', headers: { Authorization: `Bearer ${config.token}`, 'Content-Type': 'application/json' },
-      body: JSON.stringify(body), signal: AbortSignal.timeout(progress ? 30000 : targetAgent === 'agy' ? 45000 : 15000), redirect: 'error' });
-  } catch (error) {
-    const code = error?.cause?.code ?? error?.code;
-    if (code === 'EPERM' || code === 'EACCES')
-      throw new Error(`本机连接被权限或沙箱策略阻止（${code}）；请通过当前工具申请本机回环网络访问权限后使用原 request_id 重试，不要生成新 ID`);
-    throw new Error(resolving ? '会话查找失败；请确认 DSH 已启动，不代表没有匹配会话' : '连接失败或结果未知；确认 DSH 已启动，先用 --status 和原 request_id 查询，不要生成新 ID 重发');
+  let recoveredFromTimeout = false;
+  const delays = Array.isArray(retryDelaysMs) ? retryDelaysMs : [];
+  for (let attempt = 0; ; attempt++) {
+    try {
+      response = await fetch(endpoint, { method: 'POST', headers: { Authorization: `Bearer ${config.token}`, 'Content-Type': 'application/json' },
+        body: JSON.stringify(body), signal: AbortSignal.timeout(requestTimeoutMs), redirect: 'error' });
+      break;
+    } catch (error) {
+      const code = error?.cause?.code ?? error?.code;
+      // 仅对 TCP 握手明确被拒（ECONNREFUSED）做短退避重试；沙箱拦截或结果未知严禁重发。
+      if (code === 'ECONNREFUSED' && attempt < delays.length) {
+        await new Promise((resolve_) => setTimeout(resolve_, delays[attempt]));
+        continue;
+      }
+      if (code === 'EPERM' || code === 'EACCES')
+        throw new Error(`本机连接被权限或沙箱策略阻止（${code}）；请通过当前工具申请本机回环网络访问权限后使用原 request_id 重试，不要生成新 ID`);
+      const isTimeout = error?.name === 'TimeoutError'
+        || ['ETIMEDOUT', 'UND_ERR_CONNECT_TIMEOUT', 'UND_ERR_HEADERS_TIMEOUT', 'UND_ERR_BODY_TIMEOUT'].includes(code);
+      // 发送请求超时时不重发，仅自动做一次只读 status 复核，避免把已受理请求误报为未知。
+      if (isTimeout && !query && !resolving) {
+        try {
+          const statusUrl = new URL(endpoint);
+          statusUrl.pathname = '/api/agent-relay/messages/status';
+          const check = await fetch(statusUrl, {
+            method: 'POST',
+            headers: { Authorization: `Bearer ${config.token}`, 'Content-Type': 'application/json' },
+            body: JSON.stringify({ request_id: input.request_id }),
+            signal: AbortSignal.timeout(5000),
+            redirect: 'error',
+          });
+          if (check.status === 200) {
+            response = check;
+            recoveredFromTimeout = true;
+            break;
+          }
+        } catch { /* 只读复核失败则按原超时报错，不重发。 */ }
+      }
+      throw new Error(resolving ? '会话查找失败；请确认 DSH 已启动，不代表没有匹配会话' : '连接失败或结果未知；确认 DSH 已启动，先用 --status 和原 request_id 查询，不要生成新 ID 重发');
+    }
   }
   if (response.status === 401) throw new Error('凭证已失效，请核对 DSH_HOME 或重新生成凭证');
   if (response.status === 404) throw new Error('未找到请求记录或当前插件尚未提供接力入口；核对版本与原请求，不要盲目重发');
-  if (response.status !== (query || resolving ? 200 : 202)) {
+  if (response.status !== (query || resolving || recoveredFromTimeout ? 200 : 202)) {
     let detail = '';
     try {
       const failure = await response.json();
@@ -237,6 +281,7 @@ export async function sendMessage(input, { env = process.env, home = homedir() }
   // 仅输出回执字段；不回显配置、正文或未知响应字段。
   return {
     accepted: true, duplicate: result.duplicate === true, message_id: result.message_id, status: result.status,
+    ...(recoveredFromTimeout ? { recovered_from_timeout: true } : {}),
     ...(!query && targetAgent !== 'doubao' ? { source, ...(!source && !input.omit_source ? { source_warning: '未取得来源会话 ID；本次未附来源，需回传时请补充已核实的来源信息' } : {}) } : {}),
     ...(!query && targetAgent === 'doubao' ? {
       deep_think: input.deep_think === true,

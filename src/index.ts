@@ -380,6 +380,9 @@ function startFullRuntime(
   // 生产环境全部通知经 bridge 投递；旧表排空后短路，避免每 30 秒空轮询旧表。
   let legacyNotificationsDrained = false;
   const combinedNotifications = {
+    hasPending: () =>
+      (!legacyNotificationsDrained && notifications.hasPending()) ||
+      bridge.hasPendingDelivery(),
     drain: async () => {
       if (!legacyNotificationsDrained) {
         if (notifications.hasPending()) {
