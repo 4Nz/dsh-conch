@@ -1,5 +1,21 @@
 # 变更记录
 
+## 0.4.3 - 2026-12-22
+
+- **主动只读进度查询、滞留诊断与 `--progress --wait` 轮询（合入 #58）**：
+  - 新增只读接口 `POST /api/agent-relay/notifications/progress` 与 `dsh-notify --progress`，只读检查目标 DSH 会话日志（`user/message`、`agent/inbox/spliced`、`assistant/message`、`turn/end`）、归档/缺失状态与实时运行态，返回回复正文（超 8000 字符截断并标记 `truncated`）、`target_runtime`、`elapsed_seconds`、`suspected_unreceived` 与 `delivery_hint`，绝不触发重发、模型唤醒或关注变更。
+  - 为 `claude`、`codex`、`agy`、`hermes` 的 `message_progress` 补充只读滞留诊断（已送达且空闲超过 60 秒未观测到时标记 `suspected_unreceived: true` 并给出核对/重发建议；终态跳过额外 `snapshot`；豆包保持原样不附加诊断）。
+  - 为 `dsh-notify` 及 4 个本地 `*-notify` Skill 的 `--progress` 新增可选 `--wait <1-120>` 本地只读轮询（约 3 秒间隔），进入终态、投递失败/屏蔽、目标关闭/归档/缺失或命中疑似未收到时提前返回，超时返回 `wait_timed_out: true`；`doubao-notify` 明确拒绝 `--wait`。
+- **双向发送与推送投递可靠性加固及缺失接收会话恢复（合入 #57）**：
+  - DSH 侧推送排空新增忙时无惩罚快速复检、2.5 秒自适应排空与 `drainAgain` 防漏事件机制，消除推送并发窗口丢失。
+  - 加固 Antigravity Sidecar 长轮询（中止感知、异步派发、30 秒超时）与 Claude 通道（`ack` 重试与 5 秒重连退避），跨 Agent 发送按目标会话串行加锁防止并发错乱。
+  - `dsh-notify` 与 `*-notify` 客户端脚本仅对 `ECONNREFUSED` 做短退避重试，按目标分级设置请求超时，发送超时后自动只读复核 `/status` 避免把已受理请求误报为未知。
+  - 默认接收 DSH 会话被删除后自动静默重建新接收会话并附带通知；显式定向发送遇到已删除或已归档会话时明确拒绝并引导用户选择新建或改投其他会话。
+- **DSH `0.3.0-rc.4` 桌面端 UI 适配（合入 #55）**：
+  - 适配 `0.3.0-rc.4` 侧栏快捷暂停插槽、深色 HoverCard 配色、持久常驻的聊天窗 `shell.overlay` 通知监听、动态图标 `size` 与顶栏 `--dsh-frame-overlay-top` + `no-drag` 避让。
+- **中英文 README 同步更新（合入 #56）**：
+  - 同步更新 `README.md` 与 `README.en.md` 至最新能力矩阵与 DSH `0.3.0-rc.4` 兼容说明。
+
 ## 0.4.2 - 2026-12-18
 
 - **侧栏快捷暂停订阅与聊天窗系统提示（合入 #53，关闭 #49）**：
