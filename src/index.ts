@@ -1,3 +1,4 @@
+import { migrateTeamDefault } from "./services/migrate-team-default.js";
 import { createNotificationStatusRoutes } from "./services/notification-status.js";
 import { createSessionTitleSync } from "./services/session-title-sync.js";
 import { createBridgeService } from "./services/bridge.js";
@@ -109,6 +110,9 @@ export const inject = [
 ];
 
 export function apply(ctx: Context): void {
+  void migrateTeamDefault(ctx).catch(() => {
+    ctx.logger.warn("[agent-relay] 旧 TeamRelay 默认模式迁移失败，请在新建会话时选择标准模式。");
+  });
   const host = ctx as unknown as RelayHost;
   const dataDir = join(resolveDshHome(), "agent-relay");
   const state: {
