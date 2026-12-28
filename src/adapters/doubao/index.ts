@@ -6,26 +6,73 @@ import type {
 } from "../../providers/doubao/index.js";
 import { DoubaoTransportError } from "../../providers/doubao/transport.js";
 import type { DoubaoSessionStore } from "../../storage/doubao-sessions.js";
+import type { ClaudeRunner } from "../claude/runner.js";
 import {
   AdapterError,
   type AgentAdapter,
   type MessageProgress,
   type SendResult,
+  type SessionCursor,
   type SessionInfo,
   type Snapshot,
   type StartVisibleSessionResult,
 } from "../types.js";
+import { createDoubaoCliEngine } from "./cli-adapter.js";
+import {
+  createDoubaoModeStore,
+  type DoubaoMode,
+  type DoubaoModeStore,
+} from "./config.js";
 
 // 豆包 conversation_id 通常为数字串，允许字母数字下划线连字符，拒绝 pending: 与路径字符。
 export const DOUBAO_SESSION_ID = /^[A-Za-z0-9_-]{6,64}$/;
 const MAX_PROGRESS_REPLY = 16_000;
 const MAX_STORED_REPLY = 40_000;
 
+export {
+  createDoubaoModeStore,
+  type DoubaoCliPermissionMode,
+  type DoubaoMode,
+  type DoubaoModeConfig,
+  type DoubaoModePatch,
+  type DoubaoModeStore,
+} from "./config.js";
+export {
+  DOUBAO_CLI_INSTALL_CMD,
+  DOUBAO_CLI_LOGIN_CMD,
+  DOUBAO_CLI_LOGIN_PNG_CMD,
+  resolveDoubaoCliCommand,
+  resolveDoubaoSkillsDir,
+} from "./cli-paths.js";
+export {
+  DOUBAO_CLI_EFFORTS,
+  buildDoubaoCliPrompt,
+  inspectDoubaoCliAuth,
+  parseDoubaoAuthStatus,
+  parseDoubaoExport,
+  parseDoubaoJsonResult,
+  parseDoubaoSessionList,
+  parseDoubaoVersion,
+  validateDoubaoCliEffort,
+  type DoubaoCliAuthStatus,
+  type DoubaoCliEffort,
+  type DoubaoCliTurnResult,
+} from "./cli-runner.js";
+
 export interface DoubaoAdapterOptions {
   sessions: DoubaoSessionStore;
   transport: DoubaoTransport;
   now?: () => number;
   ackTimeoutMs?: number;
+  modeStore?: DoubaoModeStore;
+  cliRunner?: ClaudeRunner;
+  homeDir?: string;
+  env?: NodeJS.ProcessEnv;
+  platform?: NodeJS.Platform;
+  existsFile?: (path: string) => boolean;
+  skillsDir?: string;
+  cliTurnTimeoutMs?: number;
+  cliReadTimeoutMs?: number;
 }
 
 function deriveTitle(content: string): string {
@@ -60,9 +107,26 @@ export function createDoubaoAdapter(options: DoubaoAdapterOptions): AgentAdapter
   const { sessions, transport } = options;
   const now = options.now ?? Date.now;
   const ackTimeoutMs = options.ackTimeoutMs ?? 20_000;
+  const modeStore = options.modeStore ?? createDoubaoModeStore(null);
+  const currentMode = (): DoubaoMode => modeStore.mode();
+
   const inFlight = new Map<string, Promise<void>>();
   const pendingTasks = new Set<Promise<void>>();
   const disposeController = new AbortController();
+
+  const cli = createDoubaoCliEngine({
+    sessions,
+    modeStore,
+    runner: options.cliRunner,
+    now,
+    homeDir: options.homeDir,
+    env: options.env,
+    platform: options.platform,
+    existsFile: options.existsFile,
+    skillsDir: options.skillsDir,
+    turnTimeoutMs: options.cliTurnTimeoutMs,
+    readTimeoutMs: options.cliReadTimeoutMs,
+  });
 
   function trackTask(task: Promise<void>): void {
     pendingTasks.add(task);
@@ -71,19 +135,37 @@ export function createDoubaoAdapter(options: DoubaoAdapterOptions): AgentAdapter
     });
   }
 
-  return {
+  const adapter: AgentAdapter = {
     agent: "doubao",
     capabilities() {
+      const isCli = currentMode() === "cli";
       return {
         listSessions: true,
         snapshot: true,
         sendMessage: true,
         runPrompt: false,
         createSession: false,
-        receiveProbe: false,
+        receiveProbe: isCli,
       };
     },
+    get incremental() {
+      return currentMode() === "cli"
+        ? (sessionId: string, baseline?: SessionCursor | null) =>
+            cli.incremental(sessionId, baseline)
+        : undefined;
+    },
+    get probeReceive() {
+      return currentMode() === "cli"
+        ? (
+            sessionId: string,
+            probeOpts?: { visibleOnly?: boolean; fresh?: boolean },
+          ) => cli.probeReceive(sessionId, probeOpts)
+        : undefined;
+    },
     async listSessions(opts) {
+      if (currentMode() === "cli") {
+        return cli.listSessions(opts);
+      }
       const limit = Math.min(Math.max(opts?.limit ?? 50, 1), 1000);
       return sessions.listSessions(limit).map((item): SessionInfo => {
         const busy = inFlight.has(item.conversation_id);
@@ -99,7 +181,10 @@ export function createDoubaoAdapter(options: DoubaoAdapterOptions): AgentAdapter
         };
       });
     },
-    async snapshot(sessionId): Promise<Snapshot> {
+    async snapshot(sessionId, baseline, snapOpts): Promise<Snapshot> {
+      if (currentMode() === "cli") {
+        return cli.snapshot(sessionId, baseline, snapOpts);
+      }
       if (typeof sessionId !== "string" || !DOUBAO_SESSION_ID.test(sessionId)) {
         throw new AdapterError("invalid_input", "豆包会话 ID 格式无效");
       }
@@ -160,6 +245,9 @@ export function createDoubaoAdapter(options: DoubaoAdapterOptions): AgentAdapter
       };
     },
     async startVisibleSession(input): Promise<StartVisibleSessionResult> {
+      if (currentMode() === "cli") {
+        return cli.startVisibleSession(input);
+      }
       if (disposeController.signal.aborted) {
         return { status: "failed", error: "插件正在停止，未创建豆包会话" };
       }
@@ -336,6 +424,9 @@ export function createDoubaoAdapter(options: DoubaoAdapterOptions): AgentAdapter
       return await ackPromise;
     },
     async sendMessage(sessionId, text, opts): Promise<SendResult> {
+      if (currentMode() === "cli") {
+        return cli.sendMessage(sessionId, text, opts);
+      }
       if (disposeController.signal.aborted) {
         return { status: "failed", error: "插件正在停止，未发送消息" };
       }
@@ -497,6 +588,9 @@ export function createDoubaoAdapter(options: DoubaoAdapterOptions): AgentAdapter
       return await ackPromise;
     },
     async messageProgress(sessionId, message): Promise<MessageProgress> {
+      if (currentMode() === "cli") {
+        return cli.messageProgress(sessionId, message);
+      }
       const turn = sessions.getTurn(message.message_id);
       if (!turn || turn.conversation_id !== sessionId) {
         return {
@@ -551,9 +645,12 @@ export function createDoubaoAdapter(options: DoubaoAdapterOptions): AgentAdapter
     },
     async dispose() {
       disposeController.abort();
+      await cli.dispose();
       if (pendingTasks.size) {
         await Promise.allSettled([...pendingTasks]);
       }
     },
   };
+
+  return adapter;
 }

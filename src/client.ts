@@ -682,6 +682,9 @@ export function AgentRelayPanel({ rpc, openSession }: PanelProps) {
             ["agy", "Antigravity"],
             ["hermes", "Hermes"],
             ["grok", "Grok"],
+            ...(setup.setupOverview?.doubao?.mode === "cli"
+              ? ([["doubao", "豆包 (CLI)"]] as [string, string][])
+              : []),
           ],
         ),
         filterSelect(
@@ -845,6 +848,7 @@ export function AgentRelayPanel({ rpc, openSession }: PanelProps) {
         targets: create.targets,
         candidateLoading: create.candidateLoading,
         candidateError: create.candidateError,
+        doubaoCliEnabled: setup.setupOverview?.doubao?.mode === "cli",
         busy,
         onClose: closeDrawer,
         onSubmit: create.submit,
@@ -926,10 +930,14 @@ export function AgentRelayPanel({ rpc, openSession }: PanelProps) {
         setupReport: setup.setupReport,
         probe: setup.probe,
         doubaoAuth: setup.doubaoAuth,
+        doubaoModeConfig: setup.doubaoModeConfig,
+        doubaoModeBusy: setup.doubaoModeBusy,
         doubaoBusy: setup.doubaoBusy,
         doubaoError: setup.doubaoError,
         doubaoDistributing: setup.doubaoDistributing,
         onDoubaoAction: (action) => void setup.runDoubaoAction(action),
+        onUpdateDoubaoMode: (patch) => void setup.updateDoubaoMode(patch),
+        onLaunchDoubaoCliLogin: () => void setup.launchDoubaoCliLogin(),
         onInstallDoubaoToAgent: (target) =>
           void setup.installDoubaoSkillToAgent(target),
         onSyncAll: () => void setup.syncAllSetup(),

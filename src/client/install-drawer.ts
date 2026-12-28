@@ -5,8 +5,13 @@ import { SETUP_ITEM, SETUP_LABEL, SETUP_OVERALL } from "./format.js";
 import {
   isTargetDetected,
   type DoubaoAccessView,
+  type DoubaoCliPermissionMode,
+  type DoubaoMode,
+  type DoubaoModeConfig,
+  type DoubaoModePatch,
   type NotifySkillEntry,
   type ProbeState,
+  type SetupDoubaoCliStatus,
   type SetupOverview,
   type SetupReport,
 } from "./types.js";
@@ -19,6 +24,39 @@ const DOUBAO_AUTH_LABEL: Record<string, string> = {
   expired: "登录已失效",
   unavailable: "暂不可用",
 };
+
+const DOUBAO_CLI_MODELS = [
+  "Auto",
+  "豆包 2.2 Turbo",
+  "豆包 2.1 Lite",
+  "DeepSeek V4 Pro",
+  "DeepSeek V4.1 Flash",
+  "Qwen 4 Max",
+  "Kimi K3.1 Pro",
+];
+
+const DOUBAO_CLI_PERMISSIONS: readonly {
+  value: DoubaoCliPermissionMode;
+  label: string;
+}[] = [
+  { value: "ask_always", label: "ask_always（默认 · 安全沙箱）" },
+  { value: "ask_risky", label: "ask_risky（高风险操作确认）" },
+  { value: "always_allow", label: "always_allow（允许工具操作，适合双向回传）" },
+];
+
+function copyCommand(command: string) {
+  try {
+    if (
+      typeof navigator !== "undefined" &&
+      navigator.clipboard &&
+      typeof navigator.clipboard.writeText === "function"
+    ) {
+      void navigator.clipboard.writeText(command);
+    }
+  } catch {
+    /* 剪贴板不可用时用户可直接从命令块复制 */
+  }
+}
 
 const NAV_AGENTS: readonly {
   id: string;
@@ -51,8 +89,20 @@ function navStatusMeta(
   id: string,
   overview: SetupOverview | null,
   doubaoAuth: DoubaoAccessView | null | undefined,
+  doubaoMode: DoubaoMode,
+  doubaoCli: SetupDoubaoCliStatus | null | undefined,
 ): { tone: "ok" | "warn" | "bad" | "idle"; text: string } {
   if (id === "doubao") {
+    if (doubaoMode === "cli") {
+      const cli = doubaoCli ?? overview?.doubao?.cli;
+      if (!cli) return { tone: "idle", text: "待检测" };
+      if (!cli.installed || cli.state === "not_installed")
+        return { tone: "bad", text: "未安装" };
+      if (cli.state === "connected") return { tone: "ok", text: "已就绪" };
+      if (cli.state === "expired") return { tone: "bad", text: "已失效" };
+      if (cli.state === "signed_out") return { tone: "warn", text: "待扫码" };
+      return { tone: "bad", text: "不可用" };
+    }
     const state = doubaoAuth?.state ?? overview?.doubao?.auth.state;
     if (state === "connected") return { tone: "ok", text: "已连接" };
     if (state === "saved") return { tone: "ok", text: "已保存" };
@@ -88,10 +138,14 @@ export interface InstallDrawerContext {
   setupReport: SetupReport | null;
   probe: ProbeState | null;
   doubaoAuth?: DoubaoAccessView | null;
+  doubaoModeConfig?: DoubaoModeConfig;
+  doubaoModeBusy?: boolean;
   doubaoBusy?: boolean;
   doubaoError?: string;
   doubaoDistributing?: string | null;
   onDoubaoAction?: (action: "login" | "check" | "cancel" | "logout") => void;
+  onUpdateDoubaoMode?: (patch: DoubaoModePatch) => void;
+  onLaunchDoubaoCliLogin?: () => void;
   onInstallDoubaoToAgent?: (agent: string) => void;
   onSyncAll?: () => void;
   installError: string;
@@ -119,10 +173,14 @@ export function renderInstallDrawer(ctx: InstallDrawerContext) {
     setupReport,
     probe,
     doubaoAuth,
+    doubaoModeConfig,
+    doubaoModeBusy = false,
     doubaoBusy = false,
     doubaoError = "",
     doubaoDistributing = null,
     onDoubaoAction,
+    onUpdateDoubaoMode,
+    onLaunchDoubaoCliLogin,
     onInstallDoubaoToAgent,
     onSyncAll,
     installError,
@@ -134,11 +192,17 @@ export function renderInstallDrawer(ctx: InstallDrawerContext) {
     onStartProbe,
   } = ctx;
 
+  const activeDoubaoMode: DoubaoMode =
+    doubaoModeConfig?.mode ?? setupOverview?.doubao?.mode ?? "web";
+  const resolvedDoubaoCli: SetupDoubaoCliStatus | null =
+    setupReport?.doubao_cli ?? setupOverview?.doubao?.cli ?? null;
   const resolvedDoubaoAuth =
     doubaoAuth ?? setupReport?.doubao_auth ?? setupOverview?.doubao?.auth ?? null;
   const doubaoReady =
-    resolvedDoubaoAuth?.state === "connected" ||
-    resolvedDoubaoAuth?.state === "saved";
+    activeDoubaoMode === "cli"
+      ? Boolean(resolvedDoubaoCli?.installed && resolvedDoubaoCli?.state === "connected")
+      : resolvedDoubaoAuth?.state === "connected" ||
+        resolvedDoubaoAuth?.state === "saved";
 
   const overviewAgents = Array.isArray(setupOverview?.agents)
     ? setupOverview.agents
@@ -196,7 +260,19 @@ export function renderInstallDrawer(ctx: InstallDrawerContext) {
     { className: "setup-nav", "aria-label": "Agent 接入列表" },
     h("div", { className: "setup-nav-title" }, "选择要接入的 Agent"),
     ...NAV_AGENTS.flatMap((entry) => {
-      const meta = navStatusMeta(entry.id, setupOverview, resolvedDoubaoAuth);
+      const meta = navStatusMeta(
+        entry.id,
+        setupOverview,
+        resolvedDoubaoAuth,
+        activeDoubaoMode,
+        resolvedDoubaoCli,
+      );
+      const subText =
+        entry.id === "doubao"
+          ? activeDoubaoMode === "cli"
+            ? "本地 CLI 模式"
+            : "云端网页模式"
+          : entry.sub;
       const active = installAgent === entry.id;
       const nodes = [];
       if (entry.divider) {
@@ -224,7 +300,7 @@ export function renderInstallDrawer(ctx: InstallDrawerContext) {
               h("span", { className: `setup-dot ${meta.tone}` }),
               entry.name,
             ),
-            h("span", { className: "setup-nav-sub" }, entry.sub),
+            h("span", { className: "setup-nav-sub" }, subText),
           ),
           h("span", { className: `setup-pill ${meta.tone}` }, meta.text),
         ),
@@ -238,19 +314,568 @@ export function renderInstallDrawer(ctx: InstallDrawerContext) {
     ),
   );
 
-  function renderDoubaoPane() {
-    const auth = resolvedDoubaoAuth ?? {
-      state: "signed_out",
-      message: "正在读取豆包登录状态…",
-    };
-    const state = auth.state;
-    const tone = navStatusMeta("doubao", setupOverview, auth).tone;
+  function renderDoubaoDistributionSection() {
+    return h(
+      "div",
+      { className: "setup-section", "data-dsh-part": "doubao-distribution" },
+      h(
+        "div",
+        { className: "setup-section-head" },
+        h(
+          "span",
+          { className: "setup-section-title" },
+          "从其他 Agent 呼叫豆包（doubao-notify 分发状态）",
+        ),
+        h(
+          "span",
+          { className: "muted small" },
+          "一键向本地 Agent 补装 doubao-notify",
+        ),
+      ),
+      h(
+        "div",
+        { className: "setup-dist-grid" },
+        ...LOCAL_AGENTS.map((entry) => {
+          const row = setupOverview?.agents?.find(
+            (a) => a.agent === entry.id,
+          );
+          const hasSkill =
+            row?.installed_optional_skills?.includes("doubao-notify") ??
+            false;
+          const detected = row ? Boolean(row.detected || row.configured) : true;
+          const isBusyThis = doubaoDistributing === entry.id;
+          return h(
+            "div",
+            { key: entry.id, className: "setup-dist-row" },
+            h(
+              "div",
+              { className: "row" },
+              h("span", {
+                className: `setup-dot ${hasSkill ? "ok" : detected ? "idle" : "idle"}`,
+              }),
+              h(
+                "span",
+                { className: "small" },
+                entry.name,
+                !detected &&
+                  h("span", { className: "muted" }, "（未检测到）"),
+              ),
+            ),
+            hasSkill
+              ? h("span", { className: "setup-pill ok" }, "已安装")
+              : onInstallDoubaoToAgent &&
+                  h(
+                    "button",
+                    {
+                      type: "button",
+                      disabled:
+                        busy ||
+                        installBusy ||
+                        doubaoBusy ||
+                        Boolean(doubaoDistributing),
+                      onClick: () => onInstallDoubaoToAgent(entry.id),
+                    },
+                    isBusyThis ? "补装中…" : "一键补装",
+                  ),
+          );
+        }),
+      ),
+    );
+  }
+
+  function renderDoubaoModeSwitchCard() {
+    return h(
+      "div",
+      { className: "setup-card", "data-dsh-part": "doubao-mode-switch" },
+      h(
+        "div",
+        { className: "setup-card-head" },
+        h("strong", { className: "setup-card-title" }, "豆包接入模式（二选一）"),
+        h(
+          "span",
+          { className: "setup-pill idle" },
+          activeDoubaoMode === "cli" ? "当前：本地 CLI 模式" : "当前：云端网页模式",
+        ),
+      ),
+      h(
+        "div",
+        { className: "setup-mode-switch", role: "radiogroup", "aria-label": "豆包接入模式" },
+        h(
+          "button",
+          {
+            type: "button",
+            role: "radio",
+            "aria-checked": activeDoubaoMode === "web",
+            "data-dsh-part": "doubao-mode-option",
+            "data-doubao-mode": "web",
+            className: `setup-mode-option${activeDoubaoMode === "web" ? " active" : ""}`,
+            disabled: installBusy || doubaoModeBusy || doubaoBusy,
+            onClick: () => {
+              if (activeDoubaoMode !== "web") onUpdateDoubaoMode?.({ mode: "web" });
+            },
+          },
+          h("span", { className: "setup-mode-title" }, "云端网页模式（默认）"),
+          h(
+            "span",
+            { className: "setup-mode-desc" },
+            "浏览器扫码/短信登录，无需本机 CLI，轻量问答与深度思考。",
+          ),
+        ),
+        h(
+          "button",
+          {
+            type: "button",
+            role: "radio",
+            "aria-checked": activeDoubaoMode === "cli",
+            "data-dsh-part": "doubao-mode-option",
+            "data-doubao-mode": "cli",
+            className: `setup-mode-option${activeDoubaoMode === "cli" ? " active" : ""}`,
+            disabled: installBusy || doubaoModeBusy || doubaoBusy,
+            onClick: () => {
+              if (activeDoubaoMode !== "cli") onUpdateDoubaoMode?.({ mode: "cli" });
+            },
+          },
+          h("span", { className: "setup-mode-title" }, "本地 CLI 模式"),
+          h(
+            "span",
+            { className: "setup-mode-desc" },
+            "接入本机 doubao CLI，支持工作目录、多模型、历史订阅与技能安装。",
+          ),
+        ),
+      ),
+      h(
+        "p",
+        { className: "muted small" },
+        "切换模式仅切换豆包路由引擎，不会删除已保存的网页版 Cookie 或 CLI 登录态（两套凭证物理隔离）。",
+      ),
+    );
+  }
+
+  function renderDoubaoCliPane() {
+    const cli = resolvedDoubaoCli;
+    const cliInstalled = cli?.installed === true;
+    const cliState = cli?.state ?? "unavailable";
+    const cliTone = navStatusMeta(
+      "doubao",
+      setupOverview,
+      resolvedDoubaoAuth,
+      "cli",
+      cli,
+    ).tone;
+    const installCmd = cli?.install_command ?? "npm i -g @bytedance/doubao-cli";
+    const loginCmd = cli?.login_command ?? "doubao login";
+    const skillsPath = cli?.skills_dir ?? "~/.agents/skills";
+    const installedSet = new Set(setupReport?.installed_optional_skills ?? []);
+    const cliCatalog = notifyCatalog.filter((entry) => entry.name !== "doubao-notify");
+    const pendingItems = (setupReport?.items ?? []).filter(
+      (i) => i.status !== "ok",
+    );
+    const currentModel =
+      doubaoModeConfig?.cli_model ?? setupOverview?.doubao?.cli_model ?? null;
+    const currentPerm: DoubaoCliPermissionMode =
+      doubaoModeConfig?.cli_permission_mode ??
+      setupOverview?.doubao?.cli_permission_mode ??
+      "ask_always";
+
     return h(
       "div",
       { className: "setup-pane" },
       h(
         "div",
         { className: "setup-scroll" },
+        renderDoubaoModeSwitchCard(),
+        !setupReport &&
+          !installError &&
+          h("p", { className: "muted" }, "正在检测本地 doubao CLI 与登录态…"),
+        h(
+          "div",
+          { className: "setup-card", "data-dsh-part": "doubao-cli-status" },
+          h(
+            "div",
+            { className: "setup-card-head" },
+            h(
+              "div",
+              { className: "row" },
+              h(
+                "strong",
+                { className: "setup-card-title" },
+                `1. 本地 doubao CLI 检测${cli?.version ? `（v${cli.version}）` : ""}`,
+              ),
+              h(
+                "span",
+                { className: `setup-pill ${cliInstalled ? "ok" : "bad"}` },
+                cli ? (cliInstalled ? "已安装" : "未安装") : "检测中",
+              ),
+            ),
+          ),
+          cliInstalled
+            ? h(
+                "p",
+                { className: "muted small" },
+                `已定位本机豆包 CLI${cli?.command ? `（${cli.command}）` : ""}，技能安装目录：${skillsPath}`,
+              )
+            : h(
+                "div",
+                { className: "setup-section" },
+                h(
+                  "p",
+                  { className: "muted small" },
+                  cli?.message ??
+                    `未检测到本机 doubao CLI，请先执行以下命令安装：`,
+                ),
+                h(
+                  "div",
+                  { className: "setup-cmd-row" },
+                  h("code", { className: "setup-cmd-code" }, installCmd),
+                  h(
+                    "button",
+                    {
+                      type: "button",
+                      className: "small",
+                      onClick: () => copyCommand(installCmd),
+                    },
+                    "复制安装命令",
+                  ),
+                ),
+              ),
+        ),
+        h(
+          "div",
+          { className: "setup-card", "data-dsh-part": "doubao-cli-auth" },
+          h(
+            "div",
+            { className: "setup-card-head" },
+            h(
+              "div",
+              { className: "row" },
+              h("strong", { className: "setup-card-title" }, "2. CLI 扫码登录态"),
+              h(
+                "span",
+                { className: `setup-pill ${cliTone}` },
+                !cliInstalled
+                  ? "等待安装 CLI"
+                  : cliState === "connected"
+                    ? "已登录"
+                    : cliState === "expired"
+                      ? "登录已失效"
+                      : cliState === "signed_out"
+                        ? "未扫码登录"
+                        : "检测异常",
+              ),
+            ),
+            h(
+              "button",
+              {
+                type: "button",
+                className: "small",
+                disabled: installBusy || doubaoBusy,
+                onClick: () => onRunSetup("setup_check"),
+              },
+              "重新检测",
+            ),
+          ),
+          !cliInstalled
+            ? h(
+                "p",
+                { className: "muted small" },
+                "首次安装 doubao CLI 后需要单独完成扫码登录（与网页版 Cookie 登录态独立），安装完成后点击「重新检测」。",
+              )
+            : cliState === "connected"
+              ? h(
+                  "div",
+                  null,
+                  h(
+                    "p",
+                    { className: "good small" },
+                    cli?.user_id
+                      ? `已通过豆包 CLI 登录验证 · 用户 ID：${cli.user_id}${cli.device_id ? ` · 设备 ID：${cli.device_id}` : ""}`
+                      : cli?.message ?? "豆包 CLI 已登录",
+                  ),
+                  h(
+                    "p",
+                    { className: "muted small" },
+                    "如需切换账号，请在终端依次运行 doubao logout 与 doubao login，完成后点击「重新检测」。",
+                  ),
+                )
+              : h(
+                  "div",
+                  { className: "setup-section" },
+                  h(
+                    "p",
+                    { className: "warn small" },
+                    cliState === "expired"
+                      ? "豆包 CLI 登录已过期（与网页版登录态独立），请重新扫码登录。"
+                      : "首次安装 doubao CLI 后需要完成扫码登录（与网页版登录态独立）。",
+                  ),
+                  h(
+                    "div",
+                    { className: "setup-cmd-row" },
+                    h("code", { className: "setup-cmd-code" }, loginCmd),
+                    onLaunchDoubaoCliLogin &&
+                      h(
+                        "button",
+                        {
+                          type: "button",
+                          className: "primary small",
+                          disabled: installBusy || doubaoBusy,
+                          onClick: onLaunchDoubaoCliLogin,
+                        },
+                        doubaoBusy ? "正在启动…" : "在终端打开扫码登录",
+                      ),
+                    h(
+                      "button",
+                      {
+                        type: "button",
+                        className: "small",
+                        onClick: () => copyCommand(loginCmd),
+                      },
+                      "复制命令",
+                    ),
+                  ),
+                  h(
+                    "p",
+                    { className: "muted small" },
+                    "若终端二维码排版变形，可运行 doubao login --qr=small 或 doubao login --qr=png 生成二维码图片；扫码完成后点击右上角「重新检测」。",
+                  ),
+                ),
+          doubaoError &&
+            h("p", { className: "error small", role: "alert" }, doubaoError),
+        ),
+        h(
+          "div",
+          { className: "setup-card", "data-dsh-part": "doubao-cli-defaults" },
+          h(
+            "div",
+            { className: "setup-card-head" },
+            h("strong", { className: "setup-card-title" }, "3. 默认模型与权限策略（可选）"),
+          ),
+          h(
+            "div",
+            { className: "setup-cli-grid" },
+            h(
+              "label",
+              { className: "small" },
+              "默认模型",
+              h(
+                "select",
+                {
+                  "aria-label": "豆包 CLI 默认模型",
+                  value: currentModel ?? "Auto",
+                  disabled: doubaoModeBusy || installBusy,
+                  onChange: (e: any) =>
+                    onUpdateDoubaoMode?.({
+                      cli_model: e.target.value === "Auto" ? null : e.target.value,
+                    }),
+                },
+                ...DOUBAO_CLI_MODELS.map((m) =>
+                  h("option", { key: m, value: m }, m === "Auto" ? "Auto（默认）" : m),
+                ),
+                currentModel &&
+                  !DOUBAO_CLI_MODELS.includes(currentModel) &&
+                  h("option", { key: currentModel, value: currentModel }, currentModel),
+              ),
+            ),
+            h(
+              "label",
+              { className: "small" },
+              "无头执行权限策略",
+              h(
+                "select",
+                {
+                  "aria-label": "豆包 CLI 权限策略",
+                  value: currentPerm,
+                  disabled: doubaoModeBusy || installBusy,
+                  onChange: (e: any) =>
+                    onUpdateDoubaoMode?.({
+                      cli_permission_mode: e.target.value as DoubaoCliPermissionMode,
+                    }),
+                },
+                ...DOUBAO_CLI_PERMISSIONS.map((opt) =>
+                  h("option", { key: opt.value, value: opt.value }, opt.label),
+                ),
+              ),
+            ),
+          ),
+          h(
+            "p",
+            { className: "muted small" },
+            "默认使用安全沙箱（ask_always），不默认开启无限制模式（--dangerously-bypass-approvals-and-sandbox）。",
+          ),
+        ),
+        cliCatalog.length > 0 &&
+          h(
+            "div",
+            { className: "setup-section", "data-dsh-part": "setup-skill-grid" },
+            h(
+              "div",
+              { className: "setup-section-head" },
+              h(
+                "span",
+                { className: "setup-section-title" },
+                `4. 豆包 CLI 技能安装（写入 ${skillsPath}）`,
+              ),
+              h(
+                "span",
+                { className: "muted small" },
+                "默认必装 dsh-notify 与 create-agent-notify",
+              ),
+            ),
+            h(
+              "div",
+              { className: "setup-skill-grid" },
+              ...cliCatalog.map((entry) => {
+                const { name, label, available, reason, target_agent } = entry;
+                const checked = optionalSkills.includes(name);
+                const alreadyInstalled = installedSet.has(name);
+                const detected = isTargetDetected(setupOverview, target_agent);
+                const badge = alreadyInstalled
+                  ? { tone: "ok", text: "已安装" }
+                  : !available
+                    ? { tone: "idle", text: reason ?? "暂不可用" }
+                    : setupOverview
+                      ? detected
+                        ? { tone: "ok", text: "本机已检测到" }
+                        : { tone: "idle", text: "本机未检测到" }
+                      : null;
+                return h(
+                  "div",
+                  {
+                    key: name,
+                    className: `setup-skill-card${checked ? " checked" : ""}${!available ? " disabled" : ""}`,
+                  },
+                  h(
+                    "label",
+                    { className: "setup-skill-check" },
+                    h("input", {
+                      type: "checkbox",
+                      disabled: installBusy || !available,
+                      checked,
+                      onChange: (e: any) =>
+                        onToggleOptionalSkill(name, e.target.checked),
+                    }),
+                    h(
+                      "span",
+                      { className: "setup-skill-meta" },
+                      h("span", { className: "setup-skill-name" }, name),
+                      h(
+                        "span",
+                        { className: "setup-skill-desc" },
+                        `${label}${available ? "" : `（${reason}）`}`,
+                      ),
+                    ),
+                  ),
+                  badge &&
+                    h(
+                      "div",
+                      { className: "setup-skill-tags" },
+                      h("span", { className: `setup-pill ${badge.tone}` }, badge.text),
+                    ),
+                );
+              }),
+            ),
+          ),
+        pendingItems.length > 0 &&
+          h(
+            "div",
+            { className: "setup-card", "data-dsh-part": "setup-pending-items" },
+            h(
+              "strong",
+              { className: "setup-card-title" },
+              `待处理项（${pendingItems.length}）`,
+            ),
+            ...pendingItems.map((item) =>
+              h(
+                "div",
+                { key: item.key, className: "setup-check-row" },
+                h("span", {
+                  className: `setup-dot ${item.status === "conflict" || item.status === "unavailable" ? "bad" : "warn"}`,
+                  style: { marginTop: "6px" },
+                }),
+                h(
+                  "div",
+                  null,
+                  h(
+                    "strong",
+                    null,
+                    `${SETUP_ITEM[item.key] ?? notifyCatalog.find((entry) => entry.name === item.key)?.label ?? item.key}：${SETUP_LABEL[item.status] ?? item.status}`,
+                  ),
+                  h("div", { className: "muted" }, item.message),
+                ),
+              ),
+            ),
+          ),
+        renderDoubaoDistributionSection(),
+        setupMessage &&
+          h("p", { role: "status", className: "good small" }, setupMessage),
+        installError &&
+          h("p", { role: "alert", className: "error small" }, installError),
+      ),
+      h(
+        "footer",
+        { className: "setup-actions" },
+        h(
+          "div",
+          { className: "setup-actions-left" },
+          h(
+            "span",
+            { className: "muted small" },
+            "技能写入 ~/.agents/skills，修改前自动备份。",
+          ),
+        ),
+        h(
+          "div",
+          { className: "setup-actions-right" },
+          h(
+            "button",
+            {
+              type: "button",
+              disabled: installBusy || doubaoModeBusy,
+              onClick: () => onRunSetup("setup_check"),
+            },
+            "重新检测",
+          ),
+          h(
+            "button",
+            {
+              type: "button",
+              className: "primary",
+              disabled:
+                busy ||
+                installBusy ||
+                doubaoModeBusy ||
+                !cliInstalled,
+              onClick: () => onRunSetup("setup_install"),
+            },
+            installBusy ? "正在处理…" : "安装 / 修复技能",
+          ),
+        ),
+      ),
+    );
+  }
+
+  function renderDoubaoPane() {
+    if (activeDoubaoMode === "cli") {
+      return renderDoubaoCliPane();
+    }
+    const auth = resolvedDoubaoAuth ?? {
+      state: "signed_out",
+      message: "正在读取豆包登录状态…",
+    };
+    const state = auth.state;
+    const tone = navStatusMeta(
+      "doubao",
+      setupOverview,
+      auth,
+      "web",
+      null,
+    ).tone;
+    return h(
+      "div",
+      { className: "setup-pane" },
+      h(
+        "div",
+        { className: "setup-scroll" },
+        renderDoubaoModeSwitchCard(),
         h(
           "div",
           { className: "setup-card" },
@@ -260,7 +885,7 @@ export function renderInstallDrawer(ctx: InstallDrawerContext) {
             h(
               "div",
               { className: "row" },
-              h("strong", null, "豆包（Doubao）"),
+              h("strong", null, "豆包（Doubao · 云端网页模式）"),
               h(
                 "span",
                 { className: `setup-pill ${tone}` },
@@ -318,72 +943,7 @@ export function renderInstallDrawer(ctx: InstallDrawerContext) {
           doubaoError &&
             h("p", { className: "error small", role: "alert" }, doubaoError),
         ),
-        h(
-          "div",
-          { className: "setup-section", "data-dsh-part": "doubao-distribution" },
-          h(
-            "div",
-            { className: "setup-section-head" },
-            h(
-              "span",
-              { className: "setup-section-title" },
-              "从其他 Agent 呼叫豆包（doubao-notify 分发状态）",
-            ),
-            h(
-              "span",
-              { className: "muted small" },
-              "一键向本地 Agent 补装 doubao-notify",
-            ),
-          ),
-          h(
-            "div",
-            { className: "setup-dist-grid" },
-            ...LOCAL_AGENTS.map((entry) => {
-              const row = setupOverview?.agents?.find(
-                (a) => a.agent === entry.id,
-              );
-              const hasSkill =
-                row?.installed_optional_skills?.includes("doubao-notify") ??
-                false;
-              const detected = row ? Boolean(row.detected || row.configured) : true;
-              const isBusyThis = doubaoDistributing === entry.id;
-              return h(
-                "div",
-                { key: entry.id, className: "setup-dist-row" },
-                h(
-                  "div",
-                  { className: "row" },
-                  h("span", {
-                    className: `setup-dot ${hasSkill ? "ok" : detected ? "idle" : "idle"}`,
-                  }),
-                  h(
-                    "span",
-                    { className: "small" },
-                    entry.name,
-                    !detected &&
-                      h("span", { className: "muted" }, "（未检测到）"),
-                  ),
-                ),
-                hasSkill
-                  ? h("span", { className: "setup-pill ok" }, "已安装")
-                  : onInstallDoubaoToAgent &&
-                      h(
-                        "button",
-                        {
-                          type: "button",
-                          disabled:
-                            busy ||
-                            installBusy ||
-                            doubaoBusy ||
-                            Boolean(doubaoDistributing),
-                          onClick: () => onInstallDoubaoToAgent(entry.id),
-                        },
-                        isBusyThis ? "补装中…" : "一键补装",
-                      ),
-              );
-            }),
-          ),
-        ),
+        renderDoubaoDistributionSection(),
         setupMessage &&
           h("p", { role: "status", className: "good small" }, setupMessage),
         installError &&

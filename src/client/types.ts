@@ -11,11 +11,21 @@ import type {
 } from "../storage/types.js";
 
 import type { DoubaoAccessView } from "../services/team-relay/types.js";
+import type {
+  DoubaoCliPermissionMode,
+  DoubaoMode,
+  DoubaoModeConfig,
+  DoubaoModePatch,
+} from "../adapters/doubao/mode-types.js";
 
 export type {
   AdapterCapabilities,
   Agent,
   DoubaoAccessView,
+  DoubaoCliPermissionMode,
+  DoubaoMode,
+  DoubaoModeConfig,
+  DoubaoModePatch,
   PageCursor,
   SessionInfo,
   Snapshot,
@@ -66,6 +76,25 @@ export interface AgySandboxItem extends SetupItem {
   revision?: string;
 }
 
+export interface SetupDoubaoCliStatus {
+  installed: boolean;
+  version: string | null;
+  command: string | null;
+  state: "not_installed" | "signed_out" | "expired" | "connected" | "unavailable";
+  user_id: string | null;
+  device_id: string | null;
+  message: string;
+  install_command: string;
+  login_command: string;
+  skills_dir: string;
+}
+
+export interface SetupDoubaoCliLoginResult {
+  launched: boolean;
+  command: string;
+  message: string;
+}
+
 export interface SetupReport {
   agent: Agent;
   overall: "ok" | "changed" | "needs_action" | "unavailable";
@@ -73,6 +102,7 @@ export interface SetupReport {
   items: SetupItem[];
   agy_sandbox?: AgySandboxItem;
   doubao_auth?: DoubaoAccessView;
+  doubao_cli?: SetupDoubaoCliStatus;
   optional_skills?: NotifySkillEntry[];
   installed_optional_skills?: string[];
   sessions?: { online: number; need_restart: string[] };
@@ -95,8 +125,12 @@ export interface SetupAgentOverview {
 }
 
 export interface SetupDoubaoOverview {
+  mode?: DoubaoMode;
+  cli_model?: string | null;
+  cli_permission_mode?: DoubaoCliPermissionMode;
   configured: boolean;
   auth: DoubaoAccessView;
+  cli?: SetupDoubaoCliStatus;
   installed_on: Agent[];
 }
 

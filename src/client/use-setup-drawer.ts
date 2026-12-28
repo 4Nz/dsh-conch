@@ -6,12 +6,22 @@ import {
   recommendOptionalSkills,
   summarizeSetupAgent,
   type DoubaoAccessView,
+  type DoubaoModeConfig,
+  type DoubaoModePatch,
   type NotifySkillEntry,
   type ProbeState,
   type RelayCall,
+  type SetupDoubaoCliLoginResult,
   type SetupOverview,
   type SetupReport,
 } from "./types.js";
+
+const DEFAULT_DOUBAO_MODE_CONFIG: DoubaoModeConfig = {
+  mode: "web",
+  cli_model: null,
+  cli_permission_mode: "ask_always",
+  updated_at: null,
+};
 
 function emitSetupUpdated() {
   if (
@@ -54,6 +64,10 @@ export function useSetupDrawer({
   const [setupSyncBusy, setSetupSyncBusy] = useState(false);
   const [probe, setProbe] = useState<ProbeState | null>(null);
   const [doubaoAuth, setDoubaoAuth] = useState<DoubaoAccessView | null>(null);
+  const [doubaoModeConfig, setDoubaoModeConfig] = useState<DoubaoModeConfig>(
+    DEFAULT_DOUBAO_MODE_CONFIG,
+  );
+  const [doubaoModeBusy, setDoubaoModeBusy] = useState(false);
   const [doubaoBusy, setDoubaoBusy] = useState(false);
   const [doubaoError, setDoubaoError] = useState("");
   const [doubaoDistributing, setDoubaoDistributing] = useState<string | null>(
@@ -63,11 +77,26 @@ export function useSetupDrawer({
   const [installError, setInstallError] = useState("");
   const [setupMessage, setSetupMessage] = useState("");
 
+  function syncDoubaoModeFromOverview(overview: SetupOverview | null) {
+    if (!overview?.doubao) return;
+    setDoubaoModeConfig((prev) => ({
+      mode: overview.doubao?.mode ?? prev.mode,
+      cli_model:
+        overview.doubao?.cli_model !== undefined
+          ? overview.doubao.cli_model
+          : prev.cli_model,
+      cli_permission_mode:
+        overview.doubao?.cli_permission_mode ?? prev.cli_permission_mode,
+      updated_at: prev.updated_at,
+    }));
+  }
+
   async function refreshSetupOverview(refresh = false) {
     try {
       const value = await call<SetupOverview>("setup_overview", { refresh });
       if (value && Array.isArray(value.agents)) {
         setSetupOverview(value);
+        syncDoubaoModeFromOverview(value);
         if (value.doubao?.auth) {
           setDoubaoAuth((prev) => prev ?? value.doubao!.auth);
         }
@@ -88,6 +117,7 @@ export function useSetupDrawer({
     setSetupMessage("");
     setSetupReport(null);
     setProbe(null);
+    syncDoubaoModeFromOverview(setupOverview);
     setDoubaoAuth(setupOverview?.doubao?.auth ?? null);
     setDoubaoError("");
     setDrawer("install");
@@ -154,12 +184,15 @@ export function useSetupDrawer({
     }
   }
 
+  const activeDoubaoMode =
+    doubaoModeConfig.mode ?? setupOverview?.doubao?.mode ?? "web";
+
   useEffect(() => {
     if (drawer !== "install") return;
     let live = true;
     setInstallError("");
     setSetupMessage("");
-    if (installAgent === "doubao") {
+    if (installAgent === "doubao" && activeDoubaoMode === "web") {
       setSetupReport(null);
       void call<DoubaoAccessView>("team_doubao", { action: "status" })
         .then((view) => {
@@ -214,13 +247,13 @@ export function useSetupDrawer({
     return () => {
       live = false;
     };
-  }, [drawer, installAgent, optionalSkills]);
+  }, [drawer, installAgent, optionalSkills, activeDoubaoMode]);
 
   // 若 setupOverview 晚于首次 setup_check 到达且用户尚未手动改过勾选，按本机探测结果自动补全推荐 Skill。
   useEffect(() => {
     if (
       drawer !== "install" ||
-      installAgent === "doubao" ||
+      (installAgent === "doubao" && activeDoubaoMode === "web") ||
       !setupOverview ||
       !setupReport ||
       (setupReport.agent && setupReport.agent !== installAgent) ||
@@ -242,7 +275,14 @@ export function useSetupDrawer({
       optionalTouched.current = true;
       setOptionalSkills(recommended);
     }
-  }, [drawer, installAgent, setupOverview, notifyCatalog, setupReport]);
+  }, [
+    drawer,
+    installAgent,
+    activeDoubaoMode,
+    setupOverview,
+    notifyCatalog,
+    setupReport,
+  ]);
 
   // 连通测试进行中时每 2 秒刷新一次结果。
   useEffect(() => {
@@ -362,10 +402,62 @@ export function useSetupDrawer({
     }
   }
 
+  async function updateDoubaoMode(patch: DoubaoModePatch) {
+    if (doubaoModeBusy) return;
+    setDoubaoModeBusy(true);
+    setDoubaoError("");
+    setInstallError("");
+    setSetupMessage("");
+    try {
+      const next = await call<DoubaoModeConfig>("setup_doubao_mode", patch);
+      if (next && (next.mode === "web" || next.mode === "cli")) {
+        setDoubaoModeConfig(next);
+        if (patch.mode !== undefined) {
+          optionalTouched.current = false;
+          autoRecommendedWithOverview.current = false;
+          setOptionalSkills([]);
+          setSetupReport(null);
+          setSetupMessage(
+            next.mode === "cli"
+              ? "已切换为「豆包 · 本地 CLI 模式」，原网页版登录态已保留。"
+              : "已切换为「豆包 · 云端网页模式」，原本地 CLI 登录态已保留。",
+          );
+        } else {
+          setSetupMessage("已保存豆包 CLI 默认配置。");
+        }
+      }
+      void refreshSetupOverview(true);
+    } catch (e) {
+      setDoubaoError((e as Error).message);
+    } finally {
+      setDoubaoModeBusy(false);
+    }
+  }
+
+  async function launchDoubaoCliLogin() {
+    setDoubaoBusy(true);
+    setDoubaoError("");
+    setSetupMessage("");
+    try {
+      const res = await call<SetupDoubaoCliLoginResult>(
+        "setup_doubao_cli_login",
+        {},
+      );
+      if (res?.message) {
+        if (res.launched) setSetupMessage(res.message);
+        else setDoubaoError(res.message);
+      }
+    } catch (e) {
+      setDoubaoError((e as Error).message);
+    } finally {
+      setDoubaoBusy(false);
+    }
+  }
+
   async function runSetup(
     endpoint: "setup_check" | "setup_install" | "setup_uninstall",
   ) {
-    if (installAgent === "doubao") {
+    if (installAgent === "doubao" && activeDoubaoMode === "web") {
       await runDoubaoAction(endpoint === "setup_check" ? "check" : "login");
       return;
     }
@@ -470,6 +562,8 @@ export function useSetupDrawer({
     setupSyncBusy,
     probe,
     doubaoAuth,
+    doubaoModeConfig,
+    doubaoModeBusy,
     doubaoBusy,
     doubaoError,
     doubaoDistributing,
@@ -481,6 +575,8 @@ export function useSetupDrawer({
     dismissSetupBanner,
     runSetup,
     runDoubaoAction,
+    updateDoubaoMode,
+    launchDoubaoCliLogin,
     installDoubaoSkillToAgent,
     startProbe,
     changeAgent,
@@ -553,7 +649,9 @@ export function renderSetupBanner(
                 key: "doubao",
                 className: doubao!.auth.state === "expired" ? "warn" : "muted",
               },
-              `豆包：${doubao!.auth.state === "expired" ? "登录已失效，请重新登录" : doubao!.auth.state === "connected" ? "已连接" : "登录态已保存"}`,
+              doubao!.mode === "cli"
+                ? `豆包（本地 CLI）：${doubao!.auth.state === "expired" ? "CLI 登录已失效，请运行 doubao login 重新扫码" : doubao!.auth.state === "connected" ? "CLI 已连接" : "CLI 未就绪"}`
+                : `豆包：${doubao!.auth.state === "expired" ? "登录已失效，请重新登录" : doubao!.auth.state === "connected" ? "已连接" : "登录态已保存"}`,
             ),
         ),
     nextSteps.length > 0 &&

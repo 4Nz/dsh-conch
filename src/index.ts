@@ -13,7 +13,11 @@ import { createAdapterRegistry } from "./adapters/registry.js";
 import { createClaudeAdapter, createClaudeSessionWatcher } from "./adapters/claude/index.js";
 import { createCodexAdapter } from "./adapters/codex/index.js";
 import { createAgyAdapter } from "./adapters/agy/index.js";
-import { createDoubaoAdapter } from "./adapters/doubao/index.js";
+import {
+  createDoubaoAdapter,
+  createDoubaoModeStore,
+  resolveDoubaoCliCommand,
+} from "./adapters/doubao/index.js";
 import { resolveAgyCommand } from "./adapters/agy/paths.js";
 import { createHermesAdapter } from "./adapters/hermes/index.js";
 import { resolveHermesCommand } from "./adapters/hermes/paths.js";
@@ -283,6 +287,13 @@ function startFullRuntime(
     const resolved = resolveGrokCommand({ cliArgs: args });
     return { command: resolved.command, args: resolved.args };
   });
+  const doubaoCliRunner = createResolvedRunner((args) => {
+    const resolved = resolveDoubaoCliCommand({ cliArgs: args });
+    return { command: resolved.command, args: resolved.args };
+  });
+  const doubaoModeStore = createDoubaoModeStore(
+    join(dataDir, "doubao-mode.json"),
+  );
   const listClaudeAgents = createClaudeAgentList(claudeRunner);
   let claudeAdapter!: ReturnType<typeof createClaudeAdapter>;
   const channel = createClaudeChannelService({
@@ -309,6 +320,8 @@ function startFullRuntime(
     transport: {
       chat: (input) => teamBootstrap.doubaoTransport.chat(input),
     },
+    modeStore: doubaoModeStore,
+    cliRunner: doubaoCliRunner,
   });
   const adapters = createAdapterRegistry([
     claudeAdapter,
@@ -324,6 +337,8 @@ function startFullRuntime(
     adapters,
     codex,
     claudeRunner,
+    doubaoModeStore,
+    doubaoCliRunner,
   });
   const { teamRelay, dispatcher: teamDispatcher } = teamBootstrap;
   ctx.provide("teamRelayRuntime", { config: teamRelay, dispatcher: teamDispatcher });
@@ -355,6 +370,8 @@ function startFullRuntime(
     agyRunner,
     hermesRunner,
     grokRunner,
+    doubaoCliRunner,
+    doubaoModeStore,
     agyBridge,
     agyBridgeCredentials,
     pushServerStatus: () => getPushStatus(),
@@ -421,6 +438,7 @@ function startFullRuntime(
     injectSystemNotice: (id, text) => dshDelivery.injectNotice(id, text),
     onQueued: () => channel.tick(),
     setup,
+    doubaoMode: () => doubaoModeStore.mode(),
   });
   const operations = new Set<Promise<unknown>>();
   bridge.recover();

@@ -9,6 +9,7 @@ import type { SetupService } from "../setup.js";
 import type { ReceiveSessionContext } from "../receive-session.js";
 import type { DshSessionStatus } from "../dsh-sessions.js";
 import type { AgentAliasStore } from "../agent-aliases.js";
+import type { DoubaoMode } from "../../adapters/doubao/config.js";
 
 export interface DshSessionOption {
   id: string;
@@ -52,6 +53,8 @@ export const endpoints = [
   "setup_overview",
   "setup_sync",
   "setup_dismiss_notice",
+  "setup_doubao_mode",
+  "setup_doubao_cli_login",
   "runtime_retry",
   "list",
   "session_subscriptions",
@@ -94,6 +97,8 @@ export interface RelayServiceOptions {
   injectSystemNotice?: (sessionId: string, text: string) => Promise<boolean>;
   // 前置安装接入：按 Agent 安装、自检、卸载与连通测试。
   setup?: SetupService;
+  // 当前豆包激活模式（web / cli），默认 web。
+  doubaoMode?: () => DoubaoMode;
   // 同会话并发发送时的最长排队等待时长（毫秒，默认 12000）。
   sendLockWaitMs?: number;
 }
