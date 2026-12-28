@@ -288,4 +288,6 @@ export const SETUP_ITEM: Record<string, string> = {
   "grok-notify": "向 Grok 接力（无头后台）",
   "doubao-notify": "向豆包接力",
   doubao_auth: "豆包登录态",
+  doubao_cli: "豆包 CLI 命令",
+  doubao_cli_auth: "豆包 CLI 扫码登录态",
 };

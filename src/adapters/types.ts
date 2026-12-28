@@ -85,7 +85,7 @@ export interface Snapshot {
   // 正常观测的能力边界，不计作查询失败。
   runtime_note?: string | null;
   status_context?: {
-    runtime_source: "codex_daemon" | "codex_history_reader" | "agy_bridge" | "agy_history_reader" | "hermes_history_reader" | "grok_history_reader" | "doubao_local_store";
+    runtime_source: "codex_daemon" | "codex_history_reader" | "agy_bridge" | "agy_history_reader" | "hermes_history_reader" | "grok_history_reader" | "doubao_local_store" | "doubao_cli_export";
     turn_status_source: "persisted_history";
     turn_status_scope: "historical";
     note: string;
@@ -158,6 +158,10 @@ export interface AgentAdapter {
     title?: string;
     delivery?: StartVisibleSessionDelivery;
     deepThink?: boolean;
+    model?: string;
+    effort?: string;
+    permissionMode?: string;
+    attachDshNotify?: boolean;
     messageId?: string;
   }): Promise<StartVisibleSessionResult>;
   // 只查指定消息对应的历史，不启动任务、不影响订阅。
@@ -173,7 +177,16 @@ export interface AgentAdapter {
   sendMessage(
     sessionId: string,
     text: string,
-    options?: { visibleOnly?: boolean; deepThink?: boolean; messageId?: string },
+    options?: {
+      visibleOnly?: boolean;
+      deepThink?: boolean;
+      cwd?: string;
+      model?: string;
+      effort?: string;
+      permissionMode?: string;
+      attachDshNotify?: boolean;
+      messageId?: string;
+    },
   ): Promise<SendResult>;
   runPrompt(
     text: string,

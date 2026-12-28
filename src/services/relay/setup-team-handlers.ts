@@ -1,3 +1,9 @@
+import {
+  DEFAULT_DOUBAO_MODE_CONFIG,
+  parseDoubaoCliModel,
+  parseDoubaoCliPermissionMode,
+  parseDoubaoMode,
+} from "../../adapters/doubao/config.js";
 import type { DoubaoAccessAction } from "../team-relay/types.js";
 import type { EndpointHandler, RelayContext } from "./types.js";
 import { integer } from "./validators.js";
@@ -16,10 +22,12 @@ export function createSetupAndTeamHandlers(
   | "setup_probe_status"
   | "setup_overview"
   | "setup_sync"
-  | "setup_dismiss_notice",
+  | "setup_dismiss_notice"
+  | "setup_doubao_mode"
+  | "setup_doubao_cli_login",
   EndpointHandler
 > {
-  const { teamRelay, setup, agent } = ctx;
+  const { teamRelay, setup, doubaoMode, agent } = ctx;
 
   function requireTeamRelay() {
     if (!teamRelay) throw new Error("TeamRelay 未就绪");
@@ -65,5 +73,32 @@ export function createSetupAndTeamHandlers(
       requireSetup().overview({ refresh: args.refresh === true }),
     setup_sync: () => requireSetup().syncConfigured(),
     setup_dismiss_notice: () => requireSetup().dismissNotice(),
+    setup_doubao_mode(args) {
+      const hasPatch =
+        args.mode !== undefined ||
+        args.cli_model !== undefined ||
+        args.cli_permission_mode !== undefined;
+      if (!hasPatch) {
+        if (setup) return setup.doubaoMode();
+        return {
+          ...DEFAULT_DOUBAO_MODE_CONFIG,
+          mode: doubaoMode ? doubaoMode() : "web",
+        };
+      }
+      return requireSetup().setDoubaoMode({
+        ...(args.mode !== undefined ? { mode: parseDoubaoMode(args.mode) } : {}),
+        ...(args.cli_model !== undefined
+          ? { cli_model: parseDoubaoCliModel(args.cli_model) }
+          : {}),
+        ...(args.cli_permission_mode !== undefined
+          ? {
+              cli_permission_mode: parseDoubaoCliPermissionMode(
+                args.cli_permission_mode,
+              ),
+            }
+          : {}),
+      });
+    },
+    setup_doubao_cli_login: () => requireSetup().launchDoubaoCliLogin(),
   };
 }

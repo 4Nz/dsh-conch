@@ -1,5 +1,11 @@
 import { randomUUID } from "node:crypto";
 import {
+  parseDoubaoCliModel,
+  parseDoubaoCliPermissionMode,
+  type DoubaoMode,
+} from "../../adapters/doubao/config.js";
+import { validateDoubaoCliEffort } from "../../adapters/doubao/cli-runner.js";
+import {
   AdapterError,
   type ReceiveProbeResult,
   type SendResult,
@@ -35,6 +41,7 @@ export function createMessagingHandlers(
     subscriptions,
     notifications,
     setup,
+    doubaoMode,
     hasDshSession,
     onQueued,
     agent,
@@ -78,9 +85,14 @@ export function createMessagingHandlers(
     };
   }
 
+  function activeDoubaoMode(): DoubaoMode {
+    return doubaoMode ? doubaoMode() : setup ? setup.doubaoMode().mode : "web";
+  }
+
   return {
     async send(args, currentSession) {
       const selected = agent(args.agent);
+      const isDoubaoCli = selected === "doubao" && activeDoubaoMode() === "cli";
       const external = text(args.external_session_id, "external_session_id");
       const content = messageContent(args.content);
       const deepThink =
@@ -89,6 +101,42 @@ export function createMessagingHandlers(
         throw new TypeError("deep_think 必须为布尔值");
       if (deepThink && selected !== "doubao")
         throw new TypeError("仅 doubao 支持深度思考开关（deep_think）");
+      if (deepThink && isDoubaoCli)
+        throw new TypeError(
+          "豆包当前为本地 CLI 模式，请使用 --model / --effort 替代 --deep-think",
+        );
+      const cliCwd =
+        args.cwd === undefined || args.cwd === null || args.cwd === ""
+          ? undefined
+          : text(args.cwd, "cwd", 2000);
+      const cliModel =
+        args.model === undefined || args.model === null || args.model === ""
+          ? undefined
+          : (parseDoubaoCliModel(args.model) ?? undefined);
+      const cliEffort = validateDoubaoCliEffort(args.effort);
+      const cliPermissionMode =
+        args.permission_mode === undefined ||
+        args.permission_mode === null ||
+        args.permission_mode === ""
+          ? undefined
+          : parseDoubaoCliPermissionMode(args.permission_mode);
+      const attachDshNotify =
+        args.attach_dsh_notify === undefined ? false : args.attach_dsh_notify;
+      if (typeof attachDshNotify !== "boolean")
+        throw new TypeError("attach_dsh_notify 必须为布尔值");
+      const hasCliOnlyOpts =
+        cliCwd !== undefined ||
+        cliModel !== undefined ||
+        cliEffort !== undefined ||
+        cliPermissionMode !== undefined ||
+        attachDshNotify;
+      if (hasCliOnlyOpts && !isDoubaoCli) {
+        throw new TypeError(
+          selected === "doubao"
+            ? "豆包当前为云端网页模式，不支持 --cwd / --model / --effort 参数；请先在「前置安装接入 → 豆包」切换为「本地 CLI 模式」"
+            : "仅豆包本地 CLI 模式支持 model / effort / permission_mode 参数",
+        );
+      }
       const requestMessageId =
         args.request_id === undefined ? null : externalMessageId(args.request_id);
       if (requestMessageId && (args.subscribe_after_send || args.subscription_id))
@@ -252,10 +300,21 @@ export function createMessagingHandlers(
                 };
               } else {
                 const sendOpts =
-                  args.visible_only === true || selected === "doubao" || deepThink
+                  args.visible_only === true ||
+                  selected === "doubao" ||
+                  deepThink
                     ? {
-                        ...(args.visible_only === true ? { visibleOnly: true } : {}),
+                        ...(args.visible_only === true
+                          ? { visibleOnly: true }
+                          : {}),
                         ...(deepThink ? { deepThink: true } : {}),
+                        ...(cliCwd !== undefined ? { cwd: cliCwd } : {}),
+                        ...(cliModel !== undefined ? { model: cliModel } : {}),
+                        ...(cliEffort !== undefined ? { effort: cliEffort } : {}),
+                        ...(cliPermissionMode !== undefined
+                          ? { permissionMode: cliPermissionMode }
+                          : {}),
+                        ...(attachDshNotify ? { attachDshNotify: true } : {}),
                         ...(selected === "doubao" ? { messageId: message.id } : {}),
                       }
                     : undefined;
@@ -355,8 +414,14 @@ export function createMessagingHandlers(
       const selected = agent(args.agent);
       if (selected !== "codex" && selected !== "agy" && selected !== "doubao")
         throw new TypeError("仅 codex、agy 与 doubao 支持可见新建入口");
+      const isDoubaoCli = selected === "doubao" && activeDoubaoMode() === "cli";
+      if (selected === "doubao" && !isDoubaoCli && args.cwd !== undefined) {
+        throw new TypeError(
+          "豆包当前为云端网页模式，不需要也不接受 --cwd 目录参数；如需本地工作目录请先在「前置安装接入 → 豆包」切换为「本地 CLI 模式」",
+        );
+      }
       const cwd =
-        selected === "doubao"
+        selected === "doubao" && !isDoubaoCli
           ? undefined
           : text(args.cwd, "cwd", 2000);
       const content = startContent(args.content);
@@ -370,6 +435,36 @@ export function createMessagingHandlers(
         throw new TypeError("deep_think 必须为布尔值");
       if (deepThink && selected !== "doubao")
         throw new TypeError("仅 doubao 支持深度思考开关（deep_think）");
+      if (deepThink && isDoubaoCli)
+        throw new TypeError(
+          "豆包当前为本地 CLI 模式，请使用 --model / --effort 替代 --deep-think",
+        );
+      const cliModel =
+        args.model === undefined || args.model === null || args.model === ""
+          ? undefined
+          : (parseDoubaoCliModel(args.model) ?? undefined);
+      const cliEffort = validateDoubaoCliEffort(args.effort);
+      const cliPermissionMode =
+        args.permission_mode === undefined ||
+        args.permission_mode === null ||
+        args.permission_mode === ""
+          ? undefined
+          : parseDoubaoCliPermissionMode(args.permission_mode);
+      const attachDshNotify =
+        args.attach_dsh_notify === undefined ? false : args.attach_dsh_notify;
+      if (typeof attachDshNotify !== "boolean")
+        throw new TypeError("attach_dsh_notify 必须为布尔值");
+      if (
+        (cliModel !== undefined ||
+          cliEffort !== undefined ||
+          cliPermissionMode !== undefined ||
+          attachDshNotify) &&
+        !isDoubaoCli
+      ) {
+        throw new TypeError(
+          "豆包当前为云端网页模式，不支持 --model / --effort / --permission-mode 参数；请先在「前置安装接入 → 豆包」切换为「本地 CLI 模式」",
+        );
+      }
       const delivery =
         args.delivery === undefined || args.delivery === null
           ? "auto"
@@ -381,7 +476,8 @@ export function createMessagingHandlers(
       if (delivery === "queue" && selected !== "codex")
         throw new TypeError("仅 codex 支持桌面无锁排队模式（delivery=queue）");
       const requestMessageId = externalMessageId(args.request_id);
-      const pendingTarget = selected === "doubao" ? "pending:doubao" : `pending:${cwd}`;
+      const pendingTarget =
+        selected === "doubao" && !isDoubaoCli ? "pending:doubao" : `pending:${cwd}`;
       const previous = store.messages.get(requestMessageId);
       if (previous) {
         if (
@@ -403,6 +499,7 @@ export function createMessagingHandlers(
           project_name: null,
           delivery,
           title: title ?? null,
+          ...(selected === "doubao" ? { doubao_mode: isDoubaoCli ? "cli" : "web" } : {}),
         };
       }
       const adapter = adapters.get(selected);
@@ -424,6 +521,12 @@ export function createMessagingHandlers(
           ...(title ? { title } : {}),
           delivery,
           ...(deepThink ? { deepThink: true } : {}),
+          ...(cliModel !== undefined ? { model: cliModel } : {}),
+          ...(cliEffort !== undefined ? { effort: cliEffort } : {}),
+          ...(cliPermissionMode !== undefined
+            ? { permissionMode: cliPermissionMode }
+            : {}),
+          ...(attachDshNotify ? { attachDshNotify: true } : {}),
           messageId: message.id,
         });
       } catch (error) {
@@ -466,6 +569,7 @@ export function createMessagingHandlers(
           startResult.status === "started"
             ? (startResult.title ?? title ?? null)
             : (title ?? null),
+        ...(selected === "doubao" ? { doubao_mode: isDoubaoCli ? "cli" : "web" } : {}),
       };
     },
 

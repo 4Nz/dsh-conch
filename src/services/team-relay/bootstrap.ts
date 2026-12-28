@@ -1,6 +1,8 @@
 import { join } from "node:path";
 import type { AdapterRegistry } from "../../adapters/registry.js";
 import type { ClaudeRunner } from "../../adapters/claude/runner.js";
+import { inspectDoubaoCliAuth } from "../../adapters/doubao/cli-runner.js";
+import type { DoubaoModeStore } from "../../adapters/doubao/config.js";
 import { connectCodexDaemon } from "../../adapters/codex/reader.js";
 import type { AgentAdapter } from "../../adapters/types.js";
 import { createProviderRegistry } from "../../providers/registry.js";
@@ -39,12 +41,16 @@ export function createTeamRelayBootstrap({
   adapters,
   codex,
   claudeRunner,
+  doubaoModeStore,
+  doubaoCliRunner,
 }: {
   dataDir: string;
   store: TeamRelayStore;
   adapters: Pick<AdapterRegistry, "list">;
   codex: AgentAdapter;
   claudeRunner: ClaudeRunner;
+  doubaoModeStore?: DoubaoModeStore;
+  doubaoCliRunner?: ClaudeRunner;
 }): TeamRelayBootstrap {
   const doubaoDirectory = join(dataDir, "doubao");
   type DoubaoRuntime = {
@@ -84,6 +90,8 @@ export function createTeamRelayBootstrap({
   const providers = createProviderRegistry([
     createDoubaoProvider({
       transport: lazyDoubaoTransport,
+      modeStore: doubaoModeStore,
+      cliRunner: doubaoCliRunner,
     }),
   ]);
 
@@ -99,6 +107,26 @@ export function createTeamRelayBootstrap({
     ),
     inspectAgents: createTeamAgentInspector({
       doubaoStatus: () => lazyDoubaoAccess.status(),
+      doubaoMode: doubaoModeStore ? () => doubaoModeStore.mode() : undefined,
+      inspectDoubaoCli: doubaoCliRunner
+        ? async () => {
+            const cli = await inspectDoubaoCliAuth(doubaoCliRunner, {}, {
+              timeoutMs: 10_000,
+              skipPathCheck: true,
+            });
+            return {
+              state:
+                cli.state === "connected"
+                  ? "connected"
+                  : cli.state === "expired"
+                    ? "expired"
+                    : cli.state === "signed_out"
+                      ? "signed_out"
+                      : "unavailable",
+              message: cli.message,
+            };
+          }
+        : undefined,
       runClaude: claudeRunner,
       connectCodex: () => connectCodexDaemon({ timeoutMs: 5000 }),
     }),

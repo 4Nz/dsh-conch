@@ -162,6 +162,17 @@ function shouldStopWaitingProgress(output) {
   return false;
 }
 
+const validDoubaoEfforts = new Set(['none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max']);
+const validDoubaoPermissions = new Set(['ask_always', 'ask_risky', 'always_allow']);
+
+async function readLocalDoubaoMode(cfgFile) {
+  try {
+    const raw = JSON.parse(await readFile(join(dirname(cfgFile), 'doubao-mode.json'), 'utf8'));
+    if (raw?.mode === 'cli' || raw?.mode === 'web') return raw.mode;
+  } catch { /* 默认 web */ }
+  return 'web';
+}
+
 export async function sendMessage(input, { env = process.env, home = homedir(), retryDelaysMs = [300, 1000], pollIntervalMs = 3000 } = {}) {
   if (!targetAgent) throw new Error('请保留 claude-notify、codex-notify、agy-notify、hermes-notify、grok-notify 或 doubao-notify 的 Skill 目录名');
   const resolving = input?.resolve === true;
@@ -171,17 +182,35 @@ export async function sendMessage(input, { env = process.env, home = homedir(), 
     throw new Error('必须提供稳定的 request_id');
   const progress = input.progress === true;
   const query = input.status === true || progress;
+  const cfgFile = configPath(env, home);
+  const doubaoMode = targetAgent === 'doubao' ? await readLocalDoubaoMode(cfgFile) : 'web';
   if (input.wait !== undefined && !progress)
     throw new Error('--wait 仅支持与 --progress 一起使用');
-  if (input.wait !== undefined && targetAgent === 'doubao')
+  if (input.wait !== undefined && targetAgent === 'doubao' && doubaoMode !== 'cli')
     throw new Error('doubao-notify 暂不支持 --wait，请直接使用 --progress 查询');
-  const waitSeconds = progress && targetAgent !== 'doubao' ? parseWaitSeconds(input.wait) : 0;
+  const waitSeconds = progress && (targetAgent !== 'doubao' || doubaoMode === 'cli') ? parseWaitSeconds(input.wait) : 0;
   if (input.deep_think !== undefined && typeof input.deep_think !== 'boolean')
     throw new Error('deep_think 必须为布尔值');
   if (input.deep_think === true && targetAgent !== 'doubao')
     throw new Error('仅 doubao-notify 支持 --deep-think 深度思考开关');
   if ((query || resolving) && input.deep_think !== undefined)
     throw new Error('查询不接受 --deep-think 参数');
+  const hasDoubaoCliOpts =
+    input.cwd !== undefined ||
+    input.model !== undefined ||
+    input.effort !== undefined ||
+    input.permission_mode !== undefined ||
+    input.attach_dsh_notify !== undefined;
+  if (hasDoubaoCliOpts && targetAgent !== 'doubao')
+    throw new Error('仅 doubao-notify（本地 CLI 模式）支持 --cwd / --model / --effort / --permission-mode / --attach-dsh-notify');
+  if ((query || resolving) && hasDoubaoCliOpts)
+    throw new Error('查询不接受 --cwd / --model / --effort / --permission-mode 参数');
+  if (input.effort !== undefined && !validDoubaoEfforts.has(input.effort))
+    throw new Error(`effort 必须为 ${[...validDoubaoEfforts].join(' / ')} 之一`);
+  if (input.permission_mode !== undefined && !validDoubaoPermissions.has(input.permission_mode))
+    throw new Error('permission_mode 必须为 ask_always、ask_risky 或 always_allow');
+  if (input.attach_dsh_notify !== undefined && typeof input.attach_dsh_notify !== 'boolean')
+    throw new Error('attach_dsh_notify 必须为布尔值');
   if (!query && !resolving && (!isValidSessionId(targetAgent, input.external_session_id)
     || typeof input.content !== 'string' || !input.content.trim() || input.content.length > 2000))
     throw new Error(targetAgent === 'doubao'
@@ -204,7 +233,7 @@ export async function sendMessage(input, { env = process.env, home = homedir(), 
     throw new Error(`正文加来源信息超过 2000 个 UTF-16 码元（当前 ${content.length}，正文 ${input.content.length}，来源 ${sourceLen}，扣除来源后正文最多 ${maxBodyLen} 码元）；请缩短正文或发送摘要与文件路径，未发送`);
   }
   let config;
-  try { config = JSON.parse(await readFile(configPath(env, home), 'utf8')); }
+  try { config = JSON.parse(await readFile(cfgFile, 'utf8')); }
   catch { throw new Error('未找到有效的本机配置，请在 DSH 前置安装接入生成凭证；自定义位置使用 DSH_AGENT_RELAY_CONFIG'); }
   let endpoint;
   try {
@@ -218,16 +247,23 @@ export async function sendMessage(input, { env = process.env, home = homedir(), 
   const body = resolving ? { agent: targetAgent, session_name: input.session_name } : query ? { request_id: input.request_id } : {
     agent: targetAgent, external_session_id: input.external_session_id, request_id: input.request_id, content,
     ...(input.deep_think === true ? { deep_think: true } : {}),
+    ...(input.cwd ? { cwd: input.cwd } : {}),
+    ...(input.model ? { model: input.model } : {}),
+    ...(input.effort ? { effort: input.effort } : {}),
+    ...(input.permission_mode ? { permission_mode: input.permission_mode } : {}),
+    ...(input.attach_dsh_notify === true ? { attach_dsh_notify: true } : {}),
   };
   const requestTimeoutMs = progress
     ? 30000
     : (query || resolving)
       ? 15000
-      : (targetAgent === 'hermes' || targetAgent === 'grok' || targetAgent === 'doubao')
-        ? 90000
-        : targetAgent === 'agy'
-          ? 45000
-          : 30000;
+      : targetAgent === 'doubao' && doubaoMode === 'cli'
+        ? 190000
+        : (targetAgent === 'hermes' || targetAgent === 'grok' || targetAgent === 'doubao')
+          ? 90000
+          : targetAgent === 'agy'
+            ? 45000
+            : 30000;
   async function requestOnce() {
     let response;
     let recoveredFromTimeout = false;
@@ -353,7 +389,20 @@ if (process.argv[1] && (import.meta.url === pathToFileURL(resolve(process.argv[1
   || import.meta.url === pathToFileURL(realpathSync(process.argv[1])).href)) {
   try {
     const input = {};
-    const allowed = new Set(['external-session-id', 'request-id', 'content', 'content-file', 'session-name', 'source-agent', 'source-session-id', 'wait']);
+    const allowed = new Set([
+      'external-session-id',
+      'request-id',
+      'content',
+      'content-file',
+      'session-name',
+      'source-agent',
+      'source-session-id',
+      'wait',
+      'cwd',
+      'model',
+      'effort',
+      'permission-mode',
+    ]);
     const seen = new Set();
     const args = process.argv.slice(2);
     for (let i = 0; i < args.length; i++) {
@@ -365,6 +414,7 @@ if (process.argv[1] && (import.meta.url === pathToFileURL(resolve(process.argv[1
       if (key === 'resolve') { input.resolve = true; continue; }
       if (key === 'omit-source') { input.omit_source = true; continue; }
       if (key === 'deep-think') { input.deep_think = true; continue; }
+      if (key === 'attach-dsh-notify') { input.attach_dsh_notify = true; continue; }
       if (key === 'stdin') { input.stdin = true; continue; }
       if (!allowed.has(key) || args[i + 1] === undefined) throw new Error('参数无效：发送需 --external-session-id、--request-id 和正文（--stdin、--content 或 --content-file）；查询用 --status --request-id');
       input[key.replaceAll('-', '_')] = args[++i];

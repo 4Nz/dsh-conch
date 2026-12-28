@@ -23,6 +23,7 @@ export function renderCreateDrawer(ctx: {
   targets: any[];
   candidateLoading: boolean;
   candidateError: string;
+  doubaoCliEnabled?: boolean;
   busy: boolean;
   onClose: () => void;
   onSubmit: (event: Event) => void;
@@ -43,6 +44,7 @@ export function renderCreateDrawer(ctx: {
     targets,
     candidateLoading,
     candidateError,
+    doubaoCliEnabled = false,
     busy,
     onClose,
     onSubmit,
@@ -66,7 +68,14 @@ export function renderCreateDrawer(ctx: {
         ["agy", "Antigravity"],
         ["hermes", "Hermes"],
         ["grok", "Grok"],
+        ...(doubaoCliEnabled ? ([["doubao", "豆包 (CLI)"]] as [string, string][]) : []),
       ]),
+      agent === "doubao" &&
+        h(
+          "div",
+          { className: "notice muted small" },
+          "选择豆包本地 CLI 发现的跨端会话进行订阅。订阅通过 doubao --export 构造合成游标轮询历史，不接管原会话。",
+        ),
       agent === "codex" &&
         h(
           "div",
