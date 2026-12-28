@@ -54,7 +54,7 @@ export function registerTools(
       name: "relay_create_session",
       endpoint: "create_session",
       description:
-        "新建 Relay 专用后台会话（Codex / Grok，须传绝对工作目录）；Codex 专用会话勿同时在桌面/CLI 接管。",
+        "新建 Relay 专用后台会话（Codex / Hermes / Grok，须传绝对工作目录）；Codex 专用会话勿同时在桌面/CLI 接管。",
       parameters: { agent, cwd: { type: "string", required: true } },
     },
     {

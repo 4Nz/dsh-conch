@@ -1,4 +1,6 @@
+import { realpath, stat } from "node:fs/promises";
 import { homedir } from "node:os";
+import { isAbsolute } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { AdapterError } from "../types.js";
 import type {
@@ -25,12 +27,76 @@ import {
   listHermesSessions,
   parseHermesCursorId,
   readHermesTranscript,
+  type HermesLaunchRequest,
 } from "./store.js";
 
 const HEADLESS_NOTE =
   "Hermes 采用无头 CLI 续接模式，无需打开桌面端或终端会话；历史记录读取不代表进程实时状态";
 const ENCRYPTED_NOTE =
   "检测到 Hermes 会话内容已开启静态加密，只读模式无法解析明文内容";
+const CREATE_SESSION_PROMPT =
+  "这是一条用于初始化新 Hermes 会话的空载握手消息。请勿调用任何工具，直接简短回复“就绪”即可，等待后续正式指令。";
+const OPTIONAL_RESUME_FLAGS = ["--accept-hooks", "--pass-session-id"] as const;
+const RESUME_POLICY_MISMATCH_PATTERN =
+  /Resume retains gateway session policy|creation overrides are unsupported on resume|differs? from this session's launch/i;
+const SESSION_READ_ONLY_PATTERN =
+  /\b(?:cron_)?session_read_only\b|can be read but not continued/i;
+const SESSION_READ_ONLY_REASON =
+  "该 Hermes 会话为只读历史会话（已结束、过期或归属其他平台路由，Hermes 返回 session_read_only），无法继续续写；请改用新建 Hermes 会话（relay_create_session）或选择其他可续接会话。";
+const SESSION_EXPIRED_REASON =
+  "该 Hermes 会话已过期并结束（只读历史会话），无法继续续写；请改用新建 Hermes 会话（relay_create_session）或选择其他可续接会话。";
+
+function buildResumeArgs(
+  sessionId: string,
+  launchRequest: HermesLaunchRequest | null,
+): string[] {
+  const args = ["chat", "-Q", "--query-file", "-", "--resume", sessionId];
+  if (launchRequest?.accept_hooks === true) {
+    args.push("--accept-hooks");
+  }
+  if (launchRequest?.pass_session_id === true) {
+    args.push("--pass-session-id");
+  }
+  return args;
+}
+
+function stripConflictingResumeFlags(
+  args: string[],
+  errorText: string,
+): string[] | null {
+  const present = OPTIONAL_RESUME_FLAGS.filter((flag) => args.includes(flag));
+  if (present.length === 0) return null;
+  const mentioned = present.filter((flag) => errorText.includes(flag));
+  const toRemove = new Set<string>(mentioned.length > 0 ? mentioned : present);
+  const next = args.filter((arg) => !toRemove.has(arg));
+  return next.length < args.length ? next : null;
+}
+
+function extractSessionIdFromText(
+  raw: string,
+  pattern: RegExp,
+): string | null {
+  let matched: string | null = null;
+  for (const line of raw.split(/\r?\n/)) {
+    const match = line.trim().match(pattern);
+    const candidate = match?.[1]?.trim();
+    if (candidate && HERMES_SESSION_ID_PATTERN.test(candidate)) {
+      matched = candidate;
+    }
+  }
+  return matched;
+}
+
+function extractCreatedSessionId(stderr: string, stdout: string): string | null {
+  const exitPattern = /^session_id:\s*([A-Za-z0-9][A-Za-z0-9_-]{5,127})$/i;
+  const startPattern = /^Session:\s*([A-Za-z0-9][A-Za-z0-9_-]{5,127})$/;
+  return (
+    extractSessionIdFromText(stderr, exitPattern) ??
+    extractSessionIdFromText(stdout, exitPattern) ??
+    extractSessionIdFromText(stderr, startPattern) ??
+    extractSessionIdFromText(stdout, startPattern)
+  );
+}
 
 export interface HermesAdapterOptions {
   homeDir?: string;
@@ -40,6 +106,7 @@ export interface HermesAdapterOptions {
   runner?: ClaudeRunner;
   existsFile?: (path: string) => boolean;
   acceptTimeoutMs?: number;
+  createTimeoutMs?: number;
   pollIntervalMs?: number;
 }
 
@@ -70,6 +137,7 @@ export function createHermesAdapter(
       return { command: resolved.command, args: resolved.args };
     });
   const acceptTimeoutMs = options.acceptTimeoutMs ?? 120_000;
+  const createTimeoutMs = options.createTimeoutMs ?? acceptTimeoutMs;
   const pollIntervalMs = options.pollIntervalMs ?? 500;
   // 串行写队列：避免多个无头 hermes chat 子进程同时写 state.db 触发 SQLite 锁竞争。
   let writeChain: Promise<unknown> = Promise.resolve();
@@ -117,6 +185,9 @@ export function createHermesAdapter(
     if (transcript.session.archived || transcript.session.hidden) {
       return { status: "rejected", reason: "外部会话已归档或已隐藏" };
     }
+    if (transcript.session.expiryFinalized) {
+      return { status: "rejected", reason: SESSION_EXPIRED_REASON };
+    }
     const perm = cliPermission();
     if (!perm.send_allowed) {
       return { status: "rejected", reason: perm.send_reason ?? "Hermes CLI 不可用" };
@@ -140,100 +211,152 @@ export function createHermesAdapter(
         resolveSend(result);
       };
 
-      void enqueueWrite(async () => {
-        try {
-          const cliArgs = [
-            "chat",
-            "-Q",
-            "--query-file",
-            "-",
-            "--resume",
-            sessionId,
-            "--accept-hooks",
-            "--pass-session-id",
-          ];
-          const child = run(cliArgs, {
-            cwd: transcript.session.cwd ?? undefined,
-            input: text,
-          }).then(
-            (result) => ({ result }),
-            (error: unknown) => ({
-              error: error instanceof Error ? error.message : String(error),
-            }),
-          );
+      async function runResumeAttempt(
+        cliArgs: string[],
+      ): Promise<
+        | { outcome: "done"; result: SendResult }
+        | { outcome: "retry"; nextArgs: string[] }
+      > {
+        const child = run(cliArgs, {
+          cwd: transcript!.session.cwd ?? undefined,
+          input: text,
+        }).then(
+          (result) => ({ result }),
+          (error: unknown) => ({
+            error: error instanceof Error ? error.message : String(error),
+          }),
+        );
 
-          const state: { exited: Awaited<typeof child> | null } = { exited: null };
-          void child.then((res) => {
-            state.exited = res;
-          });
+        const state: { exited: Awaited<typeof child> | null } = { exited: null };
+        void child.then((res) => {
+          state.exited = res;
+        });
 
-          const deadline = Date.now() + acceptTimeoutMs;
-          while (!settled) {
-            const latest = (() => {
+        let attemptResult: SendResult | null = null;
+        let retryArgs: string[] | null = null;
+        const deadline = Date.now() + acceptTimeoutMs;
+
+        while (!attemptResult && !retryArgs) {
+          const latest = (() => {
+            try {
+              return readHermesTranscript(dbPath, sessionId);
+            } catch {
+              return null;
+            }
+          })();
+          const ref = latest ? hermesFindPrompt(latest, baselineId, text) : null;
+          if (ref) {
+            attemptResult = { status: "sent", external_ref: ref };
+            done(attemptResult);
+            break;
+          }
+          if (state.exited) {
+            const afterExit = (() => {
               try {
                 return readHermesTranscript(dbPath, sessionId);
               } catch {
                 return null;
               }
             })();
-            const ref = latest ? hermesFindPrompt(latest, baselineId, text) : null;
-            if (ref) {
-              done({ status: "sent", external_ref: ref });
+            const finalRef = afterExit
+              ? hermesFindPrompt(afterExit, baselineId, text)
+              : null;
+            if (finalRef) {
+              attemptResult = { status: "sent", external_ref: finalRef };
+              done(attemptResult);
               break;
             }
-            if (state.exited) {
-              const afterExit = (() => {
-                try {
-                  return readHermesTranscript(dbPath, sessionId);
-                } catch {
-                  return null;
-                }
-              })();
-              const finalRef = afterExit
-                ? hermesFindPrompt(afterExit, baselineId, text)
-                : null;
-              if (finalRef) {
-                done({ status: "sent", external_ref: finalRef });
-                break;
-              }
-              if ("error" in state.exited) {
-                done({
-                  status: "failed",
-                  error: `无法执行 hermes：${state.exited.error}`,
-                });
-                break;
-              }
-              const { code, stdout, stderr, timedOut } = state.exited.result;
-              if (timedOut) {
-                done({
-                  status: "unknown",
-                  error: "Hermes 无头续接执行超时，结果未知，请核对原会话",
-                });
-                break;
-              }
-              if (code !== 0) {
-                const errText = (stderr.trim() || stdout.trim() || `退出码 ${code}`).slice(
-                  0,
-                  500,
-                );
-                done({ status: "failed", error: errText });
-                break;
-              }
-              done({ status: "sent", external_ref: `hermes-after:${baselineId}` });
+            if ("error" in state.exited) {
+              attemptResult = {
+                status: "failed",
+                error: `无法执行 hermes：${state.exited.error}`,
+              };
               break;
             }
-            if (Date.now() >= deadline) {
-              done({
+            const { code, stdout, stderr, timedOut } = state.exited.result;
+            if (timedOut) {
+              attemptResult = {
                 status: "unknown",
-                error: "等待消息写入 Hermes 会话记录超时，结果未知，请核对原会话",
-              });
+                error: "Hermes 无头续接执行超时，结果未知，请核对原会话",
+              };
               break;
             }
-            await sleep(pollIntervalMs);
+            if (code !== 0) {
+              const combined = [stderr.trim(), stdout.trim()]
+                .filter(Boolean)
+                .join("\n");
+              if (RESUME_POLICY_MISMATCH_PATTERN.test(combined)) {
+                const stripped = stripConflictingResumeFlags(cliArgs, combined);
+                if (stripped) {
+                  retryArgs = stripped;
+                  break;
+                }
+              }
+              if (SESSION_READ_ONLY_PATTERN.test(combined)) {
+                attemptResult = {
+                  status: "rejected",
+                  reason: SESSION_READ_ONLY_REASON,
+                };
+                break;
+              }
+              const errText = (
+                stderr.trim() ||
+                stdout.trim() ||
+                `退出码 ${code}`
+              ).slice(0, 500);
+              attemptResult = { status: "failed", error: errText };
+              break;
+            }
+            attemptResult = {
+              status: "sent",
+              external_ref: `hermes-after:${baselineId}`,
+            };
+            done(attemptResult);
+            break;
           }
+          if (Date.now() >= deadline) {
+            attemptResult = {
+              status: "unknown",
+              error: "等待消息写入 Hermes 会话记录超时，结果未知，请核对原会话",
+            };
+            done(attemptResult);
+            break;
+          }
+          await sleep(pollIntervalMs);
+        }
 
-          // 保持队列占位直到子进程完全退出，确保下一条写请求不与当前进程竞争 state.db。
-          await child;
+        // 保持队列占位直到子进程完全退出，确保下一条写请求不与当前进程竞争 state.db。
+        await child;
+
+        if (retryArgs) return { outcome: "retry", nextArgs: retryArgs };
+        return {
+          outcome: "done",
+          result: attemptResult ?? {
+            status: "unknown",
+            error: "Hermes 无头续接结果未确认，请核对原会话",
+          },
+        };
+      }
+
+      void enqueueWrite(async () => {
+        try {
+          let currentArgs = buildResumeArgs(sessionId, transcript.launchRequest);
+          for (
+            let attempt = 0;
+            attempt <= OPTIONAL_RESUME_FLAGS.length;
+            attempt += 1
+          ) {
+            const outcome = await runResumeAttempt(currentArgs);
+            if (outcome.outcome === "done") {
+              done(outcome.result);
+              break;
+            }
+            currentArgs = outcome.nextArgs;
+          }
+          done({
+            status: "failed",
+            error: "Hermes 无头续接参数校验重试次数已达上限",
+          });
         } finally {
           activeWrites.delete(sessionId);
         }
@@ -248,8 +371,92 @@ export function createHermesAdapter(
       snapshot: true,
       sendMessage: true,
       runPrompt: false,
+      createSession: true,
       receiveProbe: true,
     }),
+
+    async createSession({ cwd }): Promise<SessionInfo> {
+      if (typeof cwd !== "string" || !cwd.trim() || !isAbsolute(cwd.trim())) {
+        throw new AdapterError("invalid_input", "工作目录必须为绝对路径");
+      }
+      let directory: string;
+      try {
+        directory = await realpath(cwd.trim());
+        if (!(await stat(directory)).isDirectory()) {
+          throw new Error("not directory");
+        }
+      } catch {
+        throw new AdapterError("invalid_input", "工作目录不存在或不可访问");
+      }
+      const perm = cliPermission();
+      if (!perm.send_allowed) {
+        throw new AdapterError(
+          "unavailable",
+          perm.send_reason ?? "未检测到可用的 hermes CLI，无法新建会话",
+        );
+      }
+      const cliArgs = [
+        "chat",
+        "-Q",
+        "--query-file",
+        "-",
+        "--in",
+        directory,
+        "--accept-hooks",
+        "--pass-session-id",
+      ];
+      const result = await enqueueWrite(() =>
+        run(cliArgs, {
+          cwd: directory,
+          input: CREATE_SESSION_PROMPT,
+          timeoutMs: createTimeoutMs,
+        }),
+      ).catch((error: unknown) => {
+        const detail = error instanceof Error ? error.message : String(error);
+        throw new AdapterError("unavailable", `无法执行 hermes 新建会话：${detail}`);
+      });
+
+      if (result.timedOut) {
+        throw new AdapterError(
+          "unavailable",
+          "Hermes 新建会话超时，请先检查会话列表，不自动重试",
+        );
+      }
+      if (result.code !== 0) {
+        const errText = (
+          result.stderr.trim() ||
+          result.stdout.trim() ||
+          `退出码 ${result.code}`
+        ).slice(0, 500);
+        throw new AdapterError("unavailable", `Hermes 新建会话失败：${errText}`);
+      }
+
+      const sessionId = extractCreatedSessionId(result.stderr, result.stdout);
+      if (!sessionId) {
+        throw new AdapterError(
+          "parse_error",
+          "Hermes 新建会话已退出，但未能从输出中解析出 session_id，请检查会话列表",
+        );
+      }
+
+      const transcript = (() => {
+        try {
+          return readHermesTranscript(dbPath, sessionId);
+        } catch {
+          return null;
+        }
+      })();
+
+      return {
+        id: sessionId,
+        title: transcript?.session.title ?? null,
+        cwd: transcript?.session.cwd ?? directory,
+        last_activity_at: transcript?.lastActivityAt ?? Date.now(),
+        runtime: "unknown",
+        held: false,
+        send_allowed: true,
+      };
+    },
 
     async probeReceive(sessionId): Promise<ReceiveProbeResult> {
       checkId(sessionId);
@@ -268,6 +475,15 @@ export function createHermesAdapter(
           status: "unready",
           method: "hermes_cli_probe",
           reason: "外部会话已归档或已隐藏",
+          checked_at: checkedAt,
+        };
+      }
+      if (transcript.session.expiryFinalized) {
+        return {
+          status: "unready",
+          method: "hermes_cli_probe",
+          reason: "该 Hermes 会话已过期并结束（只读历史会话），无法继续续写",
+          hint: "请改用新建 Hermes 会话（relay_create_session）或选择其他可续接会话",
           checked_at: checkedAt,
         };
       }
@@ -307,16 +523,24 @@ export function createHermesAdapter(
     async listSessions({ limit = 50 } = {}): Promise<SessionInfo[]> {
       const perm = cliPermission();
       const rows = listHermesSessions(dbPath, limit);
-      return rows.map((row) => ({
-        id: row.id,
-        title: row.title,
-        cwd: row.cwd,
-        last_activity_at: row.lastActivityAt,
-        runtime: activeWrites.has(row.id) ? "busy" : "unknown",
-        held: false,
-        send_allowed: perm.send_allowed,
-        ...(perm.send_reason ? { send_reason: perm.send_reason } : {}),
-      }));
+      return rows.map((row) => {
+        const sendAllowed = perm.send_allowed && !row.expiryFinalized;
+        const sendReason = !perm.send_allowed
+          ? perm.send_reason
+          : row.expiryFinalized
+            ? SESSION_EXPIRED_REASON
+            : undefined;
+        return {
+          id: row.id,
+          title: row.title,
+          cwd: row.cwd,
+          last_activity_at: row.lastActivityAt,
+          runtime: activeWrites.has(row.id) ? "busy" : "unknown",
+          held: false,
+          send_allowed: sendAllowed,
+          ...(sendReason ? { send_reason: sendReason } : {}),
+        };
+      });
     },
 
     async snapshot(
@@ -359,6 +583,13 @@ export function createHermesAdapter(
           ? Math.max(0, Math.floor((observedAt - transcript.lastActivityAt) / 1000))
           : null;
 
+      const sendAllowed = perm.send_allowed && !transcript.session.expiryFinalized;
+      const sendReason = !perm.send_allowed
+        ? perm.send_reason
+        : transcript.session.expiryFinalized
+          ? SESSION_EXPIRED_REASON
+          : undefined;
+
       return {
         ...(incrementalEvents !== undefined ? { events: incrementalEvents } : {}),
         closed: false,
@@ -378,8 +609,8 @@ export function createHermesAdapter(
         },
         observed_at: observedAt,
         last_activity_age_seconds: lastActivityAgeSeconds,
-        send_allowed: perm.send_allowed,
-        ...(perm.send_reason ? { send_reason: perm.send_reason } : {}),
+        send_allowed: sendAllowed,
+        ...(sendReason ? { send_reason: sendReason } : {}),
         check_error: null,
         finished_turn: transcript.encrypted
           ? null
