@@ -10,6 +10,8 @@ import { createChannelRoutes, CHANNEL_POLL_PATH, CHANNEL_ACK_PATH } from "../../
 const S1 = "11111111-2222-3333-4444-555555555555";
 const S2 = "66666666-7777-8888-9999-000000000000";
 
+const noProcessArgs = async () => null;
+
 function fixture(t, agents) {
   const dataDir = mkdtempSync(join(tmpdir(), "relay-channel-"));
   const store = openRelayStore({ dataDir });
@@ -18,6 +20,7 @@ function fixture(t, agents) {
   const channel = createClaudeChannelService({
     store,
     listAgents: async () => state.agents,
+    readProcessArgs: noProcessArgs,
     now: () => clock.now,
     onlineMs: 60_000,
     ackTimeoutMs: 600_000,
@@ -167,6 +170,7 @@ test("无排队消息时 poll 与 tick 不空转调用 listAgents", async (t) =>
       listCalls++;
       return [{ pid: 10, sessionId: S1, status: "idle" }];
     },
+    readProcessArgs: noProcessArgs,
   });
   t.after(() => {
     channel.dispose();
@@ -189,6 +193,7 @@ test("ack 时会话仍忙，回落 idle 后由 ack 跟进检查迅速推出下�
       freshCalls.push(Boolean(options?.fresh));
       return state.agents;
     },
+    readProcessArgs: noProcessArgs,
     ackFollowUpDelaysMs: [30, 80],
   });
   t.after(() => {
@@ -224,6 +229,7 @@ test("watchSession 在存在队列时挂载，文件变更立即唤醒推送并�
   const channel = createClaudeChannelService({
     store,
     listAgents: async () => state.agents,
+    readProcessArgs: noProcessArgs,
     watchSession: (sessionId, onChange) => {
       watched.set(sessionId, onChange);
       return () => {
@@ -260,6 +266,7 @@ test("队头未调 ack 但只读记录已显示本轮结束且会话空闲时，
   const channel = createClaudeChannelService({
     store,
     listAgents: async () => [{ pid: 10, sessionId: S1, status: "idle" }],
+    readProcessArgs: noProcessArgs,
     inspectMessage: async () => ({ status: progressStatus, reply: "已处理" }),
     now: () => clock.now,
     idleInspectGraceMs: 2_000,
@@ -298,6 +305,7 @@ test("推送后会话持续空闲且长期未写入记录，提前转 unknown �
   const channel = createClaudeChannelService({
     store,
     listAgents: async () => [{ pid: 10, sessionId: S1, status: "idle" }],
+    readProcessArgs: noProcessArgs,
     inspectMessage: async () => ({ status: "not_observed", reply: null }),
     now: () => clock.now,
     ackTimeoutMs: 30 * 60_000,
@@ -332,6 +340,7 @@ test("start 在队列等待忙转闲期间使用自适应快轮询", async (t) =
   const channel = createClaudeChannelService({
     store,
     listAgents: async () => state.agents,
+    readProcessArgs: noProcessArgs,
     fastPollIntervalMs: 50,
   });
   const stop = channel.start(5_000);
@@ -368,6 +377,7 @@ test("/clear 切换会话发生在缓存窗口或异步进度核查期间时，�
   const channel1 = createClaudeChannelService({
     store,
     listAgents,
+    readProcessArgs: noProcessArgs,
     now: () => clock.now,
   });
   t.after(() => {
@@ -385,6 +395,7 @@ test("/clear 切换会话发生在缓存窗口或异步进度核查期间时，�
   const channel2 = createClaudeChannelService({
     store,
     listAgents,
+    readProcessArgs: noProcessArgs,
     now: () => clock.now,
     idleInspectGraceMs: 0,
     inspectMessage: async () => {
@@ -431,7 +442,7 @@ test("终端在 listAgents 缓存窗口内退出时，accept 强制实时刷新�
     5_000,
     { cacheMs: 1_000, now: () => clock.now },
   );
-  const channel = createClaudeChannelService({ store, listAgents, now: () => clock.now });
+  const channel = createClaudeChannelService({ store, listAgents, readProcessArgs: noProcessArgs, now: () => clock.now });
   t.after(() => {
     channel.dispose();
     store.close();
@@ -498,7 +509,7 @@ test("listAgents 缓存中残留旧 PID 时，有队列投递直接拉取实时�
   assert.equal((await listAgents())[0].pid, 99);
   // 缓存窗口内真实进程已切换为有效的新 PID 100（与登记 PID 10 不同，走兜底匹配）
   liveAgents = [{ pid: 100, sessionId: S1, status: "idle" }];
-  const channel = createClaudeChannelService({ store, listAgents, now: () => clock.now });
+  const channel = createClaudeChannelService({ store, listAgents, readProcessArgs: noProcessArgs, now: () => clock.now });
   t.after(() => {
     channel.dispose();
     store.close();

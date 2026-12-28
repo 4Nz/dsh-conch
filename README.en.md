@@ -88,7 +88,7 @@ Send investigation results or additional instructions directly from DSH back to 
 ### 1. Requirements and installation
 
 - **Runtime:** Node.js 24 or later; DSH and local agents (Claude Code / Codex / Antigravity / Hermes) run on the same machine under the same user account.
-- **Compatibility:** Declared DSH range `>=0.2.0 <0.4.0` (compatible with DSH Desktop and Web `0.2.x` / `0.3.x`, tested and adapted through Desktop `0.3.0-rc.4`). Full real-host acceptance across all versions and OSes is ongoing; verify on a dedicated profile first.
+- **Compatibility:** Declared DSH range `>=0.2.0 <0.5.0` (compatible with DSH Desktop and Web `0.2.x` / `0.3.x` / `0.4.x`, tested and adapted through Desktop `0.4.0-rc.1`). Full real-host acceptance across all versions and OSes is ongoing; verify on a dedicated profile first.
 - **Install plugin:** Search and install **`@nz_in_dva/dsh-conch`** (DSH Conch) directly from the DSH plugin market, or install and enable the prebuilt `.tgz` package via DSH's plugin manager, then restart DSH.
 - **Install DSH skill:** Install the bundled `dsh-agent-relay` skill into the project used by DSH. See the [installation, skill configuration, and upgrade guide](docs/operations/T0-T1-T3-T7-plugin-release.md) (in Chinese) for full details.
 

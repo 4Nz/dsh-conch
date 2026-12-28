@@ -1,5 +1,13 @@
 # 变更记录
 
+## 0.4.4 - 2026-12-28
+
+- **DSH `0.4.x`（含桌面端 `0.4.0-rc.1`）兼容适配**：
+  - 将 `engines.dsh` 放宽至 `>=0.2.0 <0.5.0`，同步扩展 `peerDependencies` 中 `@deepseek-ai/dsh-home-paths` 与 `@deepseek-ai/dsh-tools` 的版本范围至覆盖 `<0.5.0` 并包含 `^0.4.0-rc.1`，消除 DSH `0.4.0-rc.1` 下的 `pnpm` peer 告警并兼容未来 `0.4.0` 正式版及 `0.4.x` 系列。
+  - 开发依赖同步更新至 `@deepseek-ai/dsh-home-paths@0.4.0-rc.1`、`@deepseek-ai/dsh-tools@0.4.0-rc.1` 与 `@deepseek-ai/cordis@^4.3.0`。
+  - 清理 `package.json` 的 `dsh.client.inject` 中已不再使用的冗余声明 `@deepseek-ai/dsh-client-ui-settings`。
+  - 同步更新中英文 README、发布与升级说明及发布校验回归测试。
+
 ## 0.4.3 - 2026-12-22
 
 - **主动只读进度查询、滞留诊断与 `--progress --wait` 轮询（合入 #58）**：
