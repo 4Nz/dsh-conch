@@ -61,12 +61,14 @@ test("发布检查阻止将 @deepseek-ai/dsh-* 放入 dependencies 或锁死单�
     assert.throws(() => validatePackage(pkg, files.filter((f) => f !== missing)), /缺少/);
   }
 });
-test("package.json 声明同时兼容 DSH 0.2.x 与 0.3.x（含 0.3.0-rc.2）", () => {
+test("package.json 声明同时兼容 DSH 0.2.x、0.3.x 与 0.4.x（含 0.4.0-rc.1）", () => {
   const manifest = JSON.parse(readFileSync(new URL("../../package.json", import.meta.url), "utf8"));
-  assert.equal(manifest.engines?.dsh, ">=0.2.0 <0.4.0");
+  assert.equal(manifest.engines?.dsh, ">=0.2.0 <0.5.0");
   for (const peer of ["@deepseek-ai/dsh-home-paths", "@deepseek-ai/dsh-tools"]) {
     const range = manifest.peerDependencies?.[peer] ?? "";
-    assert.match(range, />=0\.2\.0 <0\.4\.0/);
+    assert.match(range, />=0\.2\.0 <0\.5\.0/);
     assert.match(range, /\^0\.3\.0-rc\.1/);
+    assert.match(range, /\^0\.4\.0-rc\.1/);
   }
+  assert.ok(!(manifest.dsh?.client?.inject ?? []).includes("@deepseek-ai/dsh-client-ui-settings"));
 });
