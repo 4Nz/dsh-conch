@@ -1,6 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, mkdirSync, realpathSync, rmSync } from "node:fs";
+import { mkdtempSync, mkdirSync, rmSync } from "node:fs";
+import { realpath } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
@@ -552,7 +553,7 @@ test("HermesAdapter：createSession 新建无头会话解析 session_id 并支�
   const dbPath = join(dir, "state.db");
   const cwd = join(dir, "project");
   mkdirSync(cwd, { recursive: true });
-  const resolvedCwd = realpathSync(cwd);
+  const resolvedCwd = await realpath(cwd);
   createHermesStateDb(dbPath);
 
   const calls = [];
