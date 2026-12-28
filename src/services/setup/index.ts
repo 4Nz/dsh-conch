@@ -12,6 +12,10 @@ import {
   resolveHermesCommand,
   resolveHermesSkillsDir,
 } from "../../adapters/hermes/paths.js";
+import {
+  resolveGrokCommand,
+  resolveGrokSkillsDir,
+} from "../../adapters/grok/paths.js";
 import { INSTRUCTIONS } from "../../channel/server.js";
 import { PLUGIN_VERSION } from "../../version.js";
 import { createNpmCodexInstaller } from "../codex-cli-setup.js";
@@ -19,6 +23,7 @@ import { needsElectronRunAsNode, resolveNodeExecutable } from "../node-runtime.j
 import { createAgySetupProvider } from "./agy.js";
 import { createClaudeSetupProvider } from "./claude.js";
 import { createCodexSetupProvider } from "./codex.js";
+import { createGrokSetupProvider } from "./grok.js";
 import { createHermesSetupProvider } from "./hermes.js";
 import { createSetupCommon } from "./common.js";
 import { agySidecarConfigText, aliasesRuleText, ruleText, shellBlock } from "./templates.js";
@@ -71,11 +76,12 @@ export function createSetupService({
   probePowerShell,
   agyRunner,
   hermesRunner,
+  grokRunner,
   agyBridge,
   agyBridgeCredentials,
   pushServerStatus,
   doubaoStatus,
-  supportedNotifyAgents = () => ["claude", "codex", "agy", "hermes", "doubao"],
+  supportedNotifyAgents = () => ["claude", "codex", "agy", "hermes", "grok", "doubao"],
   agentAliases,
   homeDir = homedir(),
   env = process.env,
@@ -116,6 +122,12 @@ export function createSetupService({
     platform,
     existsFile,
   });
+  const grokSkills = resolveGrokSkillsDir({
+    env,
+    homeDir,
+    platform,
+    existsFile,
+  });
   const relayPort = Number(env.DSH_AGENT_RELAY_PORT ?? 37421);
   // 未注入独立 agy 桥接凭证服务时回退复用 channelCredentials，保持旧单测零配置兼容。
   const bridgeCreds = agyBridgeCredentials ?? channelCredentials;
@@ -145,6 +157,19 @@ export function createSetupService({
       });
       return { command: cmd.command, args: cmd.args };
     });
+  const resolvedGrokRunner =
+    grokRunner ??
+    createResolvedRunner((args) => {
+      const cmd = resolveGrokCommand({
+        cliArgs: args,
+        env,
+        homeDir,
+        platform,
+        nodePath: resolvedNodePath,
+        existsFile,
+      });
+      return { command: cmd.command, args: cmd.args };
+    });
 
   const skillTarget: Partial<Record<Agent, string>> = {
     claude: join(claudeDir, "skills", NOTIFICATION_SKILL, "SKILL.md"),
@@ -156,6 +181,7 @@ export function createSetupService({
     ),
     agy: join(agySkills, NOTIFICATION_SKILL, "SKILL.md"),
     hermes: join(hermesSkills, NOTIFICATION_SKILL, "SKILL.md"),
+    grok: join(grokSkills, NOTIFICATION_SKILL, "SKILL.md"),
   };
 
   const common = createSetupCommon({
@@ -218,6 +244,16 @@ export function createSetupService({
   const hermesProvider = createHermesSetupProvider({
     common,
     hermesRunner: resolvedHermesRunner,
+    homeDir,
+    env,
+    platform,
+    existsFile,
+    log,
+  });
+
+  const grokProvider = createGrokSetupProvider({
+    common,
+    grokRunner: resolvedGrokRunner,
     homeDir,
     env,
     platform,
@@ -478,7 +514,7 @@ export function createSetupService({
   ): Promise<SetupReport> {
     if (agent === "doubao") {
       throw new TypeError(
-        "豆包为单向云端接收方，无需本机客户端安装；请在 Claude/Codex/Antigravity/Hermes 前置安装页勾选 doubao-notify 并点击「登录豆包」即可使用",
+        "豆包为单向云端接收方，无需本机客户端安装；请在 Claude/Codex/Antigravity/Hermes/Grok 前置安装页勾选 doubao-notify 并点击「登录豆包」即可使用",
       );
     }
     if (agent === "codex") {
@@ -493,6 +529,10 @@ export function createSetupService({
       const { report, blocking } = await hermesProvider.check(selected);
       return finish(report, blocking, selected);
     }
+    if (agent === "grok") {
+      const { report, blocking } = await grokProvider.check(selected);
+      return finish(report, blocking, selected);
+    }
     const { report, blocking } = await claudeProvider.check(selected);
     return finish(report, blocking, selected);
   }
@@ -503,7 +543,7 @@ export function createSetupService({
   ): Promise<SetupReport> {
     if (agent === "doubao") {
       throw new TypeError(
-        "豆包为单向云端接收方，无需本机客户端安装；请在 Claude/Codex/Antigravity/Hermes 前置安装页勾选 doubao-notify 并点击「登录豆包」即可使用",
+        "豆包为单向云端接收方，无需本机客户端安装；请在 Claude/Codex/Antigravity/Hermes/Grok 前置安装页勾选 doubao-notify 并点击「登录豆包」即可使用",
       );
     }
     if (agent === "codex") {
@@ -516,6 +556,10 @@ export function createSetupService({
     }
     if (agent === "hermes") {
       const { report, blocking } = await hermesProvider.install(selected);
+      return finish(report, blocking, selected);
+    }
+    if (agent === "grok") {
+      const { report, blocking } = await grokProvider.install(selected);
       return finish(report, blocking, selected);
     }
     const { report, blocking } = await claudeProvider.install(selected);
@@ -699,6 +743,7 @@ export function createSetupService({
           codex: "Codex",
           agy: "Antigravity",
           hermes: "Hermes",
+          grok: "Grok",
         } as Record<string, string>)[agent] ?? agent;
       throw new TypeError(
         `${name} 前置安装未完成，请先在「前置安装接入」页完成安装：${missing}`,

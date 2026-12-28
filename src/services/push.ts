@@ -64,7 +64,7 @@ export interface PushHandlerOptions {
   newId?: () => string;
 }
 
-const DEFAULT_SUPPORTED_AGENTS = new Set<string>(["claude", "codex", "agy", "hermes"]);
+const DEFAULT_SUPPORTED_AGENTS = new Set<string>(["claude", "codex", "agy", "hermes", "grok"]);
 
 export function createPushHandler({
   credentials,

@@ -4,12 +4,12 @@
 
 简体中文 | [English](README.en.md)
 
-大肥鱼一声海螺 🐚 摇来 Claude Code、Codex、Antigravity、Hermes、豆包等各路 Agent：没事装安静，有事吐个泡，少切窗口少搬砖，活在电脑跑，你在手机聊。
+大肥鱼一声海螺 🐚 摇来 Claude Code、Codex、Antigravity、Hermes、Grok、豆包等各路 Agent：没事装安静，有事吐个泡，少切窗口少搬砖，活在电脑跑，你在手机聊。
 
 1. **盯进度（订阅外部会话）**：在 DSH 里直接说想盯哪个会话、关心什么进展、多久看一眼，有新情况再汇报，没变化不打扰；侧栏会话行悬停可快捷暂停，聊天窗顶部支持一键恢复。
-2. **补要求（向外部会话发消息）**：想到新要求不用切回原窗口，直接在 DSH 对话里发给对应的 Claude、Codex、agy、Hermes 等外部会话；发送前会自动执行只读接收探针，目标通道未就绪时快速提示修复。
+2. **补要求（向外部会话发消息）**：想到新要求不用切回原窗口，直接在 DSH 对话里发给对应的 Claude、Codex、agy、Hermes、Grok 等外部会话；发送前会自动执行只读接收探针，目标通道未就绪时快速提示修复。
 3. **收通知（外部主动发回 DSH）**：提前跟 Agent 说好“跑完或卡住了通知 DSH”，支持默认路由，也能指定发到某个 DSH 会话，到了会在侧栏标未读。
-4. **互相接力（跨 Agent / 同 Agent 多会话）**：按需装上 `claude-notify`、`codex-notify`、`agy-notify`、`hermes-notify` 或 `doubao-notify`，各 Agent 之间（以及同一 Agent 的不同会话之间，自动防自发）可以直接发消息、新建任务并只读查进度（Codex 与 agy 优先桌面端可见新建，Hermes 走无头后台执行，豆包支持单向新建并同一会话多轮追问与可选深度思考）。
+4. **互相接力（跨 Agent / 同 Agent 多会话）**：按需装上 `claude-notify`、`codex-notify`、`agy-notify`、`hermes-notify`、`grok-notify` 或 `doubao-notify`，各 Agent 之间（以及同一 Agent 的不同会话之间，自动防自发）可以直接发消息、新建任务并只读查进度（Codex 与 agy 优先桌面端可见新建，Hermes 与 Grok 走无头后台执行，豆包支持单向新建并同一会话多轮追问与可选深度思考）。
 5. **自由拼流程（结合 DSH 自身能力）**：DSH 收到消息或排查完内部信息后，可以按你的要求顺手发办公软件 / 短信提醒、走内部排查和提单，或者再把结果转给另一个 Agent 接着处理。
 6. **TeamRelay 调度模式（实验，当前默认隐藏）**：内置独立的 `TeamRelay` 会话模式与任务分工引擎，当前版本在前端和默认配置中已默认隐藏，后续按实验进展择机开放；豆包独立接力能力可直接在「前置安装接入」使用，不受影响。
 
@@ -31,6 +31,7 @@
 | **Codex** | **Desktop / CLI** | 支持（优先连本机 daemon；连不上时通过官方 `codex app-server --listen stdio://` 只读看历史） | 本机 daemon 的已有桌面 / CLI 会话走官方队列（`queue/add`）；独立历史回退只读；Relay 创建的专用后台会话可直接 `turn/start` | `dsh-notify` | `codex-notify`（已有可见会话直发；无目标时确认目录后**优先桌面可见新建**并支持无锁排队，离线自动回退 CLI 后台新建） |
 | **Antigravity (`agy`)** | **Desktop / CLI（含 IDE）** | 支持（只读本机 `conversation_summaries.db` 和 `transcript.jsonl`，不用开桥接） | 桌面 / IDE 已有会话需在 Antigravity 的 Automations（Sidecars）面板启用 **`DSH Agent Relay Bridge`**；已退出的空闲 CLI 会话支持 CLI 续接（文件锁严防并发 resume） | `dsh-notify` | `agy-notify`（支持向已有在线桌面 / IDE 会话或已退出的 CLI 会话直发；无目标时确认目录后**优先经在线 Sidecar 创建桌面可见会话**，离线自动回退 `agy` CLI 后台新建） |
 | **Hermes** | **无头 CLI** | 支持（只读 `$HERMES_HOME/state.db`，无需打开桌面或终端交互会话） | 通过串行保护的无头 `hermes chat -Q --resume` 续接已有会话，无需 channel 或 Sidecar | `dsh-notify` | `hermes-notify`（已有会话直发；无目标时确认目录后走无头 `hermes chat -Q --in <cwd>` 后台新建并返回会话 ID 与回复） |
+| **Grok (`grok`)** | **无头 CLI** | 支持（只读 `$GROK_HOME/sessions/session_search.sqlite`、`summary.json`、`chat_history.jsonl` 与 `active_sessions.json`） | 单会话串行保护的无头 `grok -r <id> --output-format json -p`（正文经 stdin，不默认开 `--always-approve`）；活跃 TUI 持有时自动拦截防并发写冲突 | `dsh-notify` | `grok-notify`（已有空闲会话直发；无目标时确认目录后走无头 `grok -s <uuid> --cwd <cwd> --output-format json -p` 后台新建并返回会话 ID 与回复） |
 | **豆包 (`doubao`)** | **Web / 云端（单向接收）** | 仅追踪本插件创建的豆包会话与轮次记录（不拉取豆包全量历史） | 仅支持向本插件创建的豆包会话多轮持续续聊（不支持非本插件创建的既有对话） | 不适用（云端单向） | `doubao-notify`（无需工作目录；首次新建会话并获取 `conversation_id` 与网页链接，后续复用同一会话 ID 持续多轮追问；支持 `--deep-think` 深度思考开关，默认关闭） |
 
 > 后续还会继续接入更多 Agent，非常欢迎提 PR 一起扩展；不同系统（macOS、Windows、Linux）以及各类终端、Shell、路径、沙箱环境的适配问题，也欢迎提 Issue 或 PR。
@@ -96,7 +97,7 @@ DSH 查完线上报错 / 数据库、或者你中途想到新要求时，直接�
 
 ### 2. 前置安装接入
 
-重启 DSH 后，进侧栏「任务跟踪 → 前置安装接入」打开双栏配置抽屉：左侧展示 Claude Code、Codex、Antigravity、Hermes 和豆包 5 个 Agent 的实时就绪状态，并按本机实际检测到的 Agent 自动勾选推荐的接力 Skill（支持顶部一键修复全部已接入项）。点击「安装 / 修复」会自动生成本机私有凭证，默认装好 `dsh-notify`（通知 DSH）和 `create-agent-notify`（用来给新 Agent 生成接力 Skill）。
+重启 DSH 后，进侧栏「任务跟踪 → 前置安装接入」打开双栏配置抽屉：左侧展示 Claude Code、Codex、Antigravity、Hermes、Grok 和豆包 6 个 Agent 的实时就绪状态，并按本机实际检测到的 Agent 自动勾选推荐的接力 Skill（支持顶部一键修复全部已接入项）。点击「安装 / 修复」会自动生成本机私有凭证，默认装好 `dsh-notify`（通知 DSH）和 `create-agent-notify`（用来给新 Agent 生成接力 Skill）。
 
 各家还要多留意一步：
 
@@ -104,9 +105,10 @@ DSH 查完线上报错 / 数据库、或者你中途想到新要求时，直接�
 - **Codex（Desktop / CLI）**：仅安装 Codex Desktop 缺少独立 CLI 时，首次点击「安装 / 修复」会默认通过 npm 全局安装 `@openai/codex`；Windows 下若 PowerShell 执行策略拦截 npm 生成的 `codex.ps1`（`PSSecurityException`），会自动备份移除 `.ps1` 以解析到同目录 `codex.cmd`（不修改系统执行策略，后续 npm 升级重新生成时可再次修复或显式运行 `codex.cmd`）。发消息和桌面可见新建需要本机 daemon 在线；daemon 不可用时还能只读看历史，新建任务会自动回退到官方 CLI 后台执行。
 - **Antigravity（Desktop / CLI，含 IDE）**：Skill 和桥接配置会自动写到全局 `.gemini/config/`（macOS 和 Windows 都支持）。前置安装抽屉已附带图文指引：安装后请到 Antigravity 的 **Automations（Sidecars）** 面板打开 **`DSH Agent Relay Bridge`** 开关，以支持向桌面 / IDE 已有会话发消息或优先创建桌面可见会话（只发主动通知、盯历史进度或续发已退出的 CLI 会话时不用开）。如果打算在离线回退或后台模式新建 `agy` 任务，可以在 Antigravity 专属页按需勾上「允许 `agy` CLI 在沙箱内自动执行终端命令」。
 - **Hermes（无头 CLI）**：检测 `hermes --version` 并将 Skill 写入 `$HERMES_HOME/skills/`（无需 channel、Sidecar 或改写 `config.yaml`），同时提示模型配置、本地终端与会话加密等环境状态。
+- **Grok（无头 CLI）**：检测 `grok --version` 与 `~/.grok/auth.json`（或 `XAI_API_KEY`），将 Skill 写入 `~/.grok/skills/`；续接已有会话前自动核对 `~/.grok/active_sessions.json` 防活跃 TUI 并发写冲突，默认保留本机权限策略。
 - **豆包（单向云端接收）**：无需给豆包侧安装客户端配置；在前置安装抽屉左侧直接选择独立的 **「豆包」** 项，即可扫码 / 短信登录（独立浏览器窗口 + 本机私有凭据，无需开启 TeamRelay）、检测连接状态，并一键将 `doubao-notify` 分发到本机已接入的各 Agent。
 
-> 小彩蛋：插件内置了可自定义的六方 Agent 别名配置（`$DSH_HOME/agent-relay/agent-aliases.json`），默认包含 DSH（如「大肥鱼」）、Antigravity（如「哈基米」）、Claude、Codex、Hermes、豆包的常用中英文昵称，并支持撞名隔离与 Claude 侧常驻规则动态同步，你也可以按习惯改成自己的顺口昵称。
+> 小彩蛋：插件内置了可自定义的七方 Agent 别名配置（`$DSH_HOME/agent-relay/agent-aliases.json`），默认包含 DSH（如「大肥鱼」）、Antigravity（如「哈基米」）、Claude、Codex、Hermes、Grok、豆包的常用中英文昵称，并支持撞名隔离与 Claude 侧常驻规则动态同步，你也可以按习惯改成自己的顺口昵称。
 
 ### 3. 在 DSH 里盯进度、补要求、自由拼流程
 

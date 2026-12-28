@@ -1,0 +1,13 @@
+{
+  "format": 1,
+  "name": "grok-notify",
+  "label": "向 Grok 接力（无头后台）",
+  "target_agent": "grok",
+  "status": "ready",
+  "files": [
+    "SKILL.md",
+    "directory.mjs",
+    "send.mjs",
+    "start.mjs"
+  ]
+}

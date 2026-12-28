@@ -1,4 +1,4 @@
-// 跨 Agent 接力新建启动器：Codex / Antigravity 默认经本机 DSH Relay 创建桌面可见会话，离线不可达时安全回退官方 CLI；Claude 与 Hermes 直接后台 CLI 新建。
+// 跨 Agent 接力新建启动器：Codex / Antigravity 默认经本机 DSH Relay 创建桌面可见会话，离线不可达时安全回退官方 CLI；Claude、Hermes 与 Grok 直接后台 CLI 新建。
 import { mkdir, readFile, writeFile, rename, realpath, stat, open, copyFile, unlink } from 'node:fs/promises';
 import { existsSync, readFileSync } from 'node:fs';
 import { homedir } from 'node:os';
@@ -13,14 +13,18 @@ const target = {
   'claude-notify': 'claude',
   'agy-notify': 'agy',
   'hermes-notify': 'hermes',
+  'grok-notify': 'grok',
 }[basename(dirname(self))];
 const hash = text => createHash('sha256').update(text).digest('hex');
 const uuid = /^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
 const hermesSessionId = /^[A-Za-z0-9][A-Za-z0-9_-]{5,127}$/;
+const grokSessionId = /^[A-Za-z0-9][A-Za-z0-9_-]{5,127}$/;
 
 function isValidSessionId(agent, id) {
   if (typeof id !== 'string') return false;
-  return agent === 'hermes' ? hermesSessionId.test(id) : uuid.test(id);
+  if (agent === 'hermes') return hermesSessionId.test(id);
+  if (agent === 'grok') return grokSessionId.test(id);
+  return uuid.test(id);
 }
 
 async function save(path, value) {
@@ -86,6 +90,14 @@ export function buildViewGuidance({
     return {
       visibility: 'cli',
       view_hint: `已在后台以无头模式创建 Hermes 会话，无需打开桌面端或终端窗口；请直接用 --status 查询执行结果或后续经 hermes-notify 无头续接${id ? `（会话 ID：${id}）` : ''}。如需人工接管，可在终端运行：${cliCommand ?? 'hermes --resume <session_id>'}。`,
+      cli_command: cliCommand,
+    };
+  }
+  if (agent === 'grok') {
+    const cliCommand = id ? `cd ${quoteDir(cwd, platform)} && grok -r ${id}` : null;
+    return {
+      visibility: 'cli',
+      view_hint: `已在后台以无头模式创建 Grok 会话（保留本机权限策略），无需打开桌面端或终端窗口；请直接用 --status 查询执行结果或后续经 grok-notify 无头续接${id ? `（会话 ID：${id}）` : ''}。如需人工接管，可在终端运行：${cliCommand ?? 'grok -r <session_id>'}（若在 TUI 中打开，续接前请先退出 TUI 以免写冲突）。`,
       cli_command: cliCommand,
     };
   }
@@ -309,7 +321,7 @@ async function queryDesktopProgress(requestId, { env = process.env, home = homed
 }
 
 function jobDirectory(requestId, { env = process.env, home = homedir() } = {}) {
-  if (!target) throw new Error('请保留 codex-notify、claude-notify、agy-notify 或 hermes-notify 目录名');
+  if (!target) throw new Error('请保留 codex-notify、claude-notify、agy-notify、hermes-notify 或 grok-notify 目录名');
   if (typeof requestId !== 'string' || !requestId.trim() || requestId.length > 450)
     throw new Error('必须提供 1～450 字符的稳定 request_id');
   const root = env.DSH_HOME?.trim() || join(home, '.dsh');
@@ -359,13 +371,25 @@ function resolveHermesHomeDir(env, home, platform = process.platform) {
   return join(home, '.hermes');
 }
 
+function resolveGrokHomeDir(env, home) {
+  const custom = env.GROK_HOME?.trim();
+  if (custom) {
+    if (custom === '~') return home;
+    if (custom.startsWith('~/') || custom.startsWith('~\\')) return join(home, custom.slice(2));
+    return resolve(custom);
+  }
+  return join(home, '.grok');
+}
+
 export function resolveCliSpawn(agent, env = process.env, home = homedir(), platform = process.platform) {
   const isWin = platform === 'win32';
   const override = agent === 'agy'
     ? env.DSH_AGY_BIN?.trim()
     : agent === 'hermes'
       ? env.DSH_HERMES_BIN?.trim()
-      : env[agent === 'codex' ? 'DSH_CODEX_BIN' : 'DSH_CLAUDE_BIN']?.trim();
+      : agent === 'grok'
+        ? env.DSH_GROK_BIN?.trim()
+        : env[agent === 'codex' ? 'DSH_CODEX_BIN' : 'DSH_CLAUDE_BIN']?.trim();
   const toSpec = candidate => {
     if (/\.[cm]?js$/i.test(candidate)) return { command: process.execPath, prefixArgs: [candidate] };
     if (isWin && /\.(cmd|bat|ps1)$/i.test(candidate)) return resolveWindowsShim(candidate, agent);
@@ -393,6 +417,7 @@ export function resolveCliSpawn(agent, env = process.env, home = homedir(), plat
       }
     }
     const hermesHome = agent === 'hermes' ? resolveHermesHomeDir(env, home, platform) : '';
+    const grokHome = agent === 'grok' ? resolveGrokHomeDir(env, home) : '';
     const fallbacks = agent === 'agy'
       ? [...(env.LOCALAPPDATA ? [join(env.LOCALAPPDATA, 'agy', 'bin', 'agy.exe')] : []), join(home, 'AppData', 'Local', 'agy', 'bin', 'agy.exe')]
       : agent === 'hermes'
@@ -402,9 +427,16 @@ export function resolveCliSpawn(agent, env = process.env, home = homedir(), plat
             ...(env.LOCALAPPDATA ? [join(env.LOCALAPPDATA, 'hermes', 'bin', 'hermes.exe')] : []),
             join(home, 'AppData', 'Local', 'hermes', 'bin', 'hermes.exe'),
           ]
-        : agent === 'codex'
-          ? [join(env.APPDATA || join(home, 'AppData', 'Roaming'), 'npm', 'codex.cmd')]
-          : [];
+        : agent === 'grok'
+          ? [
+              join(grokHome, 'bin', 'grok.exe'),
+              join(home, '.grok', 'bin', 'grok.exe'),
+              ...(env.LOCALAPPDATA ? [join(env.LOCALAPPDATA, 'grok', 'bin', 'grok.exe')] : []),
+              join(home, 'AppData', 'Local', 'grok', 'bin', 'grok.exe'),
+            ]
+          : agent === 'codex'
+            ? [join(env.APPDATA || join(home, 'AppData', 'Roaming'), 'npm', 'codex.cmd')]
+            : [];
     for (const candidate of fallbacks) {
       if (existsSync(candidate)) {
         const resolved = toSpec(candidate);
@@ -413,12 +445,13 @@ export function resolveCliSpawn(agent, env = process.env, home = homedir(), plat
     }
     return { command: `${agent}.exe`, prefixArgs: [] };
   }
-  if (agent === 'agy' || agent === 'codex' || agent === 'hermes') {
+  if (agent === 'agy' || agent === 'codex' || agent === 'hermes' || agent === 'grok') {
     for (const dir of pathDirs) {
       const candidate = join(dir, agent);
       if (existsSync(candidate)) return { command: candidate, prefixArgs: [] };
     }
     const hermesHome = agent === 'hermes' ? resolveHermesHomeDir(env, home, platform) : '';
+    const grokHome = agent === 'grok' ? resolveGrokHomeDir(env, home) : '';
     const posixFallbacks = agent === 'agy'
       ? [join(home, '.local', 'bin', 'agy'), '/opt/homebrew/bin/agy', '/usr/local/bin/agy']
       : agent === 'hermes'
@@ -429,7 +462,15 @@ export function resolveCliSpawn(agent, env = process.env, home = homedir(), plat
             '/opt/homebrew/bin/hermes',
             '/usr/local/bin/hermes',
           ]
-        : [join(home, '.local', 'bin', 'codex'), join(home, '.npm-global', 'bin', 'codex'), '/opt/homebrew/bin/codex', '/usr/local/bin/codex'];
+        : agent === 'grok'
+          ? [
+              join(grokHome, 'bin', 'grok'),
+              join(home, '.local', 'bin', 'grok'),
+              join(home, '.grok', 'bin', 'grok'),
+              '/opt/homebrew/bin/grok',
+              '/usr/local/bin/grok',
+            ]
+          : [join(home, '.local', 'bin', 'codex'), join(home, '.npm-global', 'bin', 'codex'), '/opt/homebrew/bin/codex', '/usr/local/bin/codex'];
     for (const candidate of posixFallbacks) {
       if (existsSync(candidate)) return { command: candidate, prefixArgs: [] };
     }
@@ -451,8 +492,8 @@ export async function prepareJob(input, options = {}) {
   if (content.length > 16000) throw new Error('正文加来源信息超过 16000 字符，请缩短正文，未启动');
   let reply = null;
   if (input.reply_agent !== undefined || input.reply_session_id !== undefined) {
-    if (!['claude', 'codex', 'agy', 'hermes'].includes(input.reply_agent) || !isValidSessionId(input.reply_agent, input.reply_session_id ?? ''))
-      throw new Error('回传必须同时指定来源 Agent（claude/codex/agy/hermes）与真实会话 ID');
+    if (!['claude', 'codex', 'agy', 'hermes', 'grok'].includes(input.reply_agent) || !isValidSessionId(input.reply_agent, input.reply_session_id ?? ''))
+      throw new Error('回传必须同时指定来源 Agent（claude/codex/agy/hermes/grok）与真实会话 ID');
     reply = { agent: input.reply_agent, session_id: input.reply_session_id, request_id: `${input.request_id}:result` };
   }
   if (input.desktop_queue === true) {
@@ -492,6 +533,7 @@ export async function prepareJob(input, options = {}) {
   const skills = target === 'codex' ? join(env.CODEX_HOME || join(home, '.codex'), 'skills')
     : target === 'agy' ? join(gemini, 'config', 'skills')
     : target === 'hermes' ? join(resolveHermesHomeDir(env, home, platform), 'skills')
+    : target === 'grok' ? join(resolveGrokHomeDir(env, home), 'skills')
     : join(env.CLAUDE_CONFIG_DIR || join(home, '.claude'), 'skills');
   const prompt = `${content}\n\n[接力任务 ${input.request_id}]\n工作目录：${cwd}\n` + (reply
     ? `用户已要求本次结果回传：处理完成、失败或需用户介入时，使用 ${reply.agent}-notify 向 ${reply.agent} 会话 ${reply.session_id} 发送一次结果。发送脚本：${join(skills, `${reply.agent}-notify`, 'send.mjs')}。固定 request_id：${reply.request_id}。同次结果核对/重试保持 ID、目标和正文不变；结果不明先查状态。回传入队后结束，不等待对方再回信，不另建会话，不扩大任务授权。请在最终回复中记录实际回传状态；无法回传时保留结果并说明原因。`
@@ -508,7 +550,7 @@ export async function prepareJob(input, options = {}) {
     ...(title ? { title } : {}),
     ...(delivery === 'queue' ? { delivery } : {}),
     ...(input.cli_only === true ? { cli_only: true } : {}),
-    session_id: target === 'claude' ? randomUUID() : null,
+    session_id: target === 'claude' || target === 'grok' ? randomUUID() : null,
     created_at: Date.now(),
   };
   await writeFile(join(directory, 'request.json'), JSON.stringify(request) + '\n', { mode: 0o600, flag: 'wx' });
@@ -803,7 +845,9 @@ export async function runJob(directory, { env = process.env } = {}) {
       ? ['--sandbox', '--output-format', 'stream-json', '-p', request.prompt]
       : request.agent === 'hermes'
         ? ['chat', '-Q', '--query-file', '-', '--in', request.cwd, '--accept-hooks', '--pass-session-id']
-        : ['-p', '--session-id', request.session_id, '--output-format', 'stream-json', '--verbose', '--permission-prompts', 'none'];
+        : request.agent === 'grok'
+          ? ['-s', request.session_id, '--cwd', request.cwd, '--output-format', 'json', '-p']
+          : ['-p', '--session-id', request.session_id, '--output-format', 'stream-json', '--verbose', '--permission-prompts', 'none'];
   // 子 Agent 的来源必须是自己的会话，不能继承发起方的身份。
   const childEnv = { ...env };
   delete childEnv.CODEX_THREAD_ID;
@@ -811,11 +855,12 @@ export async function runJob(directory, { env = process.env } = {}) {
   delete childEnv.CLAUDE_CODE_SESSION_ID;
   delete childEnv.HERMES_SESSION_ID;
   delete childEnv.HERMES_AGENT;
+  delete childEnv.GROK_SESSION_ID;
   for (const key of Object.keys(childEnv)) {
     if (key.startsWith('ANTIGRAVITY_') && key !== 'ANTIGRAVITY_GEMINI_DIR') delete childEnv[key];
   }
   if (request.agent === 'claude') childEnv.CLAUDE_CODE_SESSION_ID = request.session_id;
-  let final = null, lastReply = null, agyStreamReply = '', hermesStdout = '', hermesStderrLine = '', hermesErrorLine = null;
+  let final = null, lastReply = null, agyStreamReply = '', hermesStdout = '', hermesStderrLine = '', hermesErrorLine = null, grokStdout = '', grokStderr = '';
   let ended = false, denied = false, line = '', parseError = false;
   const output = await open(join(directory, 'output.jsonl'), 'a', 0o600);
   const stderr = await open(join(directory, 'stderr.log'), 'a', 0o600);
@@ -840,6 +885,50 @@ export async function runJob(directory, { env = process.env } = {}) {
     if (/^Error:/i.test(trimmed)) {
       hermesErrorLine = trimmed.slice(0, 500);
     }
+  }
+  function parseGrokOutput(rawStdout) {
+    const trimmed = rawStdout.trim();
+    if (!trimmed) return null;
+    const tryParse = candidate => {
+      try {
+        const obj = JSON.parse(candidate);
+        if (!obj || typeof obj !== 'object' || Array.isArray(obj)) return null;
+        const sessionId = typeof obj.sessionId === 'string' && obj.sessionId.trim()
+          ? obj.sessionId.trim()
+          : typeof obj.session_id === 'string' && obj.session_id.trim()
+            ? obj.session_id.trim()
+            : null;
+        const text = typeof obj.text === 'string'
+          ? obj.text
+          : typeof obj.result === 'string'
+            ? obj.result
+            : typeof obj.response === 'string'
+              ? obj.response
+              : null;
+        const stopReason = typeof obj.stopReason === 'string' && obj.stopReason.trim()
+          ? obj.stopReason.trim()
+          : typeof obj.stop_reason === 'string' && obj.stop_reason.trim()
+            ? obj.stop_reason.trim()
+            : null;
+        const error = typeof obj.error === 'string' && obj.error.trim()
+          ? obj.error.trim()
+          : obj.error && typeof obj.error === 'object' && typeof obj.error.message === 'string'
+            ? obj.error.message.trim()
+            : null;
+        if (text === null && stopReason === null && sessionId === null && error === null) return null;
+        return { text, stopReason, sessionId, error };
+      } catch {
+        return null;
+      }
+    };
+    const direct = tryParse(trimmed);
+    if (direct) return direct;
+    const lines = trimmed.split(/\r?\n/).map(l => l.trim()).filter(Boolean);
+    for (let i = lines.length - 1; i >= 0; i--) {
+      const parsed = tryParse(lines[i]);
+      if (parsed) return parsed;
+    }
+    return null;
   }
   function event(raw) {
     let e; try { e = JSON.parse(raw); } catch { if (raw.trim()) parseError = true; return; }
@@ -900,6 +989,10 @@ export async function runJob(directory, { env = process.env } = {}) {
           state.result = lastReply ? lastReply.slice(0, 16000) : null;
           return;
         }
+        if (request.agent === 'grok') {
+          if (grokStdout.length < 4 * 1024 * 1024) grokStdout += chunk;
+          return;
+        }
         line += chunk;
         let at;
         while ((at = line.indexOf('\n')) >= 0) { const complete = line.slice(0, at); line = line.slice(at + 1); event(complete); }
@@ -907,6 +1000,9 @@ export async function runJob(directory, { env = process.env } = {}) {
       });
       child.stderr.on('data', chunk => {
         keep(stderr, chunk, true);
+        if (request.agent === 'grok') {
+          if (grokStderr.length < 64 * 1024) grokStderr += chunk;
+        }
         if (request.agent === 'hermes') {
           hermesStderrLine += chunk;
           let at;
@@ -943,6 +1039,30 @@ export async function runJob(directory, { env = process.env } = {}) {
         } else if (!outcome.spawnError) {
           state.status = 'failed';
           state.error = hermesErrorLine || `Hermes CLI 本轮执行失败（退出码 ${outcome.code}），详情见本地输出记录`;
+        }
+      } else if (request.agent === 'grok') {
+        const parsed = parseGrokOutput(grokStdout);
+        if (parsed?.sessionId && isValidSessionId('grok', parsed.sessionId)) {
+          state.session_id = parsed.sessionId;
+        }
+        const detail = (parsed?.error || grokStderr.trim() || grokStdout.trim() || `退出码 ${outcome.code}`).slice(0, 500);
+        const permissionDenied = /permission\s*denied|requires?\s+(?:interactive\s+)?approval|not\s+approved|tool\s+execution\s+denied|approval\s+required/i.test(detail)
+          || Boolean(parsed?.stopReason && /^(?:PermissionDenied|Refusal|Cancelled)$/i.test(parsed.stopReason));
+        const authFailed = /not\s+logged\s+in|unauthenticated|unauthorized|auth(?:entication)?\s+(?:required|expired|failed)|login\s+required|grok\s+login|missing\s+xai_api_key|\b401\b/i.test(detail);
+        if (outcome.code === 0 && parsed && !parsed.error && !permissionDenied && !(parsed.stopReason && /^(?:Error|Failed)$/i.test(parsed.stopReason))) {
+          ended = true;
+          final = typeof parsed.text === 'string' ? parsed.text : '';
+        } else if (!outcome.spawnError) {
+          if (permissionDenied) {
+            state.status = 'needs_attention';
+            state.error = `Grok 工具权限被本机策略拒绝（默认不启用 --always-approve），请核对权限或在交互会话处理：${detail}`;
+          } else if (authFailed) {
+            state.status = 'failed';
+            state.error = `Grok 未登录或凭证已失效，请先运行 grok login 后重试：${detail}`;
+          } else {
+            state.status = 'failed';
+            state.error = `Grok CLI 本轮执行失败：${detail}`;
+          }
         }
       } else if (line.trim()) {
         event(line);

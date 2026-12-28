@@ -29,7 +29,7 @@ export function registerTools(
   const agentIds =
     typeof adapters?.ids === "function" && adapters.ids().length > 0
       ? adapters.ids()
-      : ["claude", "codex", "agy", "hermes", "doubao"];
+      : ["claude", "codex", "agy", "hermes", "grok", "doubao"];
   const agent = {
     type: "string",
     enum: agentIds,
@@ -37,7 +37,7 @@ export function registerTools(
   } as const;
   const setupAgent = {
     type: "string",
-    enum: ["claude", "codex", "agy", "hermes"],
+    enum: ["claude", "codex", "agy", "hermes", "grok"],
     required: true,
   } as const;
   const optionalSkills = { type: "array", items: { type: "string" } } as const;
@@ -54,7 +54,7 @@ export function registerTools(
       name: "relay_create_session",
       endpoint: "create_session",
       description:
-        "新建 Relay 专用 Codex 后台会话（须传绝对工作目录）；勿同时在桌面/CLI 接管。",
+        "新建 Relay 专用后台会话（Codex / Grok，须传绝对工作目录）；Codex 专用会话勿同时在桌面/CLI 接管。",
       parameters: { agent, cwd: { type: "string", required: true } },
     },
     {
