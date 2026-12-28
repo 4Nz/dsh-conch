@@ -154,6 +154,22 @@ function formatHeldReason(active: GrokActiveSession): string {
   return `此 Grok 会话正被活跃的 Grok TUI 进程（PID ${active.pid}）持有；为避免并发写冲突，请先退出该 TUI 会话后再无头续接，或新建独立 Grok 会话`;
 }
 
+function cleanGrokChildEnv(baseEnv: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
+  const next: NodeJS.ProcessEnv = { ...baseEnv };
+  delete next.CODEX_THREAD_ID;
+  delete next.CODEX_SESSION_ID;
+  delete next.CLAUDE_CODE_SESSION_ID;
+  delete next.HERMES_SESSION_ID;
+  delete next.HERMES_AGENT;
+  delete next.GROK_SESSION_ID;
+  for (const key of Object.keys(next)) {
+    if (key.startsWith("ANTIGRAVITY_") && key !== "ANTIGRAVITY_GEMINI_DIR") {
+      delete next[key];
+    }
+  }
+  return next;
+}
+
 export interface GrokAdapterOptions {
   homeDir?: string;
   env?: NodeJS.ProcessEnv;
@@ -362,6 +378,7 @@ export function createGrokAdapter(
           const child = run(cliArgs, {
             cwd: cwd ?? undefined,
             input: text,
+            env: cleanGrokChildEnv(env),
           }).then(
             (result) => ({ result }),
             (error: unknown) => ({

@@ -16,6 +16,8 @@ export interface RunOptions {
   // 超时后终止进程。不传则一直等待进程退出。
   timeoutMs?: number;
   signal?: AbortSignal;
+  // 可选子进程环境变量覆写；未传时继承当前进程环境。
+  env?: NodeJS.ProcessEnv;
 }
 export type ClaudeRunner = (
   args: string[],
@@ -99,11 +101,13 @@ export function createRunner(bin = "claude"): ClaudeRunner {
 export function createResolvedRunner(
   resolveCommand: (args: string[]) => { command: string; args: string[] },
 ): ClaudeRunner {
-  return (args, { cwd, input, timeoutMs, signal } = {}) =>
+  return (args, { cwd, input, timeoutMs, signal, env } = {}) =>
     new Promise((resolve, reject) => {
       if (signal?.aborted) { reject(signal.reason); return; }
       const launch = resolveCommand(args);
-      const childEnv = buildChildEnv(launch.command);
+      const childEnv = env
+        ? (buildChildEnv(launch.command, { env }) ?? env)
+        : buildChildEnv(launch.command);
       const child = spawn(launch.command, launch.args, {
         cwd,
         ...(childEnv ? { env: childEnv } : {}),

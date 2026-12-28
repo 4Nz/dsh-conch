@@ -216,7 +216,7 @@ test("GrokAdapter：解析真实格式的 sqlite/summary/chat_history，忽略�
         content: [
           {
             type: "text",
-            text: "请检查仓库日志\n\n[接力来源]\n{\"agent\":\"claude\"}",
+            text: "<user_query>\n请检查仓库日志\n\n[接力来源]\n{\"agent\":\"claude\"}\n</user_query>",
           },
         ],
       },
@@ -299,10 +299,10 @@ test("GrokAdapter：解析真实格式的 sqlite/summary/chat_history，忽略�
   assert.equal(snap1.finished_turn?.result, "completed");
   assert.equal(snap1.events?.length, 3); // user + tool-call assistant + final assistant
 
-  // 追加第二轮对话（先只有 user + reasoning，验证 observed，再追加最终 assistant 验证 completed）。
+  // 追加第二轮对话（带 <image_files>/<user_query>/<system-reminder> 包裹，验证剥离与 observed -> completed）。
   appendFileSync(
     join(dirA, "chat_history.jsonl"),
-    `${JSON.stringify({ type: "user", prompt_index: 1, content: [{ type: "text", text: "继续排查内存占用" }] })}\n` +
+    `${JSON.stringify({ type: "user", prompt_index: 1, content: [{ type: "text", text: "<image_files>\nimg.png\n</image_files>\n<user_query>\n继续排查内存占用\n</user_query>\n<system-reminder>meta</system-reminder>" }] })}\n` +
       `${JSON.stringify({ type: "reasoning", id: "r2", summary: "Checking memory" })}\n`,
   );
 
@@ -470,6 +470,12 @@ test("GrokAdapter：无头续接与 createSession 经 stdin 传正文、不默�
   let maxInFlight = 0;
 
   const adapter = createGrokAdapter({
+    env: {
+      ...process.env,
+      GROK_HOME: grokHome,
+      CLAUDE_CODE_SESSION_ID: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+      GROK_SESSION_ID: SESSION_A,
+    },
     sessionsDir,
     searchDbPath,
     activeSessionsPath,
@@ -477,7 +483,7 @@ test("GrokAdapter：无头续接与 createSession 经 stdin 传正文、不默�
     acceptTimeoutMs: 2000,
     newSessionId: () => SESSION_B,
     runner: async (args, opts) => {
-      calls.push({ args, cwd: opts?.cwd, input: opts?.input });
+      calls.push({ args, cwd: opts?.cwd, input: opts?.input, env: opts?.env });
       inFlight += 1;
       maxInFlight = Math.max(maxInFlight, inFlight);
       try {
@@ -536,6 +542,9 @@ test("GrokAdapter：无头续接与 createSession 经 stdin 传正文、不默�
     "-p",
   ]);
   assert.equal(calls[0].args.includes("--always-approve"), false);
+  assert.equal(calls[0].env?.GROK_HOME, grokHome);
+  assert.equal(calls[0].env?.CLAUDE_CODE_SESSION_ID, undefined);
+  assert.equal(calls[0].env?.GROK_SESSION_ID, undefined);
   assert.equal(calls[0].input, "第一条含特殊字符 $HOME `cmd` 'quote'");
   assert.equal(calls[1].input, "第二条串行续接");
 

@@ -117,6 +117,16 @@ function stripSourceSuffix(value: string): string {
   return index >= 0 ? value.slice(0, index).trim() : value.trim();
 }
 
+function unwrapGrokUserPrompt(raw: string): string {
+  const trimmed = raw.trim();
+  // Grok 在 chat_history.jsonl 中常用 <user_query>...</user_query> 包裹真实用户输入，前后可能附带 <image_files> / <system-reminder>。
+  const match = trimmed.match(/<user_query>\s*([\s\S]*?)\s*<\/user_query>/i);
+  if (match && typeof match[1] === "string") {
+    return match[1].trim();
+  }
+  return trimmed;
+}
+
 export function parseGrokCursorSeq(
   cursor: SessionCursor | null | undefined,
 ): number | null {
@@ -458,8 +468,9 @@ function readFirstUserTitle(sessionDir: string): string | null {
           ? obj.role
           : "";
     if (kind !== "user") continue;
-    const text = extractTextContent(obj.content);
-    if (!isRealUserEntry(obj, text)) continue;
+    const rawText = extractTextContent(obj.content);
+    if (!isRealUserEntry(obj, rawText)) continue;
+    const text = unwrapGrokUserPrompt(rawText);
     const title = cleanTitle(stripSourceSuffix(text));
     if (title) return title;
   }
@@ -715,8 +726,10 @@ export function readGrokTranscript(
       }
 
       if (kind === "user") {
-        const content = extractTextContent(obj.content);
-        if (!isRealUserEntry(obj, content)) continue;
+        const rawContent = extractTextContent(obj.content);
+        if (!isRealUserEntry(obj, rawContent)) continue;
+        const content = unwrapGrokUserPrompt(rawContent);
+        if (!content) continue;
         messages.push({
           seq,
           role: "user",
