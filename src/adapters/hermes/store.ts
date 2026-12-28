@@ -15,6 +15,13 @@ const TITLE_LIMIT = 120;
 const SOURCE_SUFFIX_MARKER = "\n\n[接力来源]\n";
 const ENCRYPTED_PREFIX = /^(?:enc:v\d+:|aes256gcm:|hermes-enc:)/i;
 const HIDDEN_SOURCES = new Set(["subagent", "tool"]);
+const LOCAL_POLICY_PREFIX = "gateway.local_policy.v1:";
+
+export interface HermesLaunchRequest {
+  accept_hooks?: boolean;
+  pass_session_id?: boolean;
+  [key: string]: unknown;
+}
 
 export interface HermesSessionRow {
   id: string;
@@ -28,6 +35,7 @@ export interface HermesSessionRow {
   messageCount: number;
   archived: boolean;
   hidden: boolean;
+  expiryFinalized: boolean;
   parentSessionId: string | null;
 }
 
@@ -45,6 +53,7 @@ export interface HermesMessageRow {
 
 export interface HermesTranscript {
   session: HermesSessionRow;
+  launchRequest: HermesLaunchRequest | null;
   messages: HermesMessageRow[];
   events: IncrementalEvent[];
   maxMessageId: number;
@@ -175,6 +184,7 @@ function mapSessionRow(row: Record<string, unknown>): HermesSessionRow | null {
     messageCount: Number(row.message_count ?? 0) || 0,
     archived: Number(row.archived ?? 0) === 1,
     hidden: Number(row.hidden ?? 0) === 1,
+    expiryFinalized: Number(row.expiry_finalized ?? 0) === 1,
     parentSessionId:
       typeof row.parent_session_id === "string" && row.parent_session_id.trim()
         ? row.parent_session_id.trim()
@@ -196,8 +206,87 @@ function buildSessionSelect(cols: Set<string>): string {
     selectColumn(cols, "message_count", "0"),
     selectColumn(cols, "archived", "0"),
     selectColumn(cols, "hidden", "0"),
+    selectColumn(cols, "expiry_finalized", "0"),
     selectColumn(cols, "parent_session_id"),
   ].join(", ");
+}
+
+function hasTable(db: DatabaseSync, table: string): boolean {
+  const row = db
+    .prepare(
+      "SELECT 1 AS ok FROM sqlite_master WHERE type = 'table' AND name = ? LIMIT 1",
+    )
+    .get(table) as { ok?: number } | undefined;
+  return row?.ok === 1;
+}
+
+function parsePolicyLaunchRequest(rawValue: unknown): HermesLaunchRequest | null {
+  if (typeof rawValue !== "string" || !rawValue.trim()) return null;
+  try {
+    const parsed = JSON.parse(rawValue) as {
+      policy?: { request_json?: unknown };
+    };
+    const rawRequest = parsed?.policy?.request_json;
+    if (typeof rawRequest === "string" && rawRequest.trim()) {
+      const request = JSON.parse(rawRequest) as unknown;
+      if (request && typeof request === "object" && !Array.isArray(request)) {
+        return request as HermesLaunchRequest;
+      }
+    } else if (
+      rawRequest &&
+      typeof rawRequest === "object" &&
+      !Array.isArray(rawRequest)
+    ) {
+      return rawRequest as HermesLaunchRequest;
+    }
+  } catch {
+    /* 忽略格式异常的冻结策略记录，交由调用方回退无参续接。 */
+  }
+  return null;
+}
+
+function readFrozenLaunchRequest(
+  db: DatabaseSync,
+  sessionCols: Set<string>,
+  sessionId: string,
+  parentSessionId: string | null,
+): HermesLaunchRequest | null {
+  if (!hasTable(db, "state_meta")) return null;
+  const metaCols = tableColumns(db, "state_meta");
+  if (!metaCols.has("key") || !metaCols.has("value")) return null;
+  const policyStmt = db.prepare(
+    "SELECT value FROM state_meta WHERE key = ? LIMIT 1",
+  );
+  const parentStmt = sessionCols.has("parent_session_id")
+    ? db.prepare("SELECT parent_session_id FROM sessions WHERE id = ? LIMIT 1")
+    : null;
+
+  const visited = new Set<string>();
+  let currentId: string | null = sessionId;
+  let nextParent: string | null = parentSessionId;
+  for (let depth = 0; depth < 16 && currentId; depth += 1) {
+    if (visited.has(currentId)) break;
+    visited.add(currentId);
+    const row = policyStmt.get(`${LOCAL_POLICY_PREFIX}${currentId}`) as
+      | { value?: unknown }
+      | undefined;
+    if (row?.value !== undefined) {
+      return parsePolicyLaunchRequest(row.value);
+    }
+    if (!nextParent && parentStmt && depth > 0) {
+      const parentRow = parentStmt.get(currentId) as
+        | { parent_session_id?: unknown }
+        | undefined;
+      nextParent =
+        typeof parentRow?.parent_session_id === "string" &&
+        parentRow.parent_session_id.trim()
+          ? parentRow.parent_session_id.trim()
+          : null;
+    }
+    currentId = nextParent;
+    nextParent = null;
+  }
+  return null;
 }
 
 function buildMessageSelect(cols: Set<string>): string {
@@ -287,6 +376,12 @@ export function readHermesTranscript(
     if (!sessionRaw) return null;
     const session = mapSessionRow(sessionRaw);
     if (!session) return null;
+    const launchRequest = readFrozenLaunchRequest(
+      db,
+      sessionCols,
+      session.id,
+      session.parentSessionId,
+    );
 
     const rawMessages = db
       .prepare(
@@ -383,6 +478,7 @@ export function readHermesTranscript(
 
     return {
       session,
+      launchRequest,
       messages,
       events,
       maxMessageId,
