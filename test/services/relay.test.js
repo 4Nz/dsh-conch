@@ -773,7 +773,7 @@ test("可见转发经 Relay 入口发送时强制刷新 Claude 快照，刚启�
     5_000,
     { cacheMs: 1_000, now: () => nowMs },
   );
-  const channel = createClaudeChannelService({ store, listAgents, now: () => nowMs });
+  const channel = createClaudeChannelService({ store, listAgents, readProcessArgs: async () => null, now: () => nowMs });
   const claudeAdapter = createClaudeAdapter({ projectsDir, listAgents, channel });
   const adapters = createAdapterRegistry([claudeAdapter]);
   const subscriptions = createSubscriptionService({ store, adapters });
