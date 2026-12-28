@@ -549,7 +549,11 @@ test("HermesAdapter：expiry_finalized 与 session_read_only 返回清晰拒绝�
 
 test("HermesAdapter：createSession 新建无头会话解析 session_id 并支持 Relay create_session", async (t) => {
   const dir = mkdtempSync(join(tmpdir(), "relay-hermes-create-"));
-  t.after(() => rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 }));
+  let store;
+  t.after(() => {
+    store?.close();
+    rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
+  });
   const dbPath = join(dir, "state.db");
   const cwd = join(dir, "project");
   mkdirSync(cwd, { recursive: true });
@@ -607,8 +611,7 @@ test("HermesAdapter：createSession 新建无头会话解析 session_id 并支�
   assert.ok((calls[0].input ?? "").length > 0);
 
   // 通过 RelayService create_session 端点调用，验证端到端接通。
-  const store = openRelayStore({ dataDir: join(dir, "relay-db") });
-  t.after(() => store.close());
+  store = openRelayStore({ dataDir: join(dir, "relay-db") });
   const relay = createRelayService({
     store,
     adapters: createAdapterRegistry([adapter]),
