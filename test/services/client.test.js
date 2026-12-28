@@ -740,11 +740,11 @@ test('前置安装抽屉：按本机实测自动默认勾选接力 Skill，豆�
   ui.nodes(tree).find(n => n.type === 'button' && n.children.includes('前置安装接入')).props.onClick();
   tree = ui.render(); await ui.flush(); tree = ui.render(); await ui.flush(); tree = ui.render();
 
-  // 左侧导航应包含 5 个独立 Agent（含豆包）
+  // 左侧导航应包含 6 个独立 Agent（含 Grok 与豆包）
   const navAgents = ui.nodes(tree)
     .filter(n => n.props?.['data-dsh-part'] === 'setup-agent-tab')
     .map(n => n.props['data-agent']);
-  assert.deepEqual(navAgents, ['claude', 'codex', 'agy', 'hermes', 'doubao']);
+  assert.deepEqual(navAgents, ['claude', 'codex', 'agy', 'hermes', 'grok', 'doubao']);
 
   // Claude 页应按本机实测默认勾选 claude-notify（支持跨本 Agent 会话）、codex-notify 和 agy-notify，不勾 hermes-notify（未检测到）与 doubao-notify（未登录）
   const checkedSkillNames = () => ui.nodes(tree)

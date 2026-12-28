@@ -11,6 +11,7 @@ const AGENT_DISPLAY: Record<string, string> = {
   codex: "Codex",
   agy: "Antigravity",
   hermes: "Hermes",
+  grok: "Grok",
   doubao: "豆包",
 };
 

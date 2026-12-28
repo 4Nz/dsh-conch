@@ -11,7 +11,7 @@ import {
 import { basename, dirname } from "node:path";
 import { randomUUID } from "node:crypto";
 
-export const KNOWN_ALIAS_AGENTS = ["dsh", "agy", "claude", "codex", "hermes", "doubao"] as const;
+export const KNOWN_ALIAS_AGENTS = ["dsh", "agy", "claude", "codex", "hermes", "grok", "doubao"] as const;
 export type KnownAliasAgent = (typeof KNOWN_ALIAS_AGENTS)[number];
 
 export interface AgentAliasEntry {
@@ -54,6 +54,7 @@ const CANONICAL_LABELS: Record<KnownAliasAgent, string> = {
   claude: "Claude",
   codex: "Codex",
   hermes: "Hermes",
+  grok: "Grok",
   doubao: "豆包",
 };
 
@@ -64,6 +65,7 @@ const BUILTIN_SYNONYMS: Record<string, KnownAliasAgent> = {
   claude: "claude",
   codex: "codex",
   hermes: "hermes",
+  grok: "grok",
   doubao: "doubao",
   豆包: "doubao",
 };
@@ -75,6 +77,7 @@ const LEGACY_FACTORY_DISPLAY_NAMES: Record<KnownAliasAgent, string> = {
   claude: "Claude",
   codex: "Codex",
   hermes: "Hermes",
+  grok: "Grok",
   doubao: "豆包",
 };
 
@@ -146,6 +149,10 @@ export function defaultAgentAliasConfig(): AgentAliasConfig {
       hermes: {
         display_name: "爱马仕",
         aliases: ["赫尔墨斯", "Hermes Agent", "小马", "马哥", "神使", "Nous"],
+      },
+      grok: {
+        display_name: "Grok",
+        aliases: ["Grok CLI", "Grok Build", "xAI", "格罗克", "老马", "马斯克"],
       },
       doubao: {
         display_name: "豆包",

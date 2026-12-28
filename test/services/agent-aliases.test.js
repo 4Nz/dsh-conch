@@ -37,9 +37,13 @@ test("agent-aliases：首次 ensure 写入默认大肥鱼/哈基米 JSON 配置�
   assert.equal(store.resolve("CC"), "claude");
   assert.equal(store.resolve("考迪克斯"), "codex");
   assert.equal(store.resolve("爱马仕"), "hermes");
+  assert.equal(store.resolve("格罗克"), "grok");
+  assert.equal(store.resolve("马斯克"), "grok");
+  assert.equal(store.resolve("xAI"), "grok");
   assert.match(before.summary, /大肥鱼\/[^；]* = DSH（dsh）/);
   assert.match(before.summary, /哈基米\/[^；]* = Antigravity（agy）/);
   assert.match(before.summary, /爱马仕\/[^；]* = Hermes（hermes）/);
+  assert.match(before.summary, /Grok CLI\/[^；]* = Grok（grok）/);
   assert.match(before.summary, /豆姐\/豆糕[^；]* = 豆包（doubao）/);
 
   // 首次 ensure 落盘默认 JSON。

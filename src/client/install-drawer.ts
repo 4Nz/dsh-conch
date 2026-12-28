@@ -30,6 +30,7 @@ const NAV_AGENTS: readonly {
   { id: "codex", name: "Codex", sub: "Desktop / CLI" },
   { id: "agy", name: "Antigravity", sub: "Sidecar · 沙箱" },
   { id: "hermes", name: "Hermes", sub: "无头后台 CLI" },
+  { id: "grok", name: "Grok", sub: "无头后台 CLI" },
   { id: "doubao", name: "豆包", sub: "独立账号接入", divider: true },
 ];
 
@@ -173,8 +174,8 @@ export function renderInstallDrawer(ctx: InstallDrawerContext) {
           className: `setup-pill ${attentionCount > 0 ? "warn" : readyCount > 0 ? "ok" : "idle"}`,
         },
         attentionCount > 0
-          ? `${readyCount}/5 已就绪 · ${attentionCount} 项需处理`
-          : `${readyCount}/5 已就绪`,
+          ? `${readyCount}/${NAV_AGENTS.length} 已就绪 · ${attentionCount} 项需处理`
+          : `${readyCount}/${NAV_AGENTS.length} 已就绪`,
       ),
     attentionCount > 0 &&
       onSyncAll &&
@@ -589,6 +590,22 @@ export function renderInstallDrawer(ctx: InstallDrawerContext) {
           "p",
           { className: "muted small" },
           "完成本页「安装 / 修复」后，会将 dsh-notify、create-agent-notify 及勾选的接力 Skill 写入 Hermes 的 skills 目录。订阅进度直接只读 state.db，消息续接与新建任务直接经无头 hermes CLI 后台执行，无需开启桌面端、终端会话或 Sidecar。",
+        ),
+      );
+    }
+
+    if (installAgent === "grok") {
+      return h(
+        "div",
+        {
+          className: "setup-card",
+          "data-dsh-part": "grok-headless-guide",
+        },
+        h("strong", { className: "setup-card-title" }, "Grok 采用无头后台接入，自动防 TUI 并发写冲突"),
+        h(
+          "p",
+          { className: "muted small" },
+          "完成本页「安装 / 修复」后，会将 dsh-notify、create-agent-notify 及勾选的接力 Skill 写入 ~/.grok/skills/。订阅进度只读 session_search.sqlite 与 chat_history.jsonl；消息续接经无头 grok -p 后台执行（保留本机权限策略，不自动开启 --always-approve），若目标会话正被活跃终端 TUI 持有会自动保护拦截。",
         ),
       );
     }

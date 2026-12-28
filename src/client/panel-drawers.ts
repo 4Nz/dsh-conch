@@ -65,6 +65,7 @@ export function renderCreateDrawer(ctx: {
         ["codex", "Codex"],
         ["agy", "Antigravity"],
         ["hermes", "Hermes"],
+        ["grok", "Grok"],
       ]),
       agent === "codex" &&
         h(
@@ -83,6 +84,12 @@ export function renderCreateDrawer(ctx: {
           "div",
           { className: "notice muted small" },
           "选择已有的 Hermes 会话进行订阅。订阅只读 state.db，不接管原会话；发送消息直接经无头 hermes CLI 续接，无需打开桌面端或终端会话。",
+        ),
+      agent === "grok" &&
+        h(
+          "div",
+          { className: "notice muted small" },
+          "选择已有的 Grok 会话进行订阅。订阅只读本地会话记录，不接管原会话；发送消息经无头 grok -p 续接，若该会话正被活跃 TUI 进程持有会自动拦截防冲突。",
         ),
       fieldSelect(
         "外部会话",
@@ -361,7 +368,10 @@ export function renderDetailDrawer(
       sub.status !== "ended" &&
         h("button", { disabled: busy, onClick: () => onOpenEdit(sub) }, "修改配置"),
     ),
-    (sub.agent === "codex" || sub.agent === "agy" || sub.agent === "hermes") &&
+    (sub.agent === "codex" ||
+      sub.agent === "agy" ||
+      sub.agent === "hermes" ||
+      sub.agent === "grok") &&
       !canSend &&
       h(
         "p",
@@ -396,13 +406,18 @@ export function renderDetailDrawer(
       !sub.schedule_task_id &&
       h("p", { className: "warn" }, "已选频率，宿主提醒尚未就绪，等待对账。"),
     eventSection,
-    (sub.agent === "codex" || sub.agent === "agy" || sub.agent === "hermes") &&
+    (sub.agent === "codex" ||
+      sub.agent === "agy" ||
+      sub.agent === "hermes" ||
+      sub.agent === "grok") &&
       h(
         "p",
         { className: "notice muted" },
         sub.agent === "hermes"
           ? "Hermes 订阅与查阅只读 state.db；发送消息直接通过无头 hermes CLI 续接，不要求打开会话，历史读取状态未知不代表任务完成。"
-          : "订阅和查阅不要求会话可发送；发送能力以当前连接与会话检查结果为准，实时状态未知不代表任务完成。",
+          : sub.agent === "grok"
+            ? "Grok 订阅与查阅只读本地会话记录；发送消息通过无头 grok -p 续接（保留本机权限策略，活跃 TUI 持有时自动保护），历史读取状态未知不代表任务完成。"
+            : "订阅和查阅不要求会话可发送；发送能力以当前连接与会话检查结果为准，实时状态未知不代表任务完成。",
       ),
     h("footer", null, controls),
   );

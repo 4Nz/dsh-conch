@@ -89,6 +89,7 @@ function cleanAgyChildEnv(baseEnv: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
   delete next.CODEX_THREAD_ID;
   delete next.CODEX_SESSION_ID;
   delete next.HERMES_SESSION_ID;
+  delete next.GROK_SESSION_ID;
   return next;
 }
 

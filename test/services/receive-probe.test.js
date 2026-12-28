@@ -14,6 +14,7 @@ import { createClaudeAdapter } from "../../lib/adapters/claude/index.js";
 import { createCodexAdapter } from "../../lib/adapters/codex/index.js";
 import { createAgyAdapter } from "../../lib/adapters/agy/index.js";
 import { createHermesAdapter } from "../../lib/adapters/hermes/index.js";
+import { createGrokAdapter } from "../../lib/adapters/grok/index.js";
 import { createDoubaoAdapter } from "../../lib/adapters/doubao/index.js";
 import { createAdapterRegistry } from "../../lib/adapters/registry.js";
 import { createRelayService } from "../../lib/services/relay.js";
@@ -316,6 +317,32 @@ test("Codex、Agy、Hermes 与豆包声明接收探针能力并按各自边界�
   assert.equal(hermes.capabilities().receiveProbe, true);
   assert.equal((await hermes.probeReceive("20261217_120000_abc123")).status, "ready");
   assert.equal((await hermes.probeReceive("20261217_999999_missing")).status, "unready");
+
+  // Grok: 空闲会话 -> ready；活跃 TUI 持有 -> unready；不存在 -> unready。
+  const grokSessionsDir = join(root, "grok-sessions");
+  const grokSessionDir = join(grokSessionsDir, encodeURIComponent("/tmp/proj"), S1);
+  mkdirSync(grokSessionDir, { recursive: true });
+  writeFileSync(
+    join(grokSessionDir, "summary.json"),
+    JSON.stringify({ info: { id: S1, cwd: "/tmp/proj" }, updated_at: "2026-12-28T02:00:00Z", num_messages: 1 }),
+  );
+  const grokActiveFile = join(root, "grok-active.json");
+  let grokHeld = false;
+  writeFileSync(grokActiveFile, JSON.stringify([{ session_id: S1, pid: 12345, cwd: "/tmp/proj" }]));
+  const grok = createGrokAdapter({
+    sessionsDir: grokSessionsDir,
+    searchDbPath: join(grokSessionsDir, "session_search.sqlite"),
+    activeSessionsPath: grokActiveFile,
+    isPidAlive: () => grokHeld,
+    runner: async () => ({ code: 0, stdout: "{}", stderr: "", timedOut: false }),
+  });
+  assert.equal(grok.capabilities().receiveProbe, true);
+  assert.equal((await grok.probeReceive(S1)).status, "ready");
+  grokHeld = true;
+  const grokHeldProbe = await grok.probeReceive(S1);
+  assert.equal(grokHeldProbe.status, "unready");
+  assert.equal(grokHeldProbe.process_key, `grok:pid:12345:session:${S1}`);
+  assert.equal((await grok.probeReceive("22222222-2222-4222-8222-222222222222")).status, "unready");
 
   // 豆包: 明确声明不支持云端接收探针，不假装成功。
   const doubao = createDoubaoAdapter({

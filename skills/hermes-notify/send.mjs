@@ -10,21 +10,26 @@ const targetAgent = {
   'codex-notify': 'codex',
   'agy-notify': 'agy',
   'hermes-notify': 'hermes',
+  'grok-notify': 'grok',
   'doubao-notify': 'doubao',
 }[basename(dirname(fileURLToPath(import.meta.url)))];
 const uuidSessionId = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const hermesSessionId = /^[A-Za-z0-9][A-Za-z0-9_-]{5,127}$/;
+const grokSessionId = /^[A-Za-z0-9][A-Za-z0-9_-]{5,127}$/;
 const doubaoSessionId = /^[A-Za-z0-9_-]{6,64}$/;
 
 export function isValidSessionId(agent, id) {
   if (typeof id !== 'string') return false;
   if (agent === 'hermes') return hermesSessionId.test(id);
+  if (agent === 'grok') return grokSessionId.test(id);
   if (agent === 'doubao') return doubaoSessionId.test(id);
   return uuidSessionId.test(id);
 }
 
 function normalizeSessionId(agent, id) {
-  return agent === 'hermes' || agent === 'doubao' ? id : id.toLowerCase();
+  if (agent === 'hermes' || agent === 'doubao') return id;
+  if (agent === 'grok') return uuidSessionId.test(id) ? id.toLowerCase() : id;
+  return id.toLowerCase();
 }
 
 export async function readStdinText({ stream = process.stdin, maxBytes = 64 * 1024, timeoutMs = 15000 } = {}) {
@@ -83,7 +88,9 @@ function unambiguousEnvSessionId(agent, env = process.env) {
       ? env.ANTIGRAVITY_CONVERSATION_ID?.trim()
       : agent === 'hermes'
         ? env.HERMES_SESSION_ID?.trim()
-        : null;
+        : agent === 'grok'
+          ? env.GROK_SESSION_ID?.trim()
+          : null;
   return raw && isValidSessionId(agent, raw) ? normalizeSessionId(agent, raw) : null;
 }
 
@@ -101,15 +108,16 @@ export function resolveSource(input = {}, env = process.env) {
     const claude = env.CLAUDE_CODE_SESSION_ID?.trim();
     const agy = env.ANTIGRAVITY_CONVERSATION_ID?.trim();
     const hermes = env.HERMES_SESSION_ID?.trim();
-    const sources = [Boolean(thread || session), Boolean(claude), Boolean(agy), Boolean(hermes)].filter(Boolean).length;
+    const grok = env.GROK_SESSION_ID?.trim();
+    const sources = [Boolean(thread || session), Boolean(claude), Boolean(agy), Boolean(hermes), Boolean(grok)].filter(Boolean).length;
     if ((thread && session && thread.toLowerCase() !== session.toLowerCase()) || sources > 1)
       throw new Error('来源会话环境冲突，请用 --source-agent 与 --source-session-id 指定已核实的当前会话');
-    id = thread || session || claude || agy || hermes;
+    id = thread || session || claude || agy || hermes || grok;
     if (!id) return null;
-    agent = thread || session ? 'codex' : claude ? 'claude' : agy ? 'agy' : 'hermes';
+    agent = thread || session ? 'codex' : claude ? 'claude' : agy ? 'agy' : hermes ? 'hermes' : 'grok';
   }
-  if (!['codex', 'claude', 'agy', 'hermes'].includes(agent) || !isValidSessionId(agent, id))
-    throw new Error('来源必须同时提供 Agent（codex/claude/agy/hermes）与真实会话 ID');
+  if (!['codex', 'claude', 'agy', 'hermes', 'grok'].includes(agent) || !isValidSessionId(agent, id))
+    throw new Error('来源必须同时提供 Agent（codex/claude/agy/hermes/grok）与真实会话 ID');
   const normalized = normalizeSessionId(agent, id);
   if (explicit) {
     const envId = unambiguousEnvSessionId(agent, env);
@@ -155,7 +163,7 @@ function shouldStopWaitingProgress(output) {
 }
 
 export async function sendMessage(input, { env = process.env, home = homedir(), retryDelaysMs = [300, 1000], pollIntervalMs = 3000 } = {}) {
-  if (!targetAgent) throw new Error('请保留 claude-notify、codex-notify、agy-notify、hermes-notify 或 doubao-notify 的 Skill 目录名');
+  if (!targetAgent) throw new Error('请保留 claude-notify、codex-notify、agy-notify、hermes-notify、grok-notify 或 doubao-notify 的 Skill 目录名');
   const resolving = input?.resolve === true;
   if (resolving && (typeof input.session_name !== 'string' || !input.session_name.trim() || input.session_name.length > 500))
     throw new Error('查找必须提供会话名称');
@@ -178,7 +186,7 @@ export async function sendMessage(input, { env = process.env, home = homedir(), 
     || typeof input.content !== 'string' || !input.content.trim() || input.content.length > 2000))
     throw new Error(targetAgent === 'doubao'
       ? '必须提供本插件创建的豆包会话 ID 和 1～2000 字符的正文'
-      : targetAgent === 'hermes'
+      : targetAgent === 'hermes' || targetAgent === 'grok'
         ? '必须提供真实目标会话 ID 和 1～2000 字符的正文'
         : '必须提供真实目标会话 UUID 和 1～2000 字符的正文');
   if ((query || resolving) && (input.source_agent !== undefined || input.source_session_id !== undefined || input.omit_source !== undefined))
@@ -215,7 +223,7 @@ export async function sendMessage(input, { env = process.env, home = homedir(), 
     ? 30000
     : (query || resolving)
       ? 15000
-      : (targetAgent === 'hermes' || targetAgent === 'doubao')
+      : (targetAgent === 'hermes' || targetAgent === 'grok' || targetAgent === 'doubao')
         ? 90000
         : targetAgent === 'agy'
           ? 45000
