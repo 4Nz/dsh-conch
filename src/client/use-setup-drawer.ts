@@ -504,13 +504,28 @@ export function useSetupDrawer({
       const changed = report.items.filter(
         (i) => i.action && i.action !== "skipped" && i.action !== "none",
       ).length;
+      const pendingItems = report.items.filter((i) => i.status !== "ok");
+      const onlyGrokLoginPending =
+        installAgent === "grok" &&
+        report.overall === "needs_action" &&
+        pendingItems.length > 0 &&
+        pendingItems.every(
+          (i) =>
+            i.key === "grok_auth" &&
+            (i.status === "missing" || i.status === "outdated"),
+        );
       if (endpoint === "setup_check") setSetupMessage("检查完成。");
       else if (endpoint === "setup_uninstall")
         setSetupMessage("已卸载 channel 配置，通知 Skill 保留。");
-      else if (
+      else if (onlyGrokLoginPending) {
+        const expired = pendingItems.some((i) => i.status === "outdated");
+        setSetupMessage(
+          `${changed > 0 ? `安装完成，本次处理 ${changed} 项；` : "前置 Skill 与配置已就绪；"}Grok ${expired ? "登录凭证已过期" : "尚未登录"}，请先在终端运行 grok login（或设置 XAI_API_KEY），完成后点击「检查安装状态」。`,
+        );
+      } else if (
         report.overall === "needs_action" ||
         report.overall === "unavailable" ||
-        report.items.some((i) => i.status !== "ok")
+        pendingItems.length > 0
       )
         setInstallError(
           `${changed > 0 ? `本次已处理 ${changed} 项，但` : ""}仍有安装项未就绪，请查看下方待处理项或展开安装详情。`,

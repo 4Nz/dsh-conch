@@ -6,6 +6,7 @@ import {
   existsSync,
   mkdirSync,
   mkdtempSync,
+  readdirSync,
   readFileSync,
   rmSync,
   writeFileSync,
@@ -13,6 +14,9 @@ import {
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { createAdapterRegistry } from "../../lib/adapters/registry.js";
+import { createRelayService } from "../../lib/services/relay.js";
+import { parseAgent } from "../../lib/services/relay/validators.js";
 import { createSetupService, aliasesRuleText } from "../../lib/services/setup.js";
 import {
   createAgentAliasStore,
@@ -540,4 +544,142 @@ test("grok-notify 与 dsh-notify：HTTP 端到端支持查找、发送、进度�
   assert.equal(notified.accepted, true);
   assert.equal(requests.at(-1).body.agent, "grok");
   assert.equal(requests.at(-1).body.external_session_id, SESSION_GROK_2);
+});
+
+test("Relay 服务端 setup_check / setup_install / setup_overview 完整放行 grok 且重复安装幂等", async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), "relay-grok-rpc-setup-"));
+  t.after(() =>
+    rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 }),
+  );
+  const homeDir = join(dir, "home");
+  const grokHome = join(homeDir, ".grok");
+  mkdirSync(grokHome, { recursive: true });
+  const credFile = join(dir, "notification-client.json");
+  const creds = makeFakeCreds(credFile);
+
+  const fakeAdapter = (agent) => ({
+    agent,
+    capabilities: () => ({
+      listSessions: true,
+      snapshot: true,
+      sendMessage: true,
+      createSession: agent === "grok",
+    }),
+    listSessions: async () => [],
+    snapshot: async () => ({ status: "idle", cursor: null }),
+    sendMessage: async () => ({ status: "sent" }),
+  });
+  const adapters = createAdapterRegistry([
+    fakeAdapter("claude"),
+    fakeAdapter("codex"),
+    fakeAdapter("agy"),
+    fakeAdapter("hermes"),
+    fakeAdapter("grok"),
+    fakeAdapter("doubao"),
+  ]);
+
+  // 确认默认与带 registry 的 parseAgent 错误文案均包含 grok，不会出现漏掉 grok 的白名单提示。
+  assert.throws(() => parseAgent("unknown-agent", undefined, adapters), /grok/);
+  assert.throws(() => parseAgent("unknown-agent"), /grok/);
+  assert.equal(parseAgent("grok", undefined, adapters), "grok");
+  assert.equal(parseAgent("格罗克", undefined, adapters), "grok");
+
+  const setup = createSetupService({
+    homeDir,
+    env: { GROK_HOME: grokHome },
+    skillsDir: skillsRoot,
+    run: async () => ({ code: 1, stdout: "", stderr: "", timedOut: false }),
+    codexRunner: async () => ({ code: 1, stdout: "", stderr: "", timedOut: false }),
+    agyRunner: async () => ({ code: 1, stdout: "", stderr: "", timedOut: false }),
+    hermesRunner: async () => ({ code: 1, stdout: "", stderr: "", timedOut: false }),
+    grokRunner: async () => ({
+      code: 0,
+      stdout: "grok 1.0.97\n",
+      stderr: "",
+      timedOut: false,
+    }),
+    channel: { registrations: () => [], probe: async () => ({ status: "idle" }) },
+    listAgents: async () => [],
+    channelCredentials: creds,
+    notificationCredentials: creds,
+    pushServerStatus: () => ({
+      listening: true,
+      host: "127.0.0.1",
+      port: 37421,
+      error: null,
+    }),
+    supportedNotifyAgents: () =>
+      adapters.list().filter((item) => item.capabilities.sendMessage).map((item) => item.agent),
+  });
+
+  const relay = createRelayService({
+    adapters,
+    setup,
+    store: {},
+    subscriptions: {},
+    checks: {},
+    notifications: {},
+    createDshSession: async () => ({ id: "dsh-1", title: "D" }),
+    listDshSessions: async () => [],
+    hasDshSession: async () => true,
+  });
+
+  // 1. 未登录时 setup_check / setup_install 放行 grok 并安装 Skill，返回登录提示。
+  const checked = await relay.call("setup_check", {
+    agent: "grok",
+    optional_skills: ["grok-notify"],
+  });
+  assert.equal(checked.ok, true);
+  assert.equal(checked.value.agent, "grok");
+  assert.equal(checked.value.overall, "needs_action");
+  assert.equal(checked.value.items.find((i) => i.key === "grok_auth")?.status, "missing");
+
+  const firstInstall = await relay.call("setup_install", {
+    agent: "grok",
+    optional_skills: ["grok-notify"],
+  });
+  assert.equal(firstInstall.ok, true);
+  assert.equal(firstInstall.value.overall, "needs_action");
+  assert.equal(firstInstall.value.items.find((i) => i.key === "skill")?.action, "installed");
+  assert.equal(firstInstall.value.items.find((i) => i.key === "create-agent-notify")?.action, "installed");
+  assert.equal(firstInstall.value.items.find((i) => i.key === "grok-notify")?.action, "installed");
+  assert.equal(firstInstall.value.items.find((i) => i.key === "grok_auth")?.action, "none");
+
+  // 2. 未登录状态下重复安装保持幂等，已安装 Skill 均 skipped 且不产生备份。
+  const repeatNoAuth = await relay.call("setup_install", {
+    agent: "grok",
+    optional_skills: ["grok-notify"],
+  });
+  assert.equal(repeatNoAuth.ok, true);
+  assert.equal(repeatNoAuth.value.overall, "needs_action");
+  for (const key of ["notification", "skill", "create-agent-notify", "grok-notify"]) {
+    const item = repeatNoAuth.value.items.find((i) => i.key === key);
+    assert.equal(item?.status, "ok");
+    assert.equal(item?.action, "skipped");
+    assert.equal(item?.backup, undefined);
+  }
+  const skillDirFiles = readdirSync(join(grokHome, "skills", "grok-notify"));
+  assert.equal(skillDirFiles.some((f) => f.endsWith(".bak")), false);
+
+  // 3. overview 中包含 grok 且 detected 为 true。
+  const overview = await relay.call("setup_overview", { refresh: true });
+  assert.equal(overview.ok, true);
+  const grokRow = overview.value.agents.find((a) => a.agent === "grok");
+  assert.ok(grokRow);
+  assert.equal(grokRow.configured, true);
+  assert.equal(grokRow.detected, true);
+  assert.equal(overview.value.detected_agents?.grok?.installed, true);
+
+  // 4. 补齐登录凭证后重复执行 setup_install 返回 ok 且零改动。
+  writeFileSync(
+    join(grokHome, "auth.json"),
+    JSON.stringify({ "https://auth.x.ai::u1": { key: "tok", refresh_token: "rt" } }),
+  );
+  const repeatLoggedIn = await relay.call("setup_install", {
+    agent: "grok",
+    optional_skills: ["grok-notify"],
+  });
+  assert.equal(repeatLoggedIn.ok, true);
+  assert.equal(repeatLoggedIn.value.overall, "ok");
+  assert.ok(repeatLoggedIn.value.items.every((i) => i.status === "ok" && i.action === "skipped"));
 });
