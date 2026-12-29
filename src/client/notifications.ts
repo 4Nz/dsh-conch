@@ -194,12 +194,12 @@ export function AgentRelayIcon({
   const setupBadge = useSetupBadge(rpc);
   const title =
     setupBadge === "conflict"
-      ? "海螺（检测到另一个 DSH 实例正在运行，请先关闭后重试）"
+      ? "conch 海螺（检测到另一个 DSH 实例正在运行，请先关闭后重试）"
       : setupBadge === "attention"
-        ? "海螺（前置接入有待处理或冲突项）"
+        ? "conch 海螺（前置接入有待处理或冲突项）"
         : setupBadge === "info"
-          ? "海螺（有版本更新或接入引导）"
-          : "海螺";
+          ? "conch 海螺（有版本更新或接入引导）"
+          : "conch 海螺";
   return h(
     "span",
     {

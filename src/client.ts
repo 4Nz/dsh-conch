@@ -729,7 +729,7 @@ export function AgentRelayPanel({ rpc, openSession }: PanelProps) {
       className: "btn-star",
       "data-dsh-part": "star-link",
       "aria-label": "点个 star",
-      title: "前往 GitHub 为大肥鱼吹海螺点个 Star",
+      title: "前往 GitHub 为 conch 海螺点个 Star",
     },
     h(
       "span",
@@ -826,9 +826,8 @@ export function AgentRelayPanel({ rpc, openSession }: PanelProps) {
         { className: "topbar-left" },
         h(
           "div",
-          { className: "brand" },
+          { className: "brand", title: "conch 海螺" },
           h("span", { className: "brand-mark" }, ConchGlyph({ size: 24 })),
-          h("h1", null, "大肥鱼吹海螺"),
         ),
         h(
           "nav",
@@ -1835,7 +1834,7 @@ export function apply(ctx: RelayClientContext): void {
             name: "sidebar.panellist",
             id: PANEL_ID,
             order: 50,
-            label: () => "海螺",
+            label: () => "conch 海螺",
             inject: () => ({
               rpc: ctx.connection.rpc,
               openSession: (id: string) => ctx.uiWorkspace.openSession(id),
