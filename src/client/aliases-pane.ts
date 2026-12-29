@@ -29,6 +29,7 @@ const ALIAS_ORDER: readonly { id: string; label: string }[] = [
   { id: "claude", label: "Claude Code" },
   { id: "codex", label: "Codex" },
   { id: "hermes", label: "Hermes" },
+  { id: "grok", label: "Grok" },
   { id: "doubao", label: "豆包" },
 ];
 

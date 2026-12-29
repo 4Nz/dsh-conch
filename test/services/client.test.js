@@ -978,6 +978,7 @@ test('极简三页签面板：展示大肥鱼吹海螺与外链点个 star，接
       claude: { display_name: 'Claude', aliases: ['CC'] },
       codex: { display_name: 'Codex', aliases: [] },
       hermes: { display_name: 'Hermes', aliases: [] },
+      grok: { display_name: 'Grok', aliases: ['格罗克'] },
       doubao: { display_name: '豆包', aliases: [] },
     },
   };
@@ -1131,7 +1132,7 @@ test('极简三页签面板：展示大肥鱼吹海螺与外链点个 star，接
   tree = ui.render(); await ui.flush(); tree = ui.render();
   assert.equal(calls.some(c => c.endpoint === 'agent_aliases'), true);
   const editor = ui.nodes(tree).find(node => node.props.className === 'alias-editor-list');
-  assert.deepEqual(logos(editor), ['dsh', 'agy', 'claude', 'codex', 'hermes', 'doubao']);
+  assert.deepEqual(logos(editor), ['dsh', 'agy', 'claude', 'codex', 'hermes', 'grok', 'doubao']);
   for (const icon of ui.nodes(editor).filter(node => node.props['data-agent-logo'])) {
     assert.equal(icon.props['aria-hidden'], true);
     const graphic = icon.children[0];
@@ -1183,4 +1184,149 @@ test('极简三页签面板：展示大肥鱼吹海螺与外链点个 star，接
   assert.equal(aliasField().props.readOnly, true);
   assert.equal(saveButton().props.disabled, false);
   assert.ok(ui.nodes(tree).some(node => node.children.includes('20/20')));
+});
+
+test('Grok 前置安装页：展示专属详情文案、未登录不误报安装失败、重复安装幂等且接力页正确识别 Grok', async () => {
+  const calls = [];
+  let loggedIn = false;
+  let installed = false;
+  const catalog = [
+    { name: 'claude-notify', label: '向 Claude 接力', target_agent: 'claude', files: ['SKILL.md', 'send.mjs'], available: true, reason: null },
+    { name: 'grok-notify', label: '向 Grok 接力（无头后台）', target_agent: 'grok', files: ['SKILL.md', 'send.mjs', 'start.mjs', 'directory.mjs'], available: true, reason: null },
+  ];
+  const makeGrokReport = (isInstall) => {
+    const firstInstall = isInstall && !installed;
+    if (isInstall) installed = true;
+    const skillAction = firstInstall ? 'installed' : 'skipped';
+    const items = [
+      { key: 'grok', status: 'ok', action: isInstall ? 'skipped' : undefined, message: 'Grok CLI 1.0.97（无头模式，无需打开会话）' },
+      loggedIn
+        ? { key: 'grok_auth', status: 'ok', action: isInstall ? 'skipped' : undefined, message: '已检测到有效的 ~/.grok/auth.json 登录凭证' }
+        : { key: 'grok_auth', status: 'missing', action: isInstall ? 'none' : undefined, message: '未检测到 ~/.grok/auth.json 或 XAI_API_KEY；请先在终端运行 grok login 完成登录' },
+      { key: 'notification', status: installed ? 'ok' : 'missing', action: isInstall ? skillAction : undefined, message: '通知凭证已就绪' },
+      { key: 'skill', status: installed ? 'ok' : 'missing', action: isInstall ? skillAction : undefined, message: 'dsh-notify 已安装' },
+      { key: 'create-agent-notify', status: installed ? 'ok' : 'missing', action: isInstall ? skillAction : undefined, message: 'create-agent-notify 已安装' },
+      { key: 'grok-notify', status: installed ? 'ok' : 'missing', action: isInstall ? skillAction : undefined, message: 'grok-notify 已安装' },
+    ];
+    return {
+      agent: 'grok',
+      overall: !loggedIn || !installed ? 'needs_action' : firstInstall ? 'changed' : 'ok',
+      version: '1.0.97',
+      items,
+      optional_skills: catalog,
+      installed_optional_skills: installed ? ['grok-notify'] : [],
+      next_steps: loggedIn ? [] : ['Grok 尚未登录：请先在终端运行 grok login（或设置 XAI_API_KEY），完成后即可使用无头续接与新建任务'],
+    };
+  };
+  const makeOverview = () => ({
+    plugin_version: '0.4.4',
+    previous_version: null,
+    upgraded: false,
+    dismissed: true,
+    first_time: false,
+    auto_synced_count: 0,
+    needs_attention: false,
+    show_banner: false,
+    checked_at: Date.now(),
+    agents: [
+      {
+        agent: 'grok',
+        configured: installed,
+        detected: true,
+        overall: loggedIn && installed ? 'ok' : 'needs_action',
+        version: '1.0.97',
+        installed_optional_skills: installed ? ['grok-notify'] : [],
+        outdated: [],
+        missing: loggedIn ? [] : [{ key: 'grok_auth', status: 'missing', message: '未登录' }],
+        conflict: [],
+        updated_items: [],
+        next_steps: [],
+      },
+    ],
+    detected_agents: {
+      grok: { installed: true, reason: 'Grok CLI 1.0.97' },
+    },
+  });
+
+  const rpc = {
+    async call(_c, method, args) {
+      const endpoint = method.split('/').at(-1);
+      calls.push({ endpoint, args });
+      if (endpoint === 'agents') return { ok: true, value: [{ agent: 'grok', capabilities: { listSessions: true, snapshot: true, sendMessage: true, createSession: true } }] };
+      if (endpoint === 'list') return { ok: true, value: { items: [], next_cursor: null } };
+      if (endpoint === 'relay_records') {
+        return {
+          ok: true,
+          value: {
+            items: [
+              { id: 'msg-grok-1', kind: 'message', source_agent: 'dsh', target_agent: 'grok', summary: '让 Grok 排查配置', status: 'sent', updated_at: 2000 },
+            ],
+            counts: { all: 1, warn: 0, sent: 1, running: 0, done: 0 },
+            next_cursor: null,
+          },
+        };
+      }
+      if (endpoint === 'setup_overview') return { ok: true, value: makeOverview() };
+      if (endpoint === 'setup_check') {
+        if (args.agent === 'grok') return { ok: true, value: makeGrokReport(false) };
+        return { ok: true, value: { agent: args.agent, overall: 'ok', version: '1.0.0', items: [], optional_skills: catalog, installed_optional_skills: [], next_steps: [] } };
+      }
+      if (endpoint === 'setup_install') {
+        assert.equal(args.agent, 'grok');
+        return { ok: true, value: makeGrokReport(true) };
+      }
+      return { ok: true, value: {} };
+    },
+  };
+
+  const ui = clientHarness(rpc);
+  const allText = () => ui.nodes(tree).flatMap(n => n.children.filter(c => typeof c === 'string')).join(' ');
+  let tree = ui.render(); await ui.flush(); tree = ui.render();
+
+  // 接力页应显示 Grok 而非「来源未知」
+  ui.nodes(tree).find(n => n.props?.['data-dsh-part'] === 'panel-tab' && n.props['data-tab'] === 'relay').props.onClick();
+  tree = ui.render(); await ui.flush(); tree = ui.render();
+  assert.ok(allText().includes('Grok'));
+  assert.equal(allText().includes('来源未知'), false);
+
+  // 切到配置页 -> Grok 标签
+  ui.nodes(tree).find(n => n.props?.['data-dsh-part'] === 'panel-tab' && n.props['data-tab'] === 'setup').props.onClick();
+  tree = ui.render(); await ui.flush(); tree = ui.render();
+  ui.nodes(tree).find(n => n.props?.['data-dsh-part'] === 'setup-agent-tab' && n.props['data-agent'] === 'grok').props.onClick();
+  tree = ui.render(); await ui.flush(); tree = ui.render(); await ui.flush(); tree = ui.render();
+
+  // 展开安装详情展示 Grok 专属文案，不回落到 Codex 文案，且展示待登录指引
+  assert.ok(allText().includes('为 Grok 一次配好无头接入'));
+  assert.equal(allText().includes('npm install -g @openai/codex'), false);
+  assert.ok(ui.nodes(tree).some(n => n.props?.['data-dsh-part'] === 'grok-login-guide'));
+  assert.ok(allText().includes('grok login'));
+  assert.equal(ui.nodes(tree).some(n => n.props?.role === 'alert'), false);
+
+  // 未登录状态下点击「安装 / 修复」：安装 Skill 成功，提示登录而非报红错
+  ui.nodes(tree).find(n => n.type === 'button' && n.children.includes('安装 / 修复')).props.onClick();
+  await ui.flush(); tree = ui.render(); await ui.flush(); tree = ui.render();
+  assert.equal(ui.nodes(tree).some(n => n.props?.role === 'alert'), false, '未登录不得以 role=alert 误报为安装失败');
+  const statusNode1 = ui.nodes(tree).find(n => n.props?.role === 'status');
+  assert.ok(statusNode1 && statusNode1.children.join('').includes('grok login'));
+  const grokTab = ui.nodes(tree).find(n => n.props?.['data-dsh-part'] === 'setup-agent-tab' && n.props['data-agent'] === 'grok');
+  assert.ok(ui.nodes(grokTab).some(n => n.children.includes('待登录')));
+
+  // 未登录状态下重复点击「安装 / 修复」：幂等提示登录，无红错
+  ui.nodes(tree).find(n => n.type === 'button' && n.children.includes('安装 / 修复')).props.onClick();
+  await ui.flush(); tree = ui.render();
+  assert.equal(ui.nodes(tree).some(n => n.props?.role === 'alert'), false);
+  const statusNode2 = ui.nodes(tree).find(n => n.props?.role === 'status');
+  assert.ok(statusNode2 && statusNode2.children.join('').includes('前置 Skill 与配置已就绪'));
+
+  // 模拟登录后重新检查并再次执行安装：返回已就绪、无改动
+  loggedIn = true;
+  ui.nodes(tree).find(n => n.type === 'button' && n.children.includes('检查安装状态')).props.onClick();
+  await ui.flush(); tree = ui.render();
+  assert.ok(allText().includes('已登录'));
+  assert.equal(ui.nodes(tree).some(n => n.props?.['data-dsh-part'] === 'grok-login-guide'), false);
+  ui.nodes(tree).find(n => n.type === 'button' && n.children.includes('重新检查并修复')).props.onClick();
+  await ui.flush(); tree = ui.render();
+  assert.equal(ui.nodes(tree).some(n => n.props?.role === 'alert'), false);
+  const statusNode3 = ui.nodes(tree).find(n => n.props?.role === 'status');
+  assert.ok(statusNode3 && statusNode3.children.join('').includes('无需改动，所有项已就绪'));
 });

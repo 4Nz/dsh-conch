@@ -121,8 +121,15 @@ function navStatusMeta(
   }
   if (row.conflict.length > 0 || row.overall === "unavailable")
     return { tone: "bad", text: "异常" };
-  if (row.outdated.length > 0 || row.missing.length > 0)
+  if (row.outdated.length > 0 || row.missing.length > 0) {
+    if (
+      id === "grok" &&
+      [...row.missing, ...row.outdated].every((item) => item.key === "grok_auth")
+    ) {
+      return { tone: "warn", text: "待登录" };
+    }
     return { tone: "warn", text: "需处理" };
+  }
   return { tone: "ok", text: "已就绪" };
 }
 
@@ -820,7 +827,7 @@ export function renderInstallDrawer(ctx: InstallDrawerContext) {
                   h(
                     "strong",
                     null,
-                    `${SETUP_ITEM[item.key] ?? notifyCatalog.find((entry) => entry.name === item.key)?.label ?? item.key}：${SETUP_LABEL[item.status] ?? item.status}`,
+                    `${SETUP_ITEM[item.key] ?? notifyCatalog.find((entry) => entry.name === item.key)?.label ?? item.key}：${itemStatusText(item)}`,
                   ),
                   h("div", { className: "muted" }, item.message),
                 ),
@@ -1178,18 +1185,72 @@ export function renderInstallDrawer(ctx: InstallDrawerContext) {
     }
 
     if (installAgent === "grok") {
+      const authItem = setupReport?.items?.find((i) => i.key === "grok_auth");
+      const authTone =
+        authItem?.status === "ok"
+          ? "ok"
+          : authItem?.status === "missing" || authItem?.status === "outdated"
+            ? "warn"
+            : null;
+      const authBadge =
+        authItem?.status === "ok"
+          ? "已登录"
+          : authItem?.status === "outdated"
+            ? "登录已过期"
+            : authItem?.status === "missing"
+              ? "待登录"
+              : null;
+      const needsLogin =
+        authItem?.status === "missing" || authItem?.status === "outdated";
       return h(
         "div",
         {
           className: "setup-card",
           "data-dsh-part": "grok-headless-guide",
         },
-        h("strong", { className: "setup-card-title" }, "Grok 采用无头后台接入，自动防 TUI 并发写冲突"),
+        h(
+          "div",
+          { className: "setup-card-head" },
+          h(
+            "strong",
+            { className: "setup-card-title" },
+            "Grok 采用无头后台接入，自动防 TUI 并发写冲突",
+          ),
+          authTone &&
+            authBadge &&
+            h("span", { className: `setup-pill ${authTone}` }, authBadge),
+        ),
         h(
           "p",
           { className: "muted small" },
           "完成本页「安装 / 修复」后，会将 dsh-notify、create-agent-notify 及勾选的接力 Skill 写入 ~/.grok/skills/。订阅进度只读 session_search.sqlite 与 chat_history.jsonl；消息续接经无头 grok -p 后台执行（保留本机权限策略，不自动开启 --always-approve），若目标会话正被活跃终端 TUI 持有会自动保护拦截。",
         ),
+        needsLogin &&
+          h(
+            "div",
+            { className: "setup-section", "data-dsh-part": "grok-login-guide" },
+            h(
+              "p",
+              { className: "warn small" },
+              authItem?.status === "outdated"
+                ? "Grok 登录凭证已过期，请先在终端重新登录（或设置 XAI_API_KEY），完成后点击「检查安装状态」。未登录不影响先安装 Skill。"
+                : "尚未检测到 Grok 登录凭证，请先在终端运行 grok login（或设置 XAI_API_KEY），完成后点击「检查安装状态」。未登录不影响先安装 Skill。",
+            ),
+            h(
+              "div",
+              { className: "setup-cmd-row" },
+              h("code", { className: "setup-cmd-code" }, "grok login"),
+              h(
+                "button",
+                {
+                  type: "button",
+                  className: "small",
+                  onClick: () => copyCommand("grok login"),
+                },
+                "复制登录命令",
+              ),
+            ),
+          ),
       );
     }
 
@@ -1244,6 +1305,15 @@ export function renderInstallDrawer(ctx: InstallDrawerContext) {
     }
 
     return null;
+  }
+
+  function itemStatusText(item: { key: string; status: string }): string {
+    if (item.key === "grok_auth") {
+      if (item.status === "missing") return "未登录";
+      if (item.status === "outdated") return "登录已过期";
+      if (item.status === "ok") return "已登录";
+    }
+    return SETUP_LABEL[item.status] ?? item.status;
   }
 
   function renderLocalAgentPane() {
@@ -1437,7 +1507,7 @@ export function renderInstallDrawer(ctx: InstallDrawerContext) {
                   h(
                     "strong",
                     null,
-                    `${SETUP_ITEM[item.key] ?? notifyCatalog.find((entry) => entry.name === item.key)?.label ?? item.key}：${SETUP_LABEL[item.status] ?? item.status}`,
+                    `${SETUP_ITEM[item.key] ?? notifyCatalog.find((entry) => entry.name === item.key)?.label ?? item.key}：${itemStatusText(item)}`,
                   ),
                   h("div", { className: "muted" }, item.message),
                 ),
@@ -1468,7 +1538,9 @@ export function renderInstallDrawer(ctx: InstallDrawerContext) {
                 ? "为 Antigravity 一次配好接入（兼容 macOS 与 Windows）：通知 Skill 与 create-agent-notify 默认必装，写入 ~/.gemini/config/skills；同时写入桌面桥接 Sidecar 配置。已正常的项不会改动，修改前自动备份。"
                 : installAgent === "hermes"
                   ? "为 Hermes 一次配好无头接入：通知 Skill 与 create-agent-notify 默认必装，写入 $HERMES_HOME/skills。订阅、主动通知、无头续接与后台新建均不依赖打开会话，不需要 channel 或 Sidecar。"
-                  : "为 Codex 一次配好接入：通知 Skill 与 create-agent-notify 默认必装；若仅装了 Codex Desktop、缺少独立 CLI，首次安装默认执行 npm install -g @openai/codex；Windows 上若 PowerShell 策略拦截 codex.ps1，会自动备份移除 .ps1 以解析到 codex.cmd。",
+                  : installAgent === "grok"
+                    ? "为 Grok 一次配好无头接入：通知 Skill 与 create-agent-notify 默认必装，写入 ~/.grok/skills（或 $GROK_HOME/skills）。订阅只读本地会话记录，消息续接与后台新建经无头 grok CLI 执行，不需要 channel 或 Sidecar；如尚未登录请在终端运行 grok login（或配置 XAI_API_KEY）。"
+                    : "为 Codex 一次配好接入：通知 Skill 与 create-agent-notify 默认必装；若仅装了 Codex Desktop、缺少独立 CLI，首次安装默认执行 npm install -g @openai/codex；Windows 上若 PowerShell 策略拦截 codex.ps1，会自动备份移除 .ps1 以解析到 codex.cmd。",
           ),
           setupReport?.agy_sandbox &&
             installAgent === "agy" &&
@@ -1494,7 +1566,7 @@ export function renderInstallDrawer(ctx: InstallDrawerContext) {
                           ? "error"
                           : "warn",
                   },
-                  `${SETUP_ITEM[item.key] ?? notifyCatalog.find((entry) => entry.name === item.key)?.label ?? item.key}：${SETUP_LABEL[item.status] ?? item.status} · ${item.message}`,
+                  `${SETUP_ITEM[item.key] ?? notifyCatalog.find((entry) => entry.name === item.key)?.label ?? item.key}：${itemStatusText(item)} · ${item.message}`,
                   item.backup
                     ? h("span", { className: "muted" }, `（备份：${item.backup}）`)
                     : null,
