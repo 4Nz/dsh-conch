@@ -57,7 +57,7 @@ test("客户端面板注入 RPC 和会话跳转，卸载回收注册", () => {
   assert.equal(typeof notifyWatcher.options.inject().rpc.call, 'function');
   assert.equal(typeof notifyWatcher.options.inject().openSession, 'function');
   assert.ok(panelIcon);
-  assert.equal(panelIcon.options.label(), '海螺');
+  assert.equal(panelIcon.options.label(), 'conch 海螺');
   assert.equal(leading.options.inject().unread, watcher.options.inject().unread);
   const unread = { subscribe() {}, getSnapshot: () => new Map([['receiver', { sequence: 1 }]]) };
   assert.equal(leading.component({ sessionId: 'other', unread }), null);
@@ -491,7 +491,7 @@ test('AgentRelayIcon 适配宿主传入的侧栏尺寸且不重复挂载通知�
  const fallback = iconComponent({ rpc });
  assert.equal(fallback.props.style.width, '16px');
  assert.equal(fallback.props.style.flexShrink, 0);
- assert.equal(fallback.props.title, '海螺');
+ assert.equal(fallback.props.title, 'conch 海螺');
  assert.equal(fallback.children.at(-1).children.length, 5, 'A1 海螺 + 双声波图标应包含 5 条线性路径');
  await ui.flush();
  assert.equal(methods.some(m => m.endsWith('/notify_poll')), false, '侧栏图标不再持有桌面通知轮询');
@@ -796,7 +796,7 @@ test('前置安装抽屉：按本机实测自动默认勾选接力 Skill，豆�
   const loginBtns = ui.nodes(tree).filter(n => n.type === 'button' && n.children.includes('登录豆包'));
   assert.equal(loginBtns.length, 1, '豆包页常规态只应在底部操作栏渲染一个「登录豆包」按钮');
   const claudeDistRow = ui.nodes(dist).find(n => n.props?.className === 'setup-dist-row' && ui.nodes(n).some(x => x.children?.includes('Claude Code')));
-  ui.nodes(claudeDistRow).find(n => n.type === 'button' && n.children.includes('一键补装')).props.onClick();
+  ui.nodes(claudeDistRow).find(n => n.type === 'button' && n.children.includes('补装')).props.onClick();
   await ui.flush(); tree = ui.render();
   const installCall = calls.find(c => c.endpoint === 'setup_install' && c.args?.agent === 'claude');
   assert.ok(installCall && installCall.args.optional_skills.includes('doubao-notify'));
