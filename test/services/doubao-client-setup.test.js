@@ -167,7 +167,7 @@ test("前置安装抽屉：豆包页签支持 web / cli 二选一互斥切换、
 
   const ui = clientHarness(rpc);
   let tree = ui.render(); await ui.flush(); tree = ui.render();
-  ui.nodes(tree).find((n) => n.type === "button" && n.children.includes("前置安装接入")).props.onClick();
+  ui.nodes(tree).find((n) => n.props?.["data-dsh-part"] === "panel-tab" && n.props["data-tab"] === "setup").props.onClick();
   tree = ui.render(); await ui.flush(); tree = ui.render();
 
   // 切换到豆包页签：默认 web 模式，展示模式开关和网页登录卡片，不展示 CLI 卡片。
