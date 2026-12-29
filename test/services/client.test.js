@@ -1070,7 +1070,8 @@ test('极简三页签面板：展示大肥鱼吹海螺与外链点个 star，接
   const ui = clientHarness(rpc);
   let tree = ui.render(); await ui.flush(); tree = ui.render();
 
-  // 顶栏应包含「大肥鱼吹海螺」与纯外链「点个 star」按钮
+  // 顶栏隐藏重复品牌图标，仅保留主导航和外链按钮
+  assert.equal(ui.nodes(tree).some(n => n.props?.className === 'brand-mark'), false);
   const star = ui.nodes(tree).find(n => n.type === 'a' && n.props?.['data-dsh-part'] === 'star-link');
   assert.ok(star, '应渲染外链「点个 star」按钮');
   assert.equal(star.props.href, 'https://github.com/4Nz/dsh-conch');

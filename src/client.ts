@@ -30,7 +30,6 @@ import { agentMark, panelIcon } from "./client/panel-icons.js";
 import { filterSelect } from "./client/drawer.js";
 import {
   AgentRelayIcon,
-  ConchGlyph,
   NotifyWatcher,
 } from "./client/notifications.js";
 import { renderInstallDrawer } from "./client/install-drawer.js";
@@ -824,11 +823,6 @@ export function AgentRelayPanel({ rpc, openSession }: PanelProps) {
       h(
         "div",
         { className: "topbar-left" },
-        h(
-          "div",
-          { className: "brand", title: "conch 海螺" },
-          h("span", { className: "brand-mark" }, ConchGlyph({ size: 24 })),
-        ),
         h(
           "nav",
           { className: "tabs", "aria-label": "海螺主导航" },

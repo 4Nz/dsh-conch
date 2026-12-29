@@ -71,12 +71,10 @@ export const panelCss = `
 .ar .row,.ar .actions{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
 .ar .between{justify-content:space-between}
 .ar .topbar,.ar .body{width:100%;max-width:1192px;margin-inline:auto;padding-inline:var(--gutter)}
-.ar .topbar,.ar .topbar-left,.ar .brand,.ar .tabs,.ar .topbar-actions{display:flex;align-items:center;flex-wrap:wrap}
+.ar .topbar,.ar .topbar-left,.ar .tabs,.ar .topbar-actions{display:flex;align-items:center;flex-wrap:wrap}
 .ar .topbar{justify-content:space-between;gap:0 16px;border-bottom:1px solid var(--line);flex:none}
-.ar .topbar-left{gap:0 40px;min-width:0}
-.ar .brand,.ar .topbar-actions{gap:9px;min-height:72px}
-.ar .brand-mark{display:grid;place-items:center;width:36px;height:36px;border-radius:12px;color:var(--key);background:var(--tint)}
-.ar .brand h1{font-size:var(--heading);font-weight:600;margin:0;letter-spacing:.025em;line-height:26px}
+.ar .topbar-left{gap:0;min-width:0}
+.ar .topbar-actions{gap:9px;min-height:72px}
 .ar .tabs{gap:20px}
 .ar .tab-btn{display:inline-flex;align-items:center;gap:6px;height:72px;padding:0 5px;position:relative;background:transparent;border:0;font-size:var(--secondary);font-weight:500;color:var(--muted)}
 .ar .tab-btn:hover:not(:disabled){color:var(--ink);background:transparent}
@@ -274,7 +272,7 @@ export const panelCss = `
   .ar .topbar-left{display:contents}
   .ar .tabs{order:1;width:100%}
   .ar .tab-btn{height:42px}
-  .ar .brand,.ar .topbar-actions{min-height:52px}
+  .ar .topbar-actions{min-height:52px}
   .ar .body{padding-block:16px}
 }
 @container conch (max-width:720px){
@@ -303,9 +301,6 @@ export const panelCss = `
 }
 @container conch (max-width:460px){
   .ar .topbar{column-gap:6px}
-  .ar .brand{gap:6px}
-  .ar .brand h1{font-size:var(--body-size)}
-  .ar .brand-mark{width:26px;height:26px}
   .ar .topbar-actions :is(.btn-star,.btn-feedback,.btn-subtle){--control-font:0px;width:30px;gap:0}
   .ar .topbar-actions{--control-pad:5px}
   .ar .setup-nav{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:4px}
