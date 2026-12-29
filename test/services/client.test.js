@@ -496,6 +496,7 @@ test('AgentRelayIcon 适配宿主传入的侧栏尺寸且不重复挂载通知�
  assert.equal(glyph.props.viewBox, '0 0 16 16');
  assert.equal(glyph.props.stroke, 'currentColor');
  assert.equal(glyph.children.length, 1, '图标使用单一旋转组保持 45 度方向');
+ assert.equal(glyph.children[0].props.transform, 'translate(2 1.8) scale(.74) rotate(45 8 8)');
  assert.equal(glyph.children[0].children.length, 5, '扇贝轮廓、两道放射纹与两道声波');
  await ui.flush();
  assert.equal(methods.some(m => m.endsWith('/notify_poll')), false, '侧栏图标不再持有桌面通知轮询');

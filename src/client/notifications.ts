@@ -173,7 +173,7 @@ export function ConchGlyph({ size = 16 }: { size?: number }) {
     // 五瓣扇贝沿中轴 x=5.75 对称，整体抬高 45°，壳口和声波朝右上方。
     h(
       "g",
-      { transform: "translate(2 1.8) scale(.74) rotate(-45 8 8)" },
+      { transform: "translate(2 1.8) scale(.74) rotate(45 8 8)" },
       h("path", {
         d: "M4 11.6 1.2 8.8 C.15 7.75 .65 6 2 5.8 C1.55 4.2 3.1 3.15 4.25 4 " +
           "C4.55 2.15 6.95 2.15 7.25 4 C8.4 3.15 9.95 4.2 9.5 5.8 " +
