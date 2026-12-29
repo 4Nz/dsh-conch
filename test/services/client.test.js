@@ -492,7 +492,7 @@ test('AgentRelayIcon 适配宿主传入的侧栏尺寸且不重复挂载通知�
  assert.equal(fallback.props.style.width, '16px');
  assert.equal(fallback.props.style.flexShrink, 0);
  assert.equal(fallback.props.title, 'conch 海螺');
- assert.equal(fallback.children.at(-1).children.length, 5, 'A1 海螺 + 双声波图标应包含 5 条线性路径');
+ assert.equal(fallback.children.at(-1).children.length, 5, '贝壳轮廓、旋纹与双声波图标应包含 5 条线性路径');
  await ui.flush();
  assert.equal(methods.some(m => m.endsWith('/notify_poll')), false, '侧栏图标不再持有桌面通知轮询');
 });
