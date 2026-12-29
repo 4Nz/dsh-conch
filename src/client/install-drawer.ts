@@ -349,12 +349,12 @@ export function renderInstallDrawer(ctx: InstallDrawerContext) {
         h(
           "span",
           { className: "setup-section-title" },
-          "从其他 Agent 呼叫豆包（doubao-notify 分发状态）",
+          "其他 Agent → 豆包",
         ),
         h(
           "span",
           { className: "muted small" },
-          "一键向本地 Agent 补装 doubao-notify",
+          "为需要调用豆包的 Agent 安装通知技能",
         ),
       ),
       h(
@@ -398,7 +398,7 @@ export function renderInstallDrawer(ctx: InstallDrawerContext) {
                         Boolean(doubaoDistributing),
                       onClick: () => onInstallDoubaoToAgent(entry.id),
                     },
-                    isBusyThis ? "补装中…" : "一键补装",
+                isBusyThis ? "安装中…" : "补装",
                   ),
           );
         }),
@@ -413,10 +413,15 @@ export function renderInstallDrawer(ctx: InstallDrawerContext) {
       h(
         "div",
         { className: "setup-card-head" },
-        h("strong", { className: "setup-card-title" }, "豆包接入模式（二选一）"),
+        h(
+          "div",
+          { className: "setup-card-heading" },
+          h("strong", { className: "setup-card-title" }, "豆包接入方式"),
+          h("span", { className: "muted small" }, "选择一种方式，登录态彼此独立"),
+        ),
         h(
           "span",
-          { className: "setup-pill idle" },
+          { className: "setup-pill setup-mode-current" },
           activeDoubaoMode === "cli" ? "当前：本地 CLI 模式" : "当前：云端网页模式",
         ),
       ),
@@ -437,11 +442,11 @@ export function renderInstallDrawer(ctx: InstallDrawerContext) {
               if (activeDoubaoMode !== "web") onUpdateDoubaoMode?.({ mode: "web" });
             },
           },
-          h("span", { className: "setup-mode-title" }, "云端网页模式（默认）"),
+          h("span", { className: "setup-mode-title" }, "云端网页模式"),
           h(
             "span",
             { className: "setup-mode-desc" },
-            "浏览器扫码/短信登录，无需本机 CLI，轻量问答与深度思考。",
+            "浏览器登录即可使用，适合日常问答与信息检索。",
           ),
         ),
         h(
@@ -462,14 +467,14 @@ export function renderInstallDrawer(ctx: InstallDrawerContext) {
           h(
             "span",
             { className: "setup-mode-desc" },
-            "接入本机 doubao CLI，支持工作目录、多模型、历史订阅与技能安装。",
+            "使用本机 CLI，支持工作目录、多模型与历史订阅。",
           ),
         ),
       ),
       h(
         "p",
         { className: "muted small" },
-        "切换模式仅切换豆包路由引擎，不会删除已保存的网页版 Cookie 或 CLI 登录态（两套凭证物理隔离）。",
+        "切换只改变路由，网页版 Cookie 与 CLI 登录态都会保留。",
       ),
     );
   }
@@ -908,18 +913,18 @@ export function renderInstallDrawer(ctx: InstallDrawerContext) {
             h(
               "div",
               { className: "row" },
-              h("strong", null, "豆包（Doubao · 云端网页模式）"),
+              h("strong", { className: "setup-card-title" }, "豆包接入"),
               h(
                 "span",
-                { className: `setup-pill ${tone}` },
-                DOUBAO_AUTH_LABEL[state] ?? state,
+                { className: "setup-pill setup-mode-current" },
+                "云端网页模式",
               ),
             ),
           ),
           h(
             "p",
             { className: "muted small" },
-            "单向多轮对话与实时信息检索接入，无需工作目录，登录后即可通过 doubao-notify 跨 Agent 呼叫豆包。",
+            "浏览器登录后即可使用豆包问答与信息检索，也可通过 doubao-notify 接收其他 Agent 的消息。",
           ),
         ),
         h(
@@ -934,14 +939,21 @@ export function renderInstallDrawer(ctx: InstallDrawerContext) {
             h(
               "strong",
               { className: "setup-card-title" },
-              `豆包登录态：${DOUBAO_AUTH_LABEL[state] ?? state}`,
+              "登录状态",
+            ),
+            h(
+              "span",
+              { className: `setup-pill ${tone}` },
+              DOUBAO_AUTH_LABEL[state] ?? state,
             ),
           ),
           h("p", { className: "muted small" }, auth.message),
           h(
             "p",
             { className: "muted small" },
-            "打开独立 Chrome 或 Edge 窗口完成扫码/短信登录后自动保存至本机私有文件，供 doubao-notify 跨 Agent 接力使用。",
+            state === "signed_out"
+              ? "点击右下角「登录豆包」，在独立浏览器中完成扫码或短信登录。凭证仅保存在本机。"
+              : "登录态保存在本机私有文件，仅供当前 DSH 使用。",
           ),
           onDoubaoAction &&
             state === "logging_in" &&
