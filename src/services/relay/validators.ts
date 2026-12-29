@@ -1,4 +1,4 @@
-import { createHash } from "node:crypto";
+import { relayMessageKey } from "../../storage/relay-source.js";
 import type { AdapterRegistry } from "../../adapters/registry.js";
 import type { Agent } from "../../storage/index.js";
 import {
@@ -25,7 +25,7 @@ export function text(value: unknown, name: string, max = 500): string {
 }
 
 export function externalMessageId(requestId: unknown): string {
-  return `external:${createHash("sha256").update(text(requestId, "request_id")).digest("hex")}`;
+  return relayMessageKey(text(requestId, "request_id"));
 }
 
 export function messageContent(value: unknown): string {

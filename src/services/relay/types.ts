@@ -34,6 +34,8 @@ export const endpoints = [
   "mute",
   "agents",
   "agent_aliases",
+  "agent_aliases_save",
+  "relay_records",
   "sessions",
   "resolve_session",
   "create_session",
@@ -99,6 +101,8 @@ export interface RelayServiceOptions {
   setup?: SetupService;
   // 当前豆包激活模式（web / cli），默认 web。
   doubaoMode?: () => DoubaoMode;
+  // 插件数据目录（用于只读聚合 background-jobs 接力记录）。
+  dataDir?: string;
   // 同会话并发发送时的最长排队等待时长（毫秒，默认 12000）。
   sendLockWaitMs?: number;
 }

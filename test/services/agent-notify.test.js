@@ -227,6 +227,17 @@ for (const name of ['claude-notify', 'codex-notify', 'agy-notify']) {
     );
     assert.equal(sender.resolveSource({ omit_source: true }, { CODEX_THREAD_ID: codex }), null);
     assert.throws(() => sender.resolveSource({ omit_source: true, source_agent: 'claude', source_session_id: claude }), /来源/);
+    const traceEnv = name === 'claude'
+      ? { CLAUDE_CODE_SESSION_ID: claude }
+      : name === 'agy'
+        ? { ANTIGRAVITY_CONVERSATION_ID: agy }
+        : { CODEX_THREAD_ID: codex };
+    const traced = sender.resolveSource({
+      request_id: 'child-request', trace_id: 'trace-request', trace_title: '并行评审', parent_request_id: 'parent-request',
+    }, traceEnv);
+    assert.equal(traced.trace_id, 'trace-request');
+    assert.equal(traced.trace_title, '并行评审');
+    assert.equal(traced.parent_request_id, 'parent-request');
     assert.equal(sender.withSource('原文', null, '旧请求'), '原文');
   });
 }

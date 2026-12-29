@@ -1101,7 +1101,7 @@ if (process.argv[1] && await realpath(process.argv[1]) === await realpath(self))
         if (key === 'stdin') { input.stdin = true; continue; }
         if (key === 'cli') { input.cli_only = true; continue; }
         if (key === 'desktop-queue') { input.desktop_queue = true; continue; }
-        if (!['request-id', 'cwd', 'content', 'content-file', 'title', 'reply-agent', 'reply-session-id', 'source-agent', 'source-session-id'].includes(key) || args[i + 1] === undefined)
+        if (!['request-id', 'cwd', 'content', 'content-file', 'title', 'reply-agent', 'reply-session-id', 'source-agent', 'source-session-id', 'trace-id', 'trace-title', 'parent-request-id'].includes(key) || args[i + 1] === undefined)
           throw new Error('新建使用 --cwd --request-id 与正文（--stdin、--content 或 --content-file）；查询使用 --status --request-id');
         input[key.replaceAll('-', '_')] = args[++i];
       }

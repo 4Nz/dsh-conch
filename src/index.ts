@@ -439,6 +439,7 @@ function startFullRuntime(
     onQueued: () => channel.tick(),
     setup,
     doubaoMode: () => doubaoModeStore.mode(),
+    dataDir,
   });
   const operations = new Set<Promise<unknown>>();
   bridge.recover();

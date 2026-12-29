@@ -94,7 +94,30 @@ function unambiguousEnvSessionId(agent, env = process.env) {
   return raw && isValidSessionId(agent, raw) ? normalizeSessionId(agent, raw) : null;
 }
 
+function hasTrace(input) {
+  return input.trace_id !== undefined || input.trace_title !== undefined || input.parent_request_id !== undefined;
+}
+
 export function resolveSource(input = {}, env = process.env) {
+  const source = resolveSession(input, env);
+  if (!hasTrace(input)) return source;
+  if (!source) throw new Error('关联接力任务需要明确的来源会话');
+  const field = (key, max) => {
+    const value = input[key];
+    if (typeof value !== 'string' || !value.trim() || value.length > max || /[\r\n]/.test(value))
+      throw new Error(`${key} 必须是 1～${max} 字符的单行文本`);
+    return value.trim();
+  };
+  const metadata = { ...source, trace_id: field('trace_id', 128) };
+  if (input.trace_title !== undefined) metadata.trace_title = field('trace_title', 120);
+  if (input.parent_request_id !== undefined) {
+    metadata.parent_request_id = field('parent_request_id', 500);
+    if (metadata.parent_request_id === input.request_id) throw new Error('父请求不能是本次请求');
+  }
+  return metadata;
+}
+
+function resolveSession(input, env) {
   const explicit = input.source_agent !== undefined || input.source_session_id !== undefined;
   if (input.omit_source === true) {
     if (explicit) throw new Error('省略来源不能与显式来源同时使用');
@@ -184,6 +207,8 @@ export async function sendMessage(input, { env = process.env, home = homedir(), 
   const query = input.status === true || progress;
   const cfgFile = configPath(env, home);
   const doubaoMode = targetAgent === 'doubao' ? await readLocalDoubaoMode(cfgFile) : 'web';
+  if (hasTrace(input) && (query || resolving || targetAgent === 'doubao'))
+    throw new Error('查询和豆包单向投递不接受接力关联参数');
   if (input.wait !== undefined && !progress)
     throw new Error('--wait 仅支持与 --progress 一起使用');
   if (input.wait !== undefined && targetAgent === 'doubao' && doubaoMode !== 'cli')
@@ -397,6 +422,9 @@ if (process.argv[1] && (import.meta.url === pathToFileURL(resolve(process.argv[1
       'session-name',
       'source-agent',
       'source-session-id',
+      'trace-id',
+      'trace-title',
+      'parent-request-id',
       'wait',
       'cwd',
       'model',

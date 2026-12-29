@@ -41,17 +41,22 @@ function sameSkillSet(a: readonly string[], b: readonly string[]): boolean {
 
 export function useSetupDrawer({
   call,
+  active,
   drawer,
   setDrawer,
+  onOpenSetup,
   setError,
   setNotice,
 }: {
   call: RelayCall;
+  active?: boolean;
   drawer: string;
   setDrawer: (value: string) => void;
+  onOpenSetup?: () => void;
   setError: (value: string) => void;
   setNotice: (value: string) => void;
 }) {
+  const isOpen = active ?? drawer === "install";
   const [installAgent, setInstallAgent] = useState("claude");
   const [notifyCatalog, setNotifyCatalog] = useState<NotifySkillEntry[]>([]);
   const [enableAgySandbox, setEnableAgySandbox] = useState(false);
@@ -120,7 +125,12 @@ export function useSetupDrawer({
     syncDoubaoModeFromOverview(setupOverview);
     setDoubaoAuth(setupOverview?.doubao?.auth ?? null);
     setDoubaoError("");
-    setDrawer("install");
+    if (onOpenSetup) {
+      setDrawer("");
+      onOpenSetup();
+    } else {
+      setDrawer("install");
+    }
     if (!setupOverview) void refreshSetupOverview(false);
   }
 
@@ -146,9 +156,9 @@ export function useSetupDrawer({
           ? `已一键同步 ${updated} 项前置接入配置。`
           : "所有已接入 Agent 的前置配置均已是最新。";
       setNotice(summary);
-      if (drawer === "install") {
+      if (isOpen) {
         setSetupMessage(summary);
-        if (installAgent !== "doubao") {
+        if (installAgent !== "doubao" && installAgent !== "general") {
           void call<SetupReport>("setup_check", {
             agent: installAgent,
             optional_skills: optionalSkills,
@@ -163,7 +173,7 @@ export function useSetupDrawer({
     } catch (e) {
       const message = (e as Error).message;
       setError(message);
-      if (drawer === "install") setInstallError(message);
+      if (isOpen) setInstallError(message);
     } finally {
       setSetupSyncBusy(false);
     }
@@ -188,10 +198,16 @@ export function useSetupDrawer({
     doubaoModeConfig.mode ?? setupOverview?.doubao?.mode ?? "web";
 
   useEffect(() => {
-    if (drawer !== "install") return;
+    if (!isOpen) return;
     let live = true;
     setInstallError("");
     setSetupMessage("");
+    if (installAgent === "general") {
+      setSetupReport(null);
+      return () => {
+        live = false;
+      };
+    }
     if (installAgent === "doubao" && activeDoubaoMode === "web") {
       setSetupReport(null);
       void call<DoubaoAccessView>("team_doubao", { action: "status" })
@@ -247,13 +263,14 @@ export function useSetupDrawer({
     return () => {
       live = false;
     };
-  }, [drawer, installAgent, optionalSkills, activeDoubaoMode]);
+  }, [isOpen, installAgent, optionalSkills, activeDoubaoMode]);
 
   // 若 setupOverview 晚于首次 setup_check 到达且用户尚未手动改过勾选，按本机探测结果自动补全推荐 Skill。
   useEffect(() => {
     if (
-      drawer !== "install" ||
+      !isOpen ||
       (installAgent === "doubao" && activeDoubaoMode === "web") ||
+      installAgent === "general" ||
       !setupOverview ||
       !setupReport ||
       (setupReport.agent && setupReport.agent !== installAgent) ||
@@ -276,7 +293,7 @@ export function useSetupDrawer({
       setOptionalSkills(recommended);
     }
   }, [
-    drawer,
+    isOpen,
     installAgent,
     activeDoubaoMode,
     setupOverview,
@@ -286,16 +303,16 @@ export function useSetupDrawer({
 
   // 连通测试进行中时每 2 秒刷新一次结果。
   useEffect(() => {
-    if (drawer !== "install" || probe?.status !== "waiting") return;
+    if (!isOpen || probe?.status !== "waiting") return;
     const timer = setInterval(() => {
       void call<ProbeState>("setup_probe_status").then(setProbe).catch(() => {});
     }, 2000);
     return () => clearInterval(timer);
-  }, [drawer, probe?.status]);
+  }, [isOpen, probe?.status]);
 
   // 豆包独立浏览器登录进行中时每 1.5 秒轮询登录态；状态切换后自动刷新总览与当前页检查报告。
   useEffect(() => {
-    if (drawer !== "install" || doubaoAuth?.state !== "logging_in") return;
+    if (!isOpen || doubaoAuth?.state !== "logging_in") return;
     let stopped = false;
     let pending = false;
     const timer = setInterval(async () => {
@@ -333,7 +350,7 @@ export function useSetupDrawer({
       stopped = true;
       clearInterval(timer);
     };
-  }, [drawer, doubaoAuth?.state, installAgent, optionalSkills]);
+  }, [isOpen, doubaoAuth?.state, installAgent, optionalSkills]);
 
   async function runDoubaoAction(
     action: "login" | "check" | "cancel" | "logout",

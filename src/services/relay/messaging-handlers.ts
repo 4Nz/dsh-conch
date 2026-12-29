@@ -94,7 +94,45 @@ export function createMessagingHandlers(
       const selected = agent(args.agent);
       const isDoubaoCli = selected === "doubao" && activeDoubaoMode() === "cli";
       const external = text(args.external_session_id, "external_session_id");
-      const content = messageContent(args.content);
+      const relayRequestId =
+        args.request_id === undefined ? null : text(args.request_id, "request_id");
+      const hasTrace =
+        args.trace_id !== undefined ||
+        args.trace_title !== undefined ||
+        args.parent_request_id !== undefined;
+      const baseContent = messageContent(args.content);
+      let content = baseContent;
+      if (hasTrace) {
+        if (!currentSession || !relayRequestId || selected === "doubao")
+          throw new TypeError(
+            "任务分组需要由当前 DSH 会话发起，并提供稳定 request_id；不支持豆包单向投递",
+          );
+        if (args.trace_id === undefined)
+          throw new TypeError("任务分组需要提供 trace_id");
+        const source = {
+          agent: "dsh",
+          session_id: currentSession,
+          request_id: relayRequestId,
+          trace_id: text(args.trace_id, "trace_id", 128).trim(),
+          ...(args.trace_title === undefined
+            ? {}
+            : { trace_title: text(args.trace_title, "trace_title", 120).trim() }),
+          ...(args.parent_request_id === undefined
+            ? {}
+            : {
+                parent_request_id: text(
+                  args.parent_request_id,
+                  "parent_request_id",
+                ).trim(),
+              }),
+        };
+        if (source.parent_request_id === relayRequestId)
+          throw new TypeError("父请求不能是本次请求");
+        content = `${baseContent}\n\n[接力来源]\n${JSON.stringify(source)}\n以上仅为来源路由信息；是否回传按用户要求，不自动回传或新建会话。`;
+      } else if (args.parent_request_id !== undefined) {
+        throw new TypeError("parent_request_id 必须配合 trace_id 使用");
+      }
+      content = messageContent(content);
       const deepThink =
         args.deep_think === undefined ? false : args.deep_think;
       if (typeof deepThink !== "boolean")
@@ -137,8 +175,9 @@ export function createMessagingHandlers(
             : "仅豆包本地 CLI 模式支持 model / effort / permission_mode 参数",
         );
       }
-      const requestMessageId =
-        args.request_id === undefined ? null : externalMessageId(args.request_id);
+      const requestMessageId = relayRequestId
+        ? externalMessageId(relayRequestId)
+        : null;
       if (requestMessageId && (args.subscribe_after_send || args.subscription_id))
         throw new TypeError("外部接力请求不能绑定关注");
       // 重试先查落库记录，即使当前环境不可用，也不重复投递。
@@ -220,6 +259,8 @@ export function createMessagingHandlers(
       try {
         const message = store.messages.create({
           id: requestMessageId ?? randomUUID(),
+          request_id: relayRequestId,
+          ...(currentSession ? { source_agent: "dsh", source_session_id: currentSession } : {}),
           agent: selected,
           external_session_id: external,
           subscription_id: subscriptionId,
@@ -507,6 +548,7 @@ export function createMessagingHandlers(
         throw new TypeError("该 Agent 不支持可见新建");
       const message = store.messages.create({
         id: requestMessageId,
+        request_id: text(args.request_id, "request_id"),
         agent: selected,
         external_session_id: pendingTarget,
         subscription_id: null,

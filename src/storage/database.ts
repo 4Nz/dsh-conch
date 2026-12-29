@@ -2,6 +2,19 @@ import { DatabaseSync } from "node:sqlite";
 import { mkdirSync, openSync, closeSync, chmodSync } from "node:fs";
 import { isAbsolute, join } from "node:path";
 import { migrations } from "./schema.js";
+import { relaySource } from "./relay-source.js";
+
+function backfillRelaySources(db: DatabaseSync) {
+  const update = db.prepare(`UPDATE relay_message SET request_id=?, source_agent=?,
+    source_session_id=?, trace_id=?, trace_title=?, parent_request_id=? WHERE id=?`);
+  const rows = db.prepare("SELECT id, content FROM relay_message WHERE instr(content, '[接力来源]') > 0");
+  for (const row of rows.iterate()) {
+    const source = relaySource({ id: String(row.id), content: String(row.content) });
+    if (!source) continue;
+    update.run(source.request_id, source.source_agent, source.source_session_id,
+      source.trace_id, source.trace_title, source.parent_request_id, row.id);
+  }
+}
 
 export function transaction<T>(db: DatabaseSync, fn: () => T): T {
   if (db.isTransaction) throw new TypeError("不支持嵌套事务");
@@ -39,6 +52,7 @@ export function migrate(
       throw new Error("拒绝迁移未知非空数据库");
     for (let i = version; i < steps.length; i++) {
       db.exec(steps[i]);
+      if (i === 13 && steps[i] === migrations[i]) backfillRelaySources(db);
       db.exec(`PRAGMA user_version=${i + 1}`);
     }
   });

@@ -4,6 +4,8 @@ import { createUnreadStore } from "./unread.js";
 import { createCodexSessions } from "./codex-sessions.js";
 import { createDoubaoSessions } from "./doubao-sessions.js";
 import { openDatabase } from "./database.js";
+import { readBackgroundJobs } from "../background-jobs.js";
+import type { HistoryCleanup } from "./maintenance.js";
 import { createSubscriptions } from "./subscriptions.js";
 import { createMessages } from "./messages.js";
 import { createNotifications } from "./notifications.js";
@@ -24,8 +26,8 @@ export function openRelayStore({ dataDir }: { dataDir: string }) {
     teamRelay: createTeamRelayStore(db),
     recoverInterrupted: (options: { now: number }) =>
       recoverInterrupted(db, options),
-    cleanupHistory: (options: { now: number; retention_days?: number }) =>
-      cleanupHistory(db, options),
+    cleanupHistory: (options: HistoryCleanup) =>
+      cleanupHistory(db, options, readBackgroundJobs(dataDir, true)),
     deleteSubscription: (options: { id: string }) => deleteSubscription(db, options),
     cleanupSubscriptions: (options: { now: number; retention_days?: number }) =>
       cleanupSubscriptions(db, options),

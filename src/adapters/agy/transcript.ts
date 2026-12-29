@@ -1,4 +1,5 @@
 import { AdapterError } from "../types.js";
+import { parseRelayMessageContent } from "../../relay-source.js";
 import type { MessageProgress, SessionCursor, TurnResult } from "../types.js";
 
 export interface AgyRawStep {
@@ -53,7 +54,7 @@ export function extractInjectedMessageText(raw: string): string | null {
   if (!content) return null;
   // 排除宿主内部后台命令、定时器或重启通知的系统消息，仅保留外部或跨会话投递正文。
   if (
-    sender === "system" ||
+    (sender === "system" && !parseRelayMessageContent(content).request_id) ||
     sender.includes("/task-") ||
     sender.includes("/schedule-") ||
     /^Background command is still running after \d+s:/i.test(content) ||

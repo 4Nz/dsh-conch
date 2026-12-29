@@ -1,6 +1,7 @@
 import { createElement as h } from "react";
 import { AGY_AUTOMATIONS_GUIDE_IMAGE } from "./agy-automations-image.js";
 import { Drawer } from "./drawer.js";
+import { agentMark } from "./panel-icons.js";
 import { SETUP_ITEM, SETUP_LABEL, SETUP_OVERALL } from "./format.js";
 import {
   isTargetDetected,
@@ -126,6 +127,8 @@ function navStatusMeta(
 }
 
 export interface InstallDrawerContext {
+  inline?: boolean;
+  generalPane?: any;
   busy: boolean;
   installAgent: string;
   notifyCatalog: NotifySkillEntry[];
@@ -161,6 +164,8 @@ export interface InstallDrawerContext {
 
 export function renderInstallDrawer(ctx: InstallDrawerContext) {
   const {
+    inline = false,
+    generalPane = null,
     busy,
     installAgent,
     notifyCatalog,
@@ -258,7 +263,7 @@ export function renderInstallDrawer(ctx: InstallDrawerContext) {
   const navRail = h(
     "aside",
     { className: "setup-nav", "aria-label": "Agent 接入列表" },
-    h("div", { className: "setup-nav-title" }, "选择要接入的 Agent"),
+    h("div", { className: "setup-nav-title" }, "Agent 接入"),
     ...NAV_AGENTS.flatMap((entry) => {
       const meta = navStatusMeta(
         entry.id,
@@ -297,7 +302,7 @@ export function renderInstallDrawer(ctx: InstallDrawerContext) {
             h(
               "span",
               { className: "setup-nav-name" },
-              h("span", { className: `setup-dot ${meta.tone}` }),
+              agentMark(entry.id),
               entry.name,
             ),
             h("span", { className: "setup-nav-sub" }, subText),
@@ -307,6 +312,26 @@ export function renderInstallDrawer(ctx: InstallDrawerContext) {
       );
       return nodes;
     }),
+    generalPane &&
+      h("div", { className: "setup-nav-divider" }),
+    generalPane &&
+      h(
+        "button",
+        {
+          type: "button",
+          className: `setup-nav-item${installAgent === "general" ? " active" : ""}`,
+          "data-dsh-part": "setup-general-tab",
+          "aria-pressed": installAgent === "general",
+          disabled: installBusy,
+          onClick: () => onChangeAgent("general"),
+        },
+        h(
+          "span",
+          { className: "setup-nav-main" },
+          h("span", { className: "setup-nav-name" }, agentMark("general"), "昵称与维护"),
+          h("span", { className: "setup-nav-sub" }, "别名 · 历史清理"),
+        ),
+      ),
     h(
       "div",
       { className: "setup-nav-foot" },
@@ -350,9 +375,7 @@ export function renderInstallDrawer(ctx: InstallDrawerContext) {
             h(
               "div",
               { className: "row" },
-              h("span", {
-                className: `setup-dot ${hasSkill ? "ok" : detected ? "idle" : "idle"}`,
-              }),
+              agentMark(entry.id),
               h(
                 "span",
                 { className: "small" },
@@ -1250,9 +1273,10 @@ export function renderInstallDrawer(ctx: InstallDrawerContext) {
                 { className: "row" },
                 h(
                   "strong",
-                  null,
-                  `${agentDisplayName(installAgent)}${setupReport.version ? ` ${setupReport.version}` : ""}`,
+                  { className: "setup-agent-title" },
+                  agentDisplayName(installAgent),
                 ),
+                setupReport.version && h("span", { className: "muted small" }, setupReport.version),
                 h(
                   "span",
                   { className: `setup-pill ${overallTone(setupReport.overall)}` },
@@ -1554,6 +1578,21 @@ export function renderInstallDrawer(ctx: InstallDrawerContext) {
     );
   }
 
+  const activePane =
+    installAgent === "general" && generalPane
+      ? generalPane
+      : installAgent === "doubao"
+        ? renderDoubaoPane()
+        : renderLocalAgentPane();
+
+  if (inline) {
+    return h(
+      "div",
+      { className: "setup-inline-wrap", "data-dsh-part": "setup-inline" },
+      h("div", { className: "setup-shell" }, navRail, activePane),
+    );
+  }
+
   return h(
     Drawer,
     {
@@ -1562,11 +1601,6 @@ export function renderInstallDrawer(ctx: InstallDrawerContext) {
       headerExtra,
       onClose,
     },
-    h(
-      "div",
-      { className: "setup-shell" },
-      navRail,
-      installAgent === "doubao" ? renderDoubaoPane() : renderLocalAgentPane(),
-    ),
+    h("div", { className: "setup-shell" }, navRail, activePane),
   );
 }

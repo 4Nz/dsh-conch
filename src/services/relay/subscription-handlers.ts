@@ -26,7 +26,7 @@ function formatPausedNotice(paused: readonly Subscription[]): string {
     labels.length === 1
       ? `「${labels[0]}」`
       : `${labels.length} 条订阅（${labels.join("、")}）`;
-  return `[Agent Relay · 系统提示] 订阅已暂停：${scope}。已删除对应的 Relay 定时提醒，固定 24 小时截止时间不顺延，已有事件和消息记录保留；不会触发额外检查。如需恢复，可在「任务跟踪」面板或本会话顶部提示条点击「继续关注」。`;
+  return `[Agent Relay · 系统提示] 订阅已暂停：${scope}。已删除对应的 Relay 定时提醒，固定 24 小时截止时间不顺延，已有事件和消息记录保留；不会触发额外检查。如需恢复，可在「海螺」面板或本会话顶部提示条点击「继续关注」。`;
 }
 
 function toSessionSubscriptionItem(sub: Subscription) {

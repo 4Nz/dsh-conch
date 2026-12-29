@@ -3,14 +3,18 @@ import {
   findAgentAliasConflicts,
   formatAgentAliasSummary,
 } from "../agent-aliases.js";
-import type { EndpointHandler, RelayContext } from "./types.js";
-import { integer, text } from "./validators.js";
+import { listRelayRecords } from "./relay-records.js";
+import { fail, type EndpointHandler, type RelayContext } from "./types.js";
+import { relayFilters, type RelayFilterState } from "../../relay-history.js";
+import { integer, text, object } from "./validators.js";
 
 export function createSessionHandlers(
   ctx: RelayContext,
 ): Record<
   | "agents"
   | "agent_aliases"
+  | "agent_aliases_save"
+  | "relay_records"
   | "create_session"
   | "resolve_session"
   | "sessions"
@@ -33,6 +37,7 @@ export function createSessionHandlers(
     listDshSessions,
     dshSessionStatus,
     setup,
+    dataDir,
     agentAliases,
     agent,
   } = ctx;
@@ -49,6 +54,40 @@ export function createSessionHandlers(
             summary: formatAgentAliasSummary(defaults),
             conflicts: findAgentAliasConflicts(defaults),
           };
+    },
+    agent_aliases_save(args) {
+      if (!agentAliases) {
+        return fail("unavailable", "当前环境未启用昵称配置存储");
+      }
+      const next =
+        args.reset === true
+          ? agentAliases.save(defaultAgentAliasConfig())
+          : agentAliases.save(
+              args.agents && typeof args.agents === "object"
+                ? { format: 1, agents: args.agents }
+                : args,
+            );
+      try {
+        setup?.syncClaudeAliases?.();
+      } catch {
+        /* 后台 watch 也会兜底同步，不因同步警告阻塞保存 */
+      }
+      return next;
+    },
+    relay_records(args) {
+      const limit =
+        args.limit === undefined ? 50 : integer(args.limit, "limit", 1, 100);
+      const filter = (args.filter ?? "all") as RelayFilterState;
+      if (!relayFilters.includes(filter)) throw new TypeError("接力状态筛选无效");
+      const raw = args.cursor == null ? null : object(args.cursor);
+      const cursor = raw ? {
+        key: text(raw.key, "cursor.key", 4096),
+        updated_at: integer(raw.updated_at, "cursor.updated_at", 0, Number.MAX_SAFE_INTEGER),
+      } : undefined;
+      return listRelayRecords({
+        store, dataDir, limit, filter, cursor,
+        includePageCursors: args.include_page_cursors === true,
+      });
     },
     runtime_retry: () => ({ active: true }),
     async create_session(args) {

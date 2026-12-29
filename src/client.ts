@@ -20,21 +20,33 @@ import { TeamTaskRow } from "./client/team-task-row.js";
 export { TeamRelaySettings } from "./client/team-settings.js";
 import {
   agentName,
-  checkText,
-  deliveryText,
-  deliveryTone,
-  expiryText,
   formatStart,
-  frequencyText,
   label,
-  planningText,
-  typeLabel,
+  relAgo,
   type Rpc,
 } from "./client/format.js";
 import { panelCss } from "./client/styles.js";
+import { agentMark, panelIcon } from "./client/panel-icons.js";
 import { filterSelect } from "./client/drawer.js";
-import { AgentRelayIcon, NotifyWatcher } from "./client/notifications.js";
+import {
+  AgentRelayIcon,
+  ConchGlyph,
+  NotifyWatcher,
+} from "./client/notifications.js";
 import { renderInstallDrawer } from "./client/install-drawer.js";
+import {
+  renderRelayDetailDrawer,
+  renderRelayTab,
+} from "./client/relay-tab.js";
+import type {
+  RelayRecord, RelayGroup, RelayPage, RelayCounts, RelayCursor, RelayFilterState,
+} from "./relay-history.js";
+import {
+  renderGeneralSettingsPane,
+  snapshotToDraft,
+  type AliasAgentDraft,
+  type AliasSnapshotView,
+} from "./client/aliases-pane.js";
 import {
   renderConflictDrawer,
   renderCreateDrawer,
@@ -94,6 +106,40 @@ export function AgentRelayPanel({ rpc, openSession }: PanelProps) {
   const [capabilities, setCapabilities] = useState<AgentCapabilityItem[]>([]);
   const [lockConflict, setLockConflict] = useState(false);
   const [retryingLock, setRetryingLock] = useState(false);
+  const [tab, setTab] = useState<"subscriptions" | "relay" | "setup">(
+    "subscriptions",
+  );
+  const [relayRecords, setRelayRecords] = useState<RelayRecord[]>([]);
+  const [relayCounts, setRelayCounts] = useState<RelayCounts | undefined>(undefined);
+  const [relayPage, setRelayPage] = useState(1);
+  const [relayPageSize, setRelayPageSize] = useState(10);
+  // 第 1 页从 null 开始。已访问页保留原游标，避免新增接力把历史页整体向后挤。
+  const [relayCursors, setRelayCursors] = useState<(RelayCursor | null)[]>([null]);
+  const [relayIndexed, setRelayIndexed] = useState(false);
+  const panelRef = useRef<HTMLDivElement | null>(null);
+  const [relayLoading, setRelayLoading] = useState(false);
+  const [relayError, setRelayError] = useState("");
+  const relayRevision = useRef(0);
+  const [relayFilter, setRelayFilter] = useState<RelayFilterState>("all");
+  const [expandedRelayGroups, setExpandedRelayGroups] = useState<string[]>(
+    [],
+  );
+  const [selectedRelay, setSelectedRelay] = useState<{
+    group: RelayGroup;
+    branch: RelayRecord | null;
+  } | null>(null);
+  const [aliasSnapshot, setAliasSnapshot] = useState<AliasSnapshotView | null>(
+    null,
+  );
+  const [aliasDraft, setAliasDraft] = useState<Record<string, AliasAgentDraft>>(
+    {},
+  );
+  const [aliasLoading, setAliasLoading] = useState(false);
+  const [aliasSaving, setAliasSaving] = useState(false);
+  const [aliasError, setAliasError] = useState("");
+  const [aliasMessage, setAliasMessage] = useState("");
+  const [editingAliases, setEditingAliases] = useState<string | null>(null);
+  const aliasDirty = useRef(false);
   const revision = useRef(0);
   const [refreshVersion, setRefreshVersion] = useState(0);
 
@@ -144,8 +190,10 @@ export function AgentRelayPanel({ rpc, openSession }: PanelProps) {
 
   const setup = useSetupDrawer({
     call,
+    active: tab === "setup",
     drawer,
     setDrawer,
+    onOpenSetup: () => setTab("setup"),
     setError,
     setNotice,
   });
@@ -240,6 +288,122 @@ export function AgentRelayPanel({ rpc, openSession }: PanelProps) {
       revision.current++;
     };
   }, [filter, cursor, refreshVersion]);
+
+  function resetRelayPage(filter: RelayFilterState, size: number) {
+    if (filter === relayFilter && size === relayPageSize) return;
+    setRelayFilter(filter);
+    setRelayPageSize(size);
+    setRelayPage(1);
+    setRelayCursors([null]);
+    setExpandedRelayGroups([]);
+    if (relayPage !== 1 || size !== relayPageSize) setRelayRecords([]);
+    if (panelRef.current) panelRef.current.scrollTop = 0;
+  }
+
+  async function refreshRelayRecords(page = relayPage, quiet = false) {
+    const start = relayCursors[page - 1];
+    if (start === undefined) return;
+    const version = ++relayRevision.current;
+    if (!quiet) setRelayLoading(true);
+    try {
+      const readPage = (cursor: RelayCursor | null) => call<RelayPage>("relay_records", {
+        limit: relayPageSize, cursor, filter: relayFilter, include_page_cursors: true,
+      });
+      let value = await readPage(start);
+      if (version !== relayRevision.current) return;
+      // 正在看的历史页可能已被清理，避免停留在无法翻回的空页。
+      if (page > 1 && !value.items.length) {
+        page = 1;
+        value = await readPage(null);
+      }
+      if (version !== relayRevision.current) return;
+      if (page !== relayPage) {
+        setExpandedRelayGroups([]);
+        if (panelRef.current) panelRef.current.scrollTop = 0;
+      }
+      // 尚未重载服务端的旧宿主只返回下一页游标，仍可前后翻页。
+      const following = value.following_cursors ?? (value.next_cursor ? [value.next_cursor] : []);
+      setRelayIndexed(value.following_cursors !== undefined);
+      setRelayCursors([...relayCursors.slice(0, page), ...following]);
+      setRelayPage(page);
+      setRelayError("");
+      setRelayCounts(value.counts);
+      setRelayRecords(value.items ?? []);
+    } catch (e) {
+      if (version === relayRevision.current) setRelayError((e as Error).message);
+    } finally {
+      if (version === relayRevision.current) setRelayLoading(false);
+    }
+  }
+
+  useEffect(() => {
+    if (tab !== "relay") {
+      setRelayLoading(false);
+      return;
+    }
+    void refreshRelayRecords();
+    return () => { relayRevision.current++; };
+  }, [tab, refreshVersion, relayFilter, relayPageSize]);
+
+  useEffect(() => {
+    if (tab !== "relay" || relayLoading || relayPage !== 1 || typeof document === "undefined") return;
+    let pending = false;
+    const timer = setInterval(async () => {
+      if (pending || document.visibilityState !== "visible") return;
+      pending = true;
+      await refreshRelayRecords(1, true);
+      pending = false;
+    }, 5_000);
+    return () => clearInterval(timer);
+  }, [tab, relayLoading, relayPage, relayPageSize, relayFilter]);
+
+  useEffect(() => {
+    if (tab !== "setup" || setup.installAgent !== "general" || aliasDirty.current) return;
+    let live = true;
+    setAliasLoading(true);
+    setAliasError("");
+    setAliasMessage("");
+    void call<AliasSnapshotView>("agent_aliases", {})
+      .then((value) => {
+        if (!live || !value || aliasDirty.current) return;
+        setAliasSnapshot(value);
+        setAliasDraft(snapshotToDraft(value));
+      })
+      .catch((e) => {
+        if (live) setAliasError((e as Error).message);
+      })
+      .finally(() => {
+        if (live) setAliasLoading(false);
+      });
+    return () => {
+      live = false;
+    };
+  }, [tab, setup.installAgent]);
+
+  async function saveAliases(agents?: AliasSnapshotView["agents"]) {
+    setAliasSaving(true);
+    setAliasError("");
+    setAliasMessage("");
+    try {
+      const saved = await call<AliasSnapshotView>(
+        "agent_aliases_save",
+        agents ? { agents } : { reset: true },
+      );
+      if (saved) {
+        aliasDirty.current = false;
+        setEditingAliases(null);
+        setAliasSnapshot(saved);
+        setAliasDraft(snapshotToDraft(saved));
+      }
+      setAliasMessage(
+        agents ? "已保存昵称配置并同步规则。" : "已恢复默认六方昵称并同步规则。",
+      );
+    } catch (e) {
+      setAliasError((e as Error).message);
+    } finally {
+      setAliasSaving(false);
+    }
+  }
 
   useEffect(() => {
     void call<AgentCapabilityItem[]>("agents")
@@ -391,7 +555,7 @@ export function AgentRelayPanel({ rpc, openSession }: PanelProps) {
     setCursor(null);
   };
 
-  const controls = (sub: SubscriptionView, compact = false) =>
+  const controls = (sub: SubscriptionView) =>
     h(
       "div",
       { className: "actions" },
@@ -405,8 +569,7 @@ export function AgentRelayPanel({ rpc, openSession }: PanelProps) {
           },
           "打开 DSH 接收会话",
         ),
-      !compact &&
-        sub.status === "active" &&
+      sub.status === "active" &&
         sub.type === "poll" &&
         h(
           "button",
@@ -427,30 +590,6 @@ export function AgentRelayPanel({ rpc, openSession }: PanelProps) {
           },
           sub.status === "paused" ? "继续关注" : "暂停",
         ),
-      sub.status !== "ended" &&
-        h(
-          "button",
-          {
-            disabled: busy,
-            onClick: () => {
-              setSelected(sub.id);
-              setDrawer("stop");
-            },
-          },
-          "结束关注",
-        ),
-      !compact &&
-        h(
-          "button",
-          {
-            disabled: busy,
-            title: sub.muted
-              ? "恢复接收该外部会话的主动通知"
-              : "暂停接收该外部会话的主动通知；保留已记录事件，不停止历史订阅检查",
-            onClick: () => void muteRoute(sub),
-          },
-          sub.muted ? "恢复接收 Agent 消息" : "暂停接收 Agent 消息",
-        ),
       // push 不进行历史检查；如需关注历史，通过新建关注显式开启。
       sub.status === "ended" &&
         sub.type === "poll" &&
@@ -462,159 +601,349 @@ export function AgentRelayPanel({ rpc, openSession }: PanelProps) {
           },
           "重新订阅",
         ),
-      !compact &&
+      h(
+        "details",
+        { className: "more-actions" },
+        h("summary", null, "更多操作"),
         h(
-          "button",
-          {
-            disabled: busy,
-            title: "删除该订阅及其关联通知与消息",
-            onClick: () => {
-              if (
-                window.confirm(
-                  `删除订阅「${sub.external_session_title ?? sub.external_session_id}」及其关联通知与消息？此操作不可恢复。`,
-                )
-              )
-                void removeSubscription(sub);
+          "div",
+          { className: "row" },
+          sub.status !== "ended" &&
+            h(
+              "button",
+              {
+                disabled: busy,
+                onClick: () => {
+                  setSelected(sub.id);
+                  setDrawer("stop");
+                },
+              },
+              "结束关注",
+            ),
+          h(
+            "button",
+            {
+              disabled: busy,
+              title: sub.muted
+                ? "恢复接收该外部会话的主动通知"
+                : "暂停接收该外部会话的主动通知；保留已记录事件，不停止历史订阅检查",
+              onClick: () => void muteRoute(sub),
             },
-          },
-          "删除",
+            sub.muted ? "恢复接收 Agent 消息" : "暂停接收 Agent 消息",
+          ),
+          h(
+            "button",
+            {
+              disabled: busy,
+              className: "danger-btn",
+              title: "删除该订阅及其关联通知与普通消息",
+              onClick: () => {
+                if (
+                  window.confirm(
+                    `删除订阅「${sub.external_session_title ?? sub.external_session_id}」及其关联通知与普通消息？接力记录将保留。此操作不可恢复。`,
+                  )
+                )
+                  void removeSubscription(sub);
+              },
+            },
+            "删除",
+          ),
         ),
+      ),
     );
 
-  const renderRow = (sub: SubscriptionView) =>
-    h(
-      "tr",
-      { key: sub.id },
+  const subStatusMeta = (sub: SubscriptionView): { dot: string; text: string } => {
+    if (sub.status === "paused") return { dot: "warn", text: "已暂停" };
+    if (sub.status === "ended") return { dot: "muted", text: "已结束" };
+    const batchState = sub.decision_batch?.state;
+    if (batchState === "unknown_attention") return { dot: "warn", text: "待核对" };
+    if (batchState === "needs_attention") return { dot: "warn", text: "需处理" };
+    if (sub.last_check_status === "error") return { dot: "warn", text: "检查异常" };
+    if (sub.muted) return { dot: "warn", text: "已静音" };
+    if (sub.type === "push") return { dot: "ok", text: "接收中" };
+    return { dot: "run", text: "订阅中" };
+  };
+
+  const renderSubscriptionRow = (sub: SubscriptionView) => {
+    const meta = subStatusMeta(sub);
+    const ts = sub.last_checked_at ?? sub.created_at;
+    return h(
+      "button",
+      {
+        key: sub.id,
+        type: "button",
+        className: "list-row",
+        "data-dsh-part": "subscription-row",
+        onClick: () => {
+          detail.resetSnapshot();
+          setSelected(sub.id);
+          setDrawer("detail");
+        },
+      },
       h(
-        "td",
-        null,
+        "span",
+        { className: "row-left" },
+        h("span", { className: "agent-col" }, agentMark(sub.agent), agentName(sub.agent)),
         h(
-          "button",
-          {
-            className: "link title",
-            onClick: () => {
-              detail.resetSnapshot();
-              setSelected(sub.id);
-              setDrawer("detail");
-            },
-          },
-          sub.external_session_title ?? sub.external_session_id,
-        ),
-        sub.external_cwd &&
-          h(
-            "div",
-            { className: "muted small path", title: sub.external_cwd },
-            sub.external_cwd,
-          ),
-      ),
-      h(
-        "td",
-        null,
-        h(
-          "div",
-          { className: "agent-stack" },
-          h("span", { className: "agent-label" }, agentName(sub.agent)),
-          h("span", { className: "type-label" }, typeLabel(sub.type)),
-        ),
-      ),
-      h(
-        "td",
-        { className: "subscription-state" },
-        h("span", { className: `badge state-${sub.status}` }, label(sub.status)),
-        h("div", { className: "small muted" }, planningText(sub)),
-        sub.muted ? h("div", { className: "small warn" }, "push 已屏蔽") : null,
-      ),
-      h(
-        "td",
-        { className: "frequency-cell" },
-        h("div", { className: "small muted" }, frequencyText(sub)),
-      ),
-      h(
-        "td",
-        { className: "start-time" },
-        h(
-          "time",
-          {
-            dateTime: new Date(sub.created_at).toISOString(),
-            title: "北京时间（Asia/Shanghai）",
-          },
-          formatStart(sub.created_at),
-        ),
-      ),
-      h("td", { className: "small expiry" }, expiryText(sub)),
-      h(
-        "td",
-        null,
-        h(
-          "div",
-          {
-            className: `small ${sub.last_check_status === "error" ? "warn" : "muted"}`,
-          },
-          checkText(sub),
+          "span",
+          { className: "row-title", title: sub.external_session_title || sub.external_session_id },
+          sub.external_session_title || sub.external_session_id,
         ),
       ),
       h(
-        "td",
-        { className: "message-cell" },
+        "span",
+        { className: "row-right" },
         h(
-          "div",
-          {
-            className: `small ${deliveryTone(sub)}`,
-            title: sub.notification?.delivery_error ?? "",
-          },
-          deliveryText(sub),
+          "span",
+          { className: "status-inline" },
+          h("span", { className: `status-dot dot-${meta.dot}` }),
+          meta.text,
         ),
+        h(
+          "span",
+          { className: "time-col", title: formatStart(ts) },
+          relAgo(ts),
+        ),
+        h("span", { className: "chev" }, panelIcon("next")),
       ),
-      h("td", null, controls(sub, true)),
     );
+  };
 
   const activeSub =
     current && current.kind !== "route" ? (current as SubscriptionView) : null;
+  const activeSubCount = items.filter((s) => s.status === "active").length;
+  const hasSetupAttention = Boolean(setup.setupOverview?.needs_attention);
+  const filtered = Boolean(filter.agent || filter.type || filter.status);
+  const clearFilters = () => {
+    setFilter({ agent: "", status: "", type: "" });
+    setCursorStack([]);
+    setCursor(null);
+  };
+
+  const starLink = h(
+    "a",
+    {
+      href: "https://github.com/4Nz/dsh-conch",
+      target: "_blank",
+      rel: "noopener noreferrer",
+      className: "btn-star",
+      "data-dsh-part": "star-link",
+      "aria-label": "点个 star",
+      title: "前往 GitHub 为大肥鱼吹海螺点个 Star",
+    },
+    h(
+      "span",
+      { className: "star-ico", "aria-hidden": "true" },
+      h(
+        "svg",
+        {
+          viewBox: "0 0 24 24",
+          width: "13",
+          height: "13",
+          fill: "currentColor",
+          xmlns: "http://www.w3.org/2000/svg",
+        },
+        h("path", {
+          d: "M12 2.4l2.92 5.91 6.53.95-4.72 4.6 1.11 6.5L12 17.28l-5.84 3.08 1.11-6.5-4.72-4.6 6.53-.95L12 2.4z",
+        }),
+      ),
+    ),
+    "点个 star",
+  );
+
+  const issueLink = h(
+    "a",
+    {
+      href: "https://github.com/4Nz/dsh-conch/issues/new",
+      target: "_blank",
+      rel: "noopener noreferrer",
+      className: "btn-feedback",
+      "data-dsh-part": "issue-link",
+      "aria-label": "反馈 Issue",
+      title: "前往 GitHub 提交问题或反馈",
+    },
+    h(
+      "span",
+      { className: "issue-ico", "aria-hidden": "true" },
+      h(
+        "svg",
+        {
+          viewBox: "0 0 24 24",
+          width: "14",
+          height: "14",
+          fill: "none",
+          stroke: "currentColor",
+          strokeWidth: "1.8",
+          strokeLinecap: "round",
+          strokeLinejoin: "round",
+          xmlns: "http://www.w3.org/2000/svg",
+        },
+        h("path", { d: "M12 3.5 20 8v8l-8 4.5L4 16V8l8-4.5Z" }),
+        h("path", { d: "M12 8v5m0 3h.01" }),
+      ),
+    ),
+    "反馈 Issue",
+  );
+
+  const generalPane = renderGeneralSettingsPane({
+    snapshot: aliasSnapshot,
+    draft: aliasDraft,
+    editingAliases,
+    onEditAliases: setEditingAliases,
+    loading: aliasLoading,
+    saving: aliasSaving,
+    error: aliasError,
+    message: aliasMessage,
+    busy,
+    onChangeDraft: (id, patch) => {
+      aliasDirty.current = true;
+      setAliasMessage("");
+      setAliasError("");
+      setAliasDraft((prev) => ({
+        ...prev,
+        [id]: { ...prev[id], ...patch },
+      }));
+    },
+    onSave: (agents) => void saveAliases(agents),
+    onReset: () => void saveAliases(),
+    onCleanupOld: () => void cleanupOld(),
+  });
 
   return h(
     "div",
     {
       className: "ar",
+      ref: panelRef,
       "data-dsh-plugin": "@nz_in_dva/dsh-conch",
       "data-dsh-part": "panel",
     },
     h("style", null, panelCss),
     h(
       "header",
-      null,
+      { className: "topbar" },
       h(
         "div",
-        null,
-        h("h1", null, "任务跟踪"),
-        h("p", { className: "muted" }, "订阅外部 Agent 会话任务进度。"),
+        { className: "topbar-left" },
+        h(
+          "div",
+          { className: "brand" },
+          h("span", { className: "brand-mark" }, ConchGlyph({ size: 24 })),
+          h("h1", null, "大肥鱼吹海螺"),
+        ),
+        h(
+          "nav",
+          { className: "tabs", "aria-label": "海螺主导航" },
+          h(
+            "button",
+            {
+              type: "button",
+              className: `tab-btn${tab === "subscriptions" ? " active" : ""}`,
+              "data-dsh-part": "panel-tab",
+              "data-tab": "subscriptions",
+              "aria-current": tab === "subscriptions" ? "page" : undefined,
+              onClick: () => setTab("subscriptions"),
+            },
+            "订阅",
+            activeSubCount > 0 &&
+              h("span", { className: "tab-count", title: "当前页进行中的订阅" }, String(activeSubCount)),
+          ),
+          h(
+            "button",
+            {
+              type: "button",
+              className: `tab-btn${tab === "relay" ? " active" : ""}`,
+              "data-dsh-part": "panel-tab",
+              "data-tab": "relay",
+              "aria-current": tab === "relay" ? "page" : undefined,
+              onClick: () => setTab("relay"),
+            },
+            "接力",
+            (relayCounts?.all ?? relayRecords.length) > 0 &&
+              h("span", { className: "tab-count", title: "接力任务总数" }, String(relayCounts?.all ?? relayRecords.length)),
+          ),
+          h(
+            "button",
+            {
+              type: "button",
+              className: `tab-btn${tab === "setup" ? " active" : ""}`,
+              "data-dsh-part": "panel-tab",
+              "data-tab": "setup",
+              "aria-current": tab === "setup" ? "page" : undefined,
+              disabled: lockConflict || retryingLock,
+              onClick: () => {
+                if (tab === "setup") return;
+                if (setup.installAgent === "general") setTab("setup");
+                else setup.openInstallDrawer();
+              },
+            },
+            "配置",
+            hasSetupAttention &&
+              h("span", {
+                className: "status-dot dot-warn",
+                title: "前置接入有待处理项",
+              }),
+          ),
+        ),
       ),
       h(
         "div",
-        { className: "row" },
-        h(
-          "button",
-          {
-            disabled: lockConflict || retryingLock,
-            onClick: () => setup.openInstallDrawer(),
-          },
-          setup.setupOverview?.needs_attention
-            ? "前置安装接入（需处理）"
-            : "前置安装接入",
-        ),
-        h(
-          "button",
-          {
-            className: "primary",
-            disabled: lockConflict || retryingLock,
-            onClick: () => create.openCreate(),
-          },
-          "新建订阅",
-        ),
+        { className: "topbar-actions" },
+        starLink,
+        issueLink,
+        tab === "setup"
+          ? h(
+              "button",
+              {
+                type: "button",
+                className: "primary",
+                disabled:
+                  busy ||
+                  setup.installBusy ||
+                  setup.setupSyncBusy ||
+                  lockConflict ||
+                  retryingLock,
+                onClick: () => void setup.syncAllSetup(),
+              },
+              setup.setupSyncBusy ? "正在同步…" : "一键修复全部",
+            )
+          : h(
+              "button",
+              {
+                type: "button",
+                className: "btn-subtle",
+                "aria-label": lockConflict ? "重试连接" : "刷新",
+                disabled: loading || relayLoading || busy || retryingLock,
+                onClick: () =>
+                  void (lockConflict
+                    ? retryRuntime()
+                    : tab === "relay"
+                      ? refreshRelayRecords()
+                      : refresh()),
+              },
+              panelIcon("refresh"),
+              retryingLock
+                ? "正在重试…"
+                : loading || relayLoading
+                  ? "加载中…"
+                  : "刷新",
+            ),
+        tab === "subscriptions" &&
+          h(
+            "button",
+            {
+              type: "button",
+              className: "primary",
+              disabled: lockConflict || retryingLock,
+              onClick: () => create.openCreate(),
+            },
+            panelIcon("plus"),
+            "新建订阅",
+          ),
       ),
     ),
     h(
       "div",
-      { className: "body" },
+      { className: `body${tab === "setup" ? " body-wide" : ""}` },
       lockConflict
         ? h(
             "section",
@@ -647,9 +976,10 @@ export function AgentRelayPanel({ rpc, openSession }: PanelProps) {
               ),
             ),
           )
-        : error && h("div", { className: "error", role: "alert" }, error),
-      notice && h("div", { className: "notice", role: "status" }, notice),
-      setup.setupOverview?.show_banner &&
+        : error && h("div", { className: "error small", role: "alert" }, error),
+      notice && h("div", { className: "notice small", role: "status" }, notice),
+      tab !== "setup" &&
+        setup.setupOverview?.show_banner &&
         renderSetupBanner(setup.setupOverview, {
           busy,
           setupSyncBusy: setup.setupSyncBusy,
@@ -658,175 +988,189 @@ export function AgentRelayPanel({ rpc, openSession }: PanelProps) {
           onRefreshOverview: () => void setup.refreshSetupOverview(true),
           onDismiss: () => void setup.dismissSetupBanner(),
         }),
-      h(
-        "div",
-        { className: "row between" },
-        h("h2", null, "订阅"),
-        h(
-          "span",
-          { className: "muted small" },
-          `本页 ${items.length} 条${loading ? " · 加载中" : ""}`,
-        ),
-      ),
-      h(
-        "div",
-        { className: "filters row" },
-        filterSelect(
-          "Agent 筛选",
-          filter.agent,
-          (v) => setFilterField("agent", v),
-          [
-            ["", "全部 Agent"],
-            ["claude", "Claude"],
-            ["codex", "Codex"],
-            ["agy", "Antigravity"],
-            ["hermes", "Hermes"],
-            ["grok", "Grok"],
-            ...(setup.setupOverview?.doubao?.mode === "cli"
-              ? ([["doubao", "豆包 (CLI)"]] as [string, string][])
-              : []),
-          ],
-        ),
-        filterSelect(
-          "类型筛选",
-          filter.type,
-          (v) => setFilterField("type", v),
-          [
-            ["", "全部类型"],
-            ["poll", "主动订阅"],
-            ["push", "主动通知"],
-          ],
-        ),
-        filterSelect(
-          "状态筛选",
-          filter.status,
-          (v) => setFilterField("status", v),
-          [
-            ["", "全部状态"],
-            ["active", "订阅中"],
-            ["paused", "已暂停"],
-            ["ended", "已结束"],
-          ],
-        ),
-        (filter.agent || filter.type || filter.status) &&
-          h(
-            "button",
-            {
-              onClick: () => {
-                setFilter({ agent: "", status: "", type: "" });
-                setCursorStack([]);
-                setCursor(null);
-              },
-            },
-            "清除筛选",
-          ),
-        h(
-          "button",
-          {
-            onClick: () => void (lockConflict ? retryRuntime() : refresh()),
-            disabled: loading || busy || retryingLock,
-          },
-          retryingLock ? "正在重试…" : loading ? "加载中…" : "刷新",
-        ),
-        h(
-          "button",
-          {
-            onClick: () => {
-              if (
-                window.confirm(
-                  "删除所有创建超过 7 天的订阅数据（含关联通知与消息）？此操作不可恢复。",
-                )
-              )
-                void cleanupOld();
-            },
-            disabled: loading || busy,
-            title: "删除创建超过 7 天的订阅及其关联通知与消息",
-          },
-          "清理 7 天前",
-        ),
-      ),
-      !loading && !error && !items.length
-        ? h(
-            "div",
-            { className: "empty" },
-            h("strong", null, "暂无订阅"),
-            h(
-              "p",
-              { className: "muted" },
-              "点击「新建订阅」开始关注一个外部会话。",
-            ),
-          )
-        : h(
-            "div",
-            { className: "table-wrap" },
-            h(
-              "table",
-              null,
-              h(
-                "thead",
-                null,
-                h(
-                  "tr",
-                  null,
-                  ...[
-                    "外部会话",
-                    "Agent / 类型",
-                    "订阅状态",
-                    "频率",
-                    "开始时间",
-                    "有效期",
-                    "最近检查",
-                    "会话消息",
-                    "操作",
-                  ].map((t) => h("th", { key: t, scope: "col" }, t)),
-                ),
-              ),
-              h("tbody", null, ...items.map(renderRow)),
-            ),
-          ),
-      h(
-        "p",
-        { className: "muted small" },
-        "订阅状态、任务执行结果和通知投递结果分别记录；检查失败不代表任务失败。",
-      ),
-      h(
-        "p",
-        { className: "muted small" },
-        "暂停接收 Agent 消息只暂停这个外部会话的主动通知投递：已记录事件会保留，历史订阅检查继续进行；恢复后继续接收。",
-      ),
-      (cursor || cursorStack.length > 0 || next) &&
+      tab === "subscriptions" &&
         h(
           "div",
-          { className: "row", style: { marginTop: 14 } },
-          (cursor || cursorStack.length > 0) &&
+          { "data-dsh-part": "subscriptions-tab" },
+          h(
+            "div",
+            { className: "toolbar" },
             h(
-              "button",
-              {
-                onClick: () => {
-                  const prev =
-                    cursorStack.length > 0
-                      ? cursorStack[cursorStack.length - 1]
-                      : null;
-                  setCursorStack((stack) => stack.slice(0, -1));
-                  setCursor(prev);
-                },
-                disabled: loading,
-              },
-              "上一页",
+              "div",
+              { className: "filter-pills", role: "group", "aria-label": "状态筛选" },
+              ...(
+                [
+                  ["", "全部"],
+                  ["active", "进行中"],
+                  ["paused", "已暂停"],
+                  ["ended", "已结束"],
+                ] as const
+              ).map(([value, text]) =>
+                h(
+                  "button",
+                  {
+                    key: value || "all",
+                    type: "button",
+                    className: `filter-pill${filter.status === value ? " active" : ""}`,
+                    "aria-pressed": filter.status === value,
+                    onClick: () => setFilterField("status", value),
+                  },
+                  text,
+                ),
+              ),
             ),
-          next &&
             h(
-              "button",
-              {
-                onClick: () => {
-                  setCursorStack((stack) => [...stack, cursor]);
-                  setCursor(next);
-                },
-                disabled: loading,
-              },
-              "下一页",
+              "div",
+              { className: "row" },
+              filterSelect(
+                "Agent 筛选",
+                filter.agent,
+                (v) => setFilterField("agent", v),
+                [
+                  ["", "全部 Agent"],
+                  ["claude", "Claude"],
+                  ["codex", "Codex"],
+                  ["agy", "Antigravity"],
+                  ["hermes", "Hermes"],
+                  ["grok", "Grok"],
+                  ["doubao", "豆包"],
+                ],
+              ),
+              filterSelect(
+                "类型筛选",
+                filter.type,
+                (v) => setFilterField("type", v),
+                [
+                  ["", "全部类型"],
+                  ["poll", "主动订阅"],
+                  ["push", "主动通知"],
+                ],
+              ),
+              h("button", {
+                type: "button",
+                className: "btn-subtle clear-filter",
+                disabled: !filtered,
+                onClick: clearFilters,
+              }, "清除筛选"),
+            ),
+          ),
+          !loading && !error && !items.length
+            ? h(
+                "div",
+                { className: "list-box" },
+                h(
+                  "div",
+                  { className: "empty-minimal" },
+                  panelIcon("empty", 32),
+                  h("strong", null, filtered ? "没有符合条件的订阅" : "暂无订阅"),
+                  h(
+                    "p",
+                    { className: "muted small" },
+                    filtered ? "请调整或清除筛选条件。" : "在 DSH 聊天中说明想关注的会话，或点击右上角「新建订阅」。",
+                  ),
+                ),
+              )
+            : h(
+                "div",
+                { className: "list-box" },
+                items.length > 0 && h("div", { className: "list-head", "aria-hidden": true },
+                  h("span", { className: "row-left" }, h("span", { className: "agent-col" }, "Agent"), "会话"),
+                  h("span", { className: "row-right" }, h("span", { className: "status-inline" }, "状态"),
+                    h("span", { className: "time-col" }, "检查 / 创建"), h("span", { className: "chev" })),
+                ),
+                ...items.map(renderSubscriptionRow),
+              ),
+          (cursor || cursorStack.length > 0 || next) &&
+            h(
+              "div",
+              { className: "row pagination" },
+              (cursor || cursorStack.length > 0) &&
+                h(
+                  "button",
+                  {
+                    onClick: () => {
+                      const prev =
+                        cursorStack.length > 0
+                          ? cursorStack[cursorStack.length - 1]
+                          : null;
+                      setCursorStack((stack) => stack.slice(0, -1));
+                      setCursor(prev);
+                    },
+                    disabled: loading,
+                  },
+                  "上一页",
+                ),
+              next &&
+                h(
+                  "button",
+                  {
+                    onClick: () => {
+                      setCursorStack((stack) => [...stack, cursor]);
+                      setCursor(next);
+                    },
+                    disabled: loading,
+                  },
+                  "下一页",
+                ),
             ),
         ),
+      tab === "relay" &&
+        renderRelayTab({
+          records: relayRecords,
+          loading: relayLoading,
+          error: relayError,
+          filter: relayFilter,
+          expanded: expandedRelayGroups,
+          counts: relayCounts,
+          page: relayPage,
+          pageSize: relayPageSize,
+          pageCount: relayIndexed ? relayCursors.length : undefined,
+          hasNext: relayCursors.length > relayPage,
+          onPage: (page) => void refreshRelayRecords(page),
+          onPageSize: (size) => resetRelayPage(relayFilter, size),
+          onChangeFilter: (filter) => resetRelayPage(filter, relayPageSize),
+          onToggleGroup: (key) =>
+            setExpandedRelayGroups((prev) =>
+              prev.includes(key)
+                ? prev.filter((item) => item !== key)
+                : [...prev, key],
+            ),
+          onSelectBranch: (group, branch) => {
+            setSelectedRelay({ group, branch });
+            setDrawer("relay-detail");
+          },
+        }),
+      tab === "setup" &&
+        renderInstallDrawer({
+          inline: true,
+          generalPane,
+          busy,
+          installAgent: setup.installAgent,
+          notifyCatalog: setup.notifyCatalog,
+          optionalSkills: setup.optionalSkills,
+          installBusy: setup.installBusy,
+          setupSyncBusy: setup.setupSyncBusy,
+          setupOverview: setup.setupOverview,
+          setupReport: setup.setupReport,
+          probe: setup.probe,
+          doubaoAuth: setup.doubaoAuth,
+          doubaoBusy: setup.doubaoBusy,
+          doubaoError: setup.doubaoError,
+          doubaoDistributing: setup.doubaoDistributing,
+          onDoubaoAction: (action) => void setup.runDoubaoAction(action),
+          onInstallDoubaoToAgent: (target) =>
+            void setup.installDoubaoSkillToAgent(target),
+          onSyncAll: () => void setup.syncAllSetup(),
+          installError: setup.installError,
+          setupMessage: setup.setupMessage,
+          onClose: () => setTab("subscriptions"),
+          enableAgySandbox: setup.enableAgySandbox,
+          onToggleSandbox: setup.setEnableAgySandbox,
+          onChangeAgent: setup.changeAgent,
+          onToggleOptionalSkill: setup.toggleOptionalSkill,
+          onRunSetup: (endpoint) => void setup.runSetup(endpoint),
+          onStartProbe: () => void setup.startProbe(),
+        }),
     ),
     create.conflict &&
       renderConflictDrawer(create.conflict, {
@@ -890,6 +1234,17 @@ export function AgentRelayPanel({ rpc, openSession }: PanelProps) {
         }),
         controls: controls(activeSub),
       }),
+    drawer === "relay-detail" &&
+      selectedRelay &&
+      renderRelayDetailDrawer({
+        group: selectedRelay.group,
+        branch: selectedRelay.branch,
+        records: relayRecords,
+        error: relayError,
+        loading: relayLoading,
+        onRefresh: () => void refreshRelayRecords(),
+        onClose: closeDrawer,
+      }),
     drawer === "stop" &&
       activeSub &&
       renderStopDrawer(activeSub, {
@@ -918,6 +1273,7 @@ export function AgentRelayPanel({ rpc, openSession }: PanelProps) {
         onClose: closeDrawer,
         onSend: (sub) => void detail.send(sub),
       }),
+
     drawer === "install" &&
       renderInstallDrawer({
         busy,
@@ -951,6 +1307,7 @@ export function AgentRelayPanel({ rpc, openSession }: PanelProps) {
         onRunSetup: (endpoint) => void setup.runSetup(endpoint),
         onStartProbe: () => void setup.startProbe(),
       }),
+
   );
 }
 
@@ -1302,7 +1659,7 @@ function RelaySubscriptionOverlay({
     h(
       "span",
       { style: { flex: 1, minWidth: 0 } },
-      `系统提示 · ${summary}。固定 24 小时截止不顺延，不会触发额外检查；可在「任务跟踪」或右侧点击恢复。`,
+      `系统提示 · ${summary}。固定 24 小时截止不顺延，不会触发额外检查；可在「海螺」或右侧点击恢复。`,
     ),
     ...paused.slice(0, 2).map((item) =>
       h(
@@ -1474,7 +1831,7 @@ export function apply(ctx: RelayClientContext): void {
             name: "sidebar.panellist",
             id: PANEL_ID,
             order: 50,
-            label: () => "任务跟踪",
+            label: () => "海螺",
             inject: () => ({
               rpc: ctx.connection.rpc,
               openSession: (id: string) => ctx.uiWorkspace.openSession(id),

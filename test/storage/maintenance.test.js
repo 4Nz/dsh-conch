@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { openRelayStore } from "../../lib/storage/index.js";
 import { subscription, message } from "./helpers.js";
-test("公开入口重开、显式恢复与满30天全状态清理、防重标记保留", () => {
+test("公开入口重开、显式恢复与满30天保留未知投递、防重标记保留", () => {
   const dataDir = mkdtempSync(join(tmpdir(), "relay-"));
   let store;
   try {
@@ -36,7 +36,7 @@ test("公开入口重开、显式恢复与满30天全状态清理、防重标记
     const now = 100 + 30 * 86400000;
     store.messages.create({ ...message("fresh"), created_at: 101 });
     assert.deepEqual(store.cleanupHistory({ now }), {
-      messages_deleted: 1,
+      messages_deleted: 0,
       notifications_deleted: 1,
     });
     assert.equal(store.messages.get("fresh").id, "fresh");
@@ -65,7 +65,7 @@ test("公开入口重开、显式恢复与满30天全状态清理、防重标记
   }
 });
 
-test("pending 与 sending 同样满30天删除，未满保留", () => {
+test("满30天清理旧通知，仍在发送的消息不删除", () => {
   const dataDir = mkdtempSync(join(tmpdir(), "relay-"));
   const store = openRelayStore({ dataDir });
   try {
@@ -86,7 +86,7 @@ test("pending 与 sending 同样满30天删除，未满保留", () => {
       notifications_deleted: 0,
     });
     assert.deepEqual(store.cleanupHistory({ now: 100 + 30 * 86400000 }), {
-      messages_deleted: 1,
+      messages_deleted: 0,
       notifications_deleted: 1,
     });
   } finally {
