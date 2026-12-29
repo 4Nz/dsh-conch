@@ -30,6 +30,7 @@ import { agentMark, panelIcon } from "./client/panel-icons.js";
 import { filterSelect } from "./client/drawer.js";
 import {
   AgentRelayIcon,
+  ConchGlyph,
   NotifyWatcher,
 } from "./client/notifications.js";
 import { renderInstallDrawer } from "./client/install-drawer.js";
@@ -45,6 +46,7 @@ import {
   snapshotToDraft,
   type AliasAgentDraft,
   type AliasSnapshotView,
+  type CleanupSettingsView,
 } from "./client/aliases-pane.js";
 import {
   renderConflictDrawer,
@@ -55,6 +57,7 @@ import {
   renderSendDrawer,
   renderStopDrawer,
 } from "./client/panel-drawers.js";
+import { ConchSettingsSection } from "./client/settings-section.js";
 import {
   hasCapability,
   isLockConflictError,
@@ -139,6 +142,15 @@ export function AgentRelayPanel({ rpc, openSession }: PanelProps) {
   const [aliasMessage, setAliasMessage] = useState("");
   const [editingAliases, setEditingAliases] = useState<string | null>(null);
   const aliasDirty = useRef(false);
+  const [cleanupSettings, setCleanupSettings] =
+    useState<CleanupSettingsView | null>(null);
+  const [savedCleanupSettings, setSavedCleanupSettings] =
+    useState<CleanupSettingsView | null>(null);
+  const [cleanupLoading, setCleanupLoading] = useState(false);
+  const [cleanupSaving, setCleanupSaving] = useState(false);
+  const [cleanupError, setCleanupError] = useState("");
+  const [cleanupMessage, setCleanupMessage] = useState("");
+  const cleanupDirty = useRef(false);
   const revision = useRef(0);
   const [refreshVersion, setRefreshVersion] = useState(0);
 
@@ -379,6 +391,30 @@ export function AgentRelayPanel({ rpc, openSession }: PanelProps) {
     };
   }, [tab, setup.installAgent]);
 
+  useEffect(() => {
+    if (tab !== "setup" || setup.installAgent !== "general" || cleanupDirty.current) return;
+    let live = true;
+    setCleanupLoading(true);
+    setCleanupError("");
+    setCleanupMessage("");
+    void call<CleanupSettingsView>("cleanup_settings", {})
+      .then((value) => {
+        if (!live || !value || typeof value.auto_cleanup !== "boolean") return;
+        cleanupDirty.current = false;
+        setCleanupSettings(value);
+        setSavedCleanupSettings(value);
+      })
+      .catch((e) => {
+        if (live) setCleanupError((e as Error).message);
+      })
+      .finally(() => {
+        if (live) setCleanupLoading(false);
+      });
+    return () => {
+      live = false;
+    };
+  }, [tab, setup.installAgent]);
+
   async function saveAliases(agents?: AliasSnapshotView["agents"]) {
     setAliasSaving(true);
     setAliasError("");
@@ -542,6 +578,28 @@ export function AgentRelayPanel({ rpc, openSession }: PanelProps) {
       setError((e as Error).message);
     } finally {
       setBusy(false);
+    }
+  }
+
+  async function saveCleanupSettings() {
+    if (!cleanupSettings) return;
+    setCleanupSaving(true);
+    setCleanupError("");
+    setCleanupMessage("");
+    try {
+      const saved = await call<CleanupSettingsView>("cleanup_settings_save", {
+        auto_cleanup: cleanupSettings.auto_cleanup,
+        relay_retention_days: cleanupSettings.relay_retention_days,
+        subscription_retention_days: cleanupSettings.subscription_retention_days,
+      });
+      cleanupDirty.current = false;
+      setCleanupSettings(saved);
+      setSavedCleanupSettings(saved);
+      setCleanupMessage("清理设置已保存。现有记录不会立即删除。");
+    } catch (e) {
+      setCleanupError((e as Error).message);
+    } finally {
+      setCleanupSaving(false);
     }
   }
 
@@ -728,7 +786,7 @@ export function AgentRelayPanel({ rpc, openSession }: PanelProps) {
       className: "btn-star",
       "data-dsh-part": "star-link",
       "aria-label": "点个 star",
-      title: "前往 GitHub 为 conch 海螺点个 Star",
+      title: "前往 GitHub 为 Conch 海螺点个 Star",
     },
     h(
       "span",
@@ -806,6 +864,22 @@ export function AgentRelayPanel({ rpc, openSession }: PanelProps) {
     onSave: (agents) => void saveAliases(agents),
     onReset: () => void saveAliases(),
     onCleanupOld: () => void cleanupOld(),
+    cleanupSettings,
+    savedCleanupSettings,
+    cleanupLoading,
+    cleanupSaving,
+    cleanupDirty: cleanupDirty.current,
+    cleanupError,
+    cleanupMessage,
+    onChangeCleanupSettings: (patch) => {
+      cleanupDirty.current = true;
+      setCleanupMessage("");
+      setCleanupError("");
+      setCleanupSettings((previous) =>
+        previous ? { ...previous, ...patch } : previous,
+      );
+    },
+    onSaveCleanupSettings: () => void saveCleanupSettings(),
   });
 
   return h(
@@ -866,7 +940,7 @@ export function AgentRelayPanel({ rpc, openSession }: PanelProps) {
               onClick: () => {
                 if (tab === "setup") return;
                 if (setup.installAgent === "general") setTab("setup");
-                else setup.openInstallDrawer();
+                else setup.openInstallDrawer("general");
               },
             },
             "配置",
@@ -1054,7 +1128,11 @@ export function AgentRelayPanel({ rpc, openSession }: PanelProps) {
                 h(
                   "div",
                   { className: "empty-minimal" },
-                  panelIcon("empty", 32),
+                  h(
+                    "span",
+                    { className: "empty-conch-logo", "aria-hidden": true },
+                    ConchGlyph({ size: 40 }),
+                  ),
                   h("strong", null, filtered ? "没有符合条件的订阅" : "暂无订阅"),
                   h(
                     "p",
@@ -1809,6 +1887,27 @@ export function apply(ctx: RelayClientContext): void {
       ),
     );
   }
+  ctx.slots.inject("settings.section.icon", () =>
+    ctx.slots.register(
+      {
+        name: "settings.section.icon",
+        id: "agent-relay-settings",
+      },
+      ConchGlyph,
+    ),
+  );
+  ctx.slots.inject("settings.section", () =>
+    ctx.slots.register(
+      {
+        name: "settings.section",
+        id: "agent-relay-settings",
+        order: 55,
+        label: () => "Conch 海螺",
+        inject: () => ({ rpc: ctx.connection.rpc }),
+      },
+      ConchSettingsSection,
+    ),
+  );
   ctx.slots.inject("main", () =>
     ctx.slots.inject("sidebar.panellist", () => {
       const stopMain = ctx.slots.register(
@@ -1828,7 +1927,7 @@ export function apply(ctx: RelayClientContext): void {
             name: "sidebar.panellist",
             id: PANEL_ID,
             order: 50,
-            label: () => "conch 海螺",
+            label: () => "Conch 海螺",
             inject: () => ({
               rpc: ctx.connection.rpc,
               openSession: (id: string) => ctx.uiWorkspace.openSession(id),

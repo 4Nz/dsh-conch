@@ -1,6 +1,7 @@
 import type { RelayStore } from "../storage/index.js";
 import { readBackgroundJobs, removeExpiredJobs } from "../background-jobs.js";
 import { planRelayCleanup } from "../storage/relay-retention.js";
+import type { CleanupSettings } from "./cleanup-settings.js";
 
 export interface CleanupOptions {
   store: Pick<RelayStore, "cleanupHistory">;
@@ -8,6 +9,7 @@ export interface CleanupOptions {
   now?: () => number;
   intervalMs?: number;
   retentionDays?: number;
+  settings?: () => Pick<CleanupSettings, "auto_cleanup" | "relay_retention_days">;
   onResult?: (result: ReturnType<RelayStore["cleanupHistory"]>) => void;
   onError?: (error: unknown) => void;
 }
@@ -24,18 +26,22 @@ export function startHistoryCleanup({
   now = Date.now,
   intervalMs = 86_400_000,
   retentionDays = 30,
+  settings,
   onResult,
   onError,
 }: CleanupOptions): () => void {
   const run = () => {
     try {
+      const configured = settings?.();
+      if (configured && !configured.auto_cleanup) return;
+      const configuredRetentionDays = configured?.relay_retention_days ?? retentionDays;
       const current = now();
       const result = store.cleanupHistory({
-        now: current, retention_days: retentionDays,
+        now: current, retention_days: configuredRetentionDays,
         ...(dataDir && {
           onExpiredJobs(jobs) {
             try {
-              removeExpiredJobs(dataDir, current - retentionDays * 86_400_000, jobs);
+              removeExpiredJobs(dataDir, current - configuredRetentionDays * 86_400_000, jobs);
             } catch (error) {
               onError?.(error);
             }

@@ -4,6 +4,7 @@ import { realpathSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { dirname, isAbsolute, join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
+import { resolveSource } from './send.mjs';
 
 const doubaoSessionId = /^[A-Za-z0-9_-]{6,64}$/;
 const validEfforts = new Set(['none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max']);
@@ -149,6 +150,7 @@ export async function startDoubaoSession(input, { env = process.env, home = home
     throw new Error(`effort 必须为 ${[...validEfforts].join(' / ')} 之一`);
   if (input.permission_mode !== undefined && !validPermissions.has(input.permission_mode))
     throw new Error('permission_mode 必须为 ask_always、ask_risky 或 always_allow');
+  const hasSourceArgs = input.source_agent !== undefined || input.source_session_id !== undefined;
 
   const cfg = await readRelayConfig(env, home);
 
@@ -161,7 +163,8 @@ export async function startDoubaoSession(input, { env = process.env, home = home
       input.model !== undefined ||
       input.effort !== undefined ||
       input.permission_mode !== undefined ||
-      input.attach_dsh_notify !== undefined
+      input.attach_dsh_notify !== undefined ||
+      hasSourceArgs || input.omit_source !== undefined
     )
       throw new Error('状态查询仅接受 --status 与 --request-id');
     const localMode = (await readLocalDoubaoMode(cfg.file)) ?? 'web';
@@ -218,6 +221,8 @@ export async function startDoubaoSession(input, { env = process.env, home = home
     };
   }
 
+  const source = resolveSource(input, env);
+
   const hasCliOnlyFlags =
     input.cwd !== undefined ||
     input.model !== undefined ||
@@ -259,6 +264,7 @@ export async function startDoubaoSession(input, { env = process.env, home = home
         agent: 'doubao',
         request_id: input.request_id,
         content: input.content,
+        ...(source ? { source_agent: source.agent, source_session_id: source.session_id } : {}),
         ...(input.cwd ? { cwd: input.cwd } : {}),
         ...(input.title ? { title: input.title } : {}),
         ...(input.deep_think === true ? { deep_think: true } : {}),
@@ -298,6 +304,8 @@ export async function startDoubaoSession(input, { env = process.env, home = home
     accepted: true,
     duplicate: result.duplicate === true,
     agent: 'doubao',
+    source,
+    ...(!source && !input.omit_source ? { source_warning: '未取得来源会话 ID；本次未附来源，需回传时请补充已核实的来源信息' } : {}),
     message_id: result.message_id,
     status: result.status === 'sent' ? (resolvedMode === 'cli' ? 'completed' : 'running') : result.status,
     delivery_status: result.status,
@@ -323,6 +331,8 @@ if (process.argv[1] && (import.meta.url === pathToFileURL(resolve(process.argv[1
       'model',
       'effort',
       'permission-mode',
+      'source-agent',
+      'source-session-id',
       'reply-agent',
       'reply-session-id',
     ]);
@@ -335,6 +345,7 @@ if (process.argv[1] && (import.meta.url === pathToFileURL(resolve(process.argv[1
       if (key === 'status') { input.status = true; continue; }
       if (key === 'deep-think') { input.deep_think = true; continue; }
       if (key === 'attach-dsh-notify') { input.attach_dsh_notify = true; continue; }
+      if (key === 'omit-source') { input.omit_source = true; continue; }
       if (key === 'stdin') { input.stdin = true; continue; }
       if (!allowed.has(key) || args[i + 1] === undefined) {
         throw new Error('参数无效：新建需 --request-id 和正文（--stdin、--content 或 --content-file），网页模式可选 --title / --deep-think，CLI 模式需 --cwd 并可选 --model / --effort / --permission-mode；查询用 --status --request-id');

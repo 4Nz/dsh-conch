@@ -8,6 +8,7 @@ import { resolveDshHome } from "@deepseek-ai/dsh-home-paths";
 import { openRelayStore } from "./storage/index.js";
 import { registerTools } from "./tools.js";
 import { startHistoryCleanup } from "./services/cleanup.js";
+import { createCleanupSettingsStore } from "./services/cleanup-settings.js";
 
 import { createAdapterRegistry } from "./adapters/registry.js";
 import { createClaudeAdapter, createClaudeSessionWatcher } from "./adapters/claude/index.js";
@@ -238,6 +239,10 @@ function startFullRuntime(
 ): { relay: RelayService; stop: () => Promise<void> } {
   const relayDir = join(dataDir, "conversations");
   const agentAliases = createAgentAliasStore(join(dataDir, "agent-aliases.json"));
+  const cleanupSettings = createCleanupSettingsStore(
+    join(dataDir, "cleanup-settings.json"),
+  );
+  cleanupSettings.ensure();
   try {
     agentAliases.ensure();
     const initialAliases = agentAliases.read();
@@ -438,6 +443,7 @@ function startFullRuntime(
     injectSystemNotice: (id, text) => dshDelivery.injectNotice(id, text),
     onQueued: () => channel.tick(),
     setup,
+    cleanupSettings,
     doubaoMode: () => doubaoModeStore.mode(),
     dataDir,
   });
@@ -561,6 +567,7 @@ function startFullRuntime(
     stopCleanup = startHistoryCleanup({
       store,
       dataDir,
+      settings: () => cleanupSettings.read(),
       onError: (error) =>
         ctx.logger.warn("[agent-relay] history cleanup failed: %s", error),
     });

@@ -3,6 +3,7 @@ import {
   findAgentAliasConflicts,
   formatAgentAliasSummary,
 } from "../agent-aliases.js";
+import { DEFAULT_CLEANUP_SETTINGS } from "../cleanup-settings.js";
 import { listRelayRecords } from "./relay-records.js";
 import { fail, type EndpointHandler, type RelayContext } from "./types.js";
 import { relayFilters, type RelayFilterState } from "../../relay-history.js";
@@ -14,6 +15,8 @@ export function createSessionHandlers(
   | "agents"
   | "agent_aliases"
   | "agent_aliases_save"
+  | "cleanup_settings"
+  | "cleanup_settings_save"
   | "relay_records"
   | "create_session"
   | "resolve_session"
@@ -39,6 +42,7 @@ export function createSessionHandlers(
     setup,
     dataDir,
     agentAliases,
+    cleanupSettings,
     agent,
   } = ctx;
 
@@ -73,6 +77,23 @@ export function createSessionHandlers(
         /* 后台 watch 也会兜底同步，不因同步警告阻塞保存 */
       }
       return next;
+    },
+    cleanup_settings() {
+      return cleanupSettings?.read() ?? { ...DEFAULT_CLEANUP_SETTINGS, file: null };
+    },
+    cleanup_settings_save(args) {
+      if (!cleanupSettings) {
+        return fail("unavailable", "当前环境未启用清理设置存储");
+      }
+      return cleanupSettings.save({
+        ...(args.auto_cleanup !== undefined ? { auto_cleanup: args.auto_cleanup } : {}),
+        ...(args.relay_retention_days !== undefined
+          ? { relay_retention_days: args.relay_retention_days }
+          : {}),
+        ...(args.subscription_retention_days !== undefined
+          ? { subscription_retention_days: args.subscription_retention_days }
+          : {}),
+      });
     },
     relay_records(args) {
       const limit =

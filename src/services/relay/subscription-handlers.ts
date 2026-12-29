@@ -67,6 +67,7 @@ export function createSubscriptionHandlers(
     checks,
     notifications,
     setup,
+    cleanupSettings,
     hasDshSession,
     createDshSession,
     injectSystemNotice,
@@ -426,7 +427,7 @@ export function createSubscriptionHandlers(
     async cleanup_subscriptions(args) {
       const retentionDays =
         args.retention_days === undefined
-          ? 7
+          ? (cleanupSettings?.read().subscription_retention_days ?? 7)
           : integer(args.retention_days, "retention_days", 1, 3650);
       const value = store.cleanupSubscriptions({
         now: Date.now(),

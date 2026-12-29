@@ -46,6 +46,8 @@ export function createMessageRoutes({ relay, credentials }: {
         const result = await relay.call("start_visible_session", {
           request_id: input.request_id,
           agent: input.agent,
+          ...(input.source_agent !== undefined ? { source_agent: input.source_agent } : {}),
+          ...(input.source_session_id !== undefined ? { source_session_id: input.source_session_id } : {}),
           ...(input.cwd !== undefined ? { cwd: input.cwd } : {}),
           content: input.content,
           ...(input.title !== undefined ? { title: input.title } : {}),
@@ -89,6 +91,8 @@ export function createMessageRoutes({ relay, credentials }: {
             external_session_id: input.external_session_id,
             content: input.content,
             visible_only: true,
+            ...(input.source_agent !== undefined ? { source_agent: input.source_agent } : {}),
+            ...(input.source_session_id !== undefined ? { source_session_id: input.source_session_id } : {}),
             ...(input.deep_think !== undefined ? { deep_think: input.deep_think } : {}),
             ...(input.cwd !== undefined ? { cwd: input.cwd } : {}),
             ...(input.model !== undefined ? { model: input.model } : {}),

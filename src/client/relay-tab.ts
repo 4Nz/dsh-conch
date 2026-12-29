@@ -1,5 +1,6 @@
 import { createElement as h, type ChangeEvent } from "react";
 import { agentMark, panelIcon } from "./panel-icons.js";
+import { ConchGlyph } from "./notifications.js";
 import { Drawer } from "./drawer.js";
 import { agentName, date, relAgo } from "./format.js";
 
@@ -55,6 +56,12 @@ function projectName(cwd: string | null) {
   return cwd?.split(/[\\/]+/).filter(Boolean).at(-1) ?? "";
 }
 
+function shortSessionId(value: string | null) {
+  if (!value) return "";
+  if (value.length <= 12) return value;
+  return `${value.slice(0, 8)}…`;
+}
+
 function taskTitle(record: RelayRecord) {
   const project = projectName(record.cwd);
   const fallback = record.kind === "launch" ? "新建会话" : "会话消息";
@@ -67,23 +74,32 @@ function taskTitle(record: RelayRecord) {
     (project ? `${project} · ${fallback}` : fallback);
 }
 
-function taskMeta(record: RelayRecord, title: string, repeated: boolean) {
+interface TaskMeta {
+  kind: string;
+  context: string;
+  session?: string;
+}
+
+function taskMeta(record: RelayRecord, title: string, repeated: boolean): TaskMeta {
   const sessionTitle = readableTitle(record.target_title, record.target_session_id, true);
   const context = sessionTitle && sessionTitle !== title ? sessionTitle : projectName(record.cwd);
   const started = repeated && record.created_at
     ? new Date(record.created_at).toLocaleTimeString("zh-CN", { hour12: false }) + " 发起" : "";
+  const session = record.target_session_id ? `会话 · ${shortSessionId(record.target_session_id)}` : "";
   return {
     kind: record.orphan_reply ? "回传" : record.kind === "launch" ? modeLabel(record.mode, record.kind) : "直接消息",
     context: [started, context].filter(Boolean).join(" · "),
+    session,
   };
 }
 
-function taskCell(title: string, meta: ReturnType<typeof taskMeta>) {
+function taskCell(title: string, meta: TaskMeta) {
   return h("span", { className: "relay-task-cell" },
     h("strong", { className: "row-title", title }, title),
     h("span", { className: "relay-row-meta" },
       h("span", { className: "relay-kind" }, meta.kind),
-      meta.context && h("span", { className: "relay-context", title: meta.context }, meta.context)),
+      meta.context && h("span", { className: "relay-context", title: meta.context }, meta.context),
+      meta.session && h("span", { className: "relay-session", title: meta.session }, meta.session)),
   );
 }
 
@@ -273,7 +289,7 @@ export function renderRelayTab({
         : h("span", { className: "small muted row", title: "任一分支符合时展示整个任务" }, panelIcon("history", 16), loading ? "加载中…" : "最近更新优先")),
     error && h("div", { className: "error small", role: "alert" }, error),
     !loading && !error && !groups.length && h("div", { className: "list-box empty-minimal" },
-      panelIcon("empty", 32),
+      h("span", { className: "empty-conch-logo", "aria-hidden": true }, ConchGlyph({ size: 40 })),
       h("strong", null, totals.all ? "没有符合条件的接力" : "暂无接力记录"),
       filter !== "all" && h("button", { type: "button", onClick: () => onChangeFilter("all") }, "清除筛选")),
     groups.length > 0 && h("div", { className: "list-box" },
@@ -350,6 +366,7 @@ export function renderRelayDetailDrawer({
       h("div", { className: "muted small relay-description" },
         item ? modeLabel(item.mode, item.kind) : groupMeta(origin).kind,
         h("span", null, date(latest))),
+      item?.source_agent === "unknown" && h("p", { className: "warn small relay-description" }, "这条记录创建时没有保存来源会话元数据，当前无法仅凭记录确认发送方。"),
       stages),
     item ? [
       item.summary && (item.orphan_reply || item.summary !== title) && section(item.orphan_reply ? "未关联的回传" : "任务内容", item.summary),

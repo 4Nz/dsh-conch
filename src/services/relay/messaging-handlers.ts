@@ -89,6 +89,25 @@ export function createMessagingHandlers(
     return doubaoMode ? doubaoMode() : setup ? setup.doubaoMode().mode : "web";
   }
 
+  const externalSourceAgents = new Set(["claude", "codex", "agy", "hermes", "grok"]);
+
+  // 外部 Skill 的来源只用于接力记录和链路展示，不参与目标路由或权限判断。
+  // DSH 内部调用仍以当前 DSH 会话为来源，HTTP Skill 调用则使用白名单中的元数据。
+  function sourceFields(args: Record<string, unknown>, currentSession?: string) {
+    const hasExplicitSource =
+      args.source_agent !== undefined || args.source_session_id !== undefined;
+    if (currentSession && hasExplicitSource)
+      throw new TypeError("内部 DSH 接力不能覆盖来源会话");
+    if (currentSession)
+      return { source_agent: "dsh", source_session_id: currentSession };
+    if (!hasExplicitSource) return {};
+    const sourceAgent = text(args.source_agent, "source_agent", 32).trim();
+    const sourceSessionId = text(args.source_session_id, "source_session_id").trim();
+    if (!externalSourceAgents.has(sourceAgent))
+      throw new TypeError("source_agent 必须为 claude、codex、agy、hermes 或 grok");
+    return { source_agent: sourceAgent, source_session_id: sourceSessionId };
+  }
+
   return {
     async send(args, currentSession) {
       const selected = agent(args.agent);
@@ -96,6 +115,7 @@ export function createMessagingHandlers(
       const external = text(args.external_session_id, "external_session_id");
       const relayRequestId =
         args.request_id === undefined ? null : text(args.request_id, "request_id");
+      const source = sourceFields(args, currentSession);
       const hasTrace =
         args.trace_id !== undefined ||
         args.trace_title !== undefined ||
@@ -260,7 +280,7 @@ export function createMessagingHandlers(
         const message = store.messages.create({
           id: requestMessageId ?? randomUUID(),
           request_id: relayRequestId,
-          ...(currentSession ? { source_agent: "dsh", source_session_id: currentSession } : {}),
+          ...source,
           agent: selected,
           external_session_id: external,
           subscription_id: subscriptionId,
@@ -451,8 +471,9 @@ export function createMessagingHandlers(
       }
     },
 
-    async start_visible_session(args) {
+    async start_visible_session(args, currentSession) {
       const selected = agent(args.agent);
+      const source = sourceFields(args, currentSession);
       if (selected !== "codex" && selected !== "agy" && selected !== "doubao")
         throw new TypeError("仅 codex、agy 与 doubao 支持可见新建入口");
       const isDoubaoCli = selected === "doubao" && activeDoubaoMode() === "cli";
@@ -549,6 +570,7 @@ export function createMessagingHandlers(
       const message = store.messages.create({
         id: requestMessageId,
         request_id: text(args.request_id, "request_id"),
+        ...source,
         agent: selected,
         external_session_id: pendingTarget,
         subscription_id: null,

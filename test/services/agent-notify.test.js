@@ -21,12 +21,17 @@ test('HTTP 接力落库后重启仍防重，中断转 unknown，只查询不创�
       snapshot: async () => ({ closed: false, held: true }), sendMessage: async () => { sends++; return { status: 'queued' }; } }) },
     subscriptions: {}, checks: {}, notifications: {}, skillInstall: {}, listDshSessions: async () => [],
   }) });
-  const input = { request_id: 'restart', agent: 'claude', external_session_id: 'target', content: '审查任务' };
+  const input = {
+    request_id: 'restart', agent: 'claude', external_session_id: 'target', content: '审查任务',
+    source_agent: 'codex', source_session_id: '22222222-2222-4222-8222-222222222222',
+  };
   const request = body => new Request('http://127.0.0.1', { method: 'POST', headers: { Authorization: 'Bearer local', 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
   let routes = makeRoutes();
   const first = await (await routes[MESSAGE_PATH](request(input))).json();
   assert.equal(first.status, 'queued');
   assert.equal(store.messages.get(first.message_id).subscription_id, null);
+  assert.equal(store.messages.get(first.message_id).source_agent, 'codex');
+  assert.equal(store.messages.get(first.message_id).source_session_id, input.source_session_id);
   assert.equal(store.subscriptions.list().items.length, 0);
   store.close(); store = openRelayStore({ dataDir: dir }); routes = makeRoutes();
   const retry = await (await routes[MESSAGE_PATH](request(input))).json();

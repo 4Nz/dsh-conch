@@ -116,7 +116,7 @@ test("doubao-notify 端到端：start 新建、send 多轮续聊、--deep-think 
   );
   const env = {
     DSH_AGENT_RELAY_CONFIG: configFile,
-    // 即使环境变量里有其他 Agent 来源 ID，发给豆包也不应附加 [接力来源] 文本。
+    // 豆包正文不附加 [接力来源] 文本，但应保留 Codex 来源元数据入库。
     CODEX_THREAD_ID: "11111111-1111-4111-8111-111111111111",
   };
 
@@ -142,6 +142,10 @@ test("doubao-notify 端到端：start 新建、send 多轮续聊、--deep-think 
   assert.equal(startRes.view_url, "https://www.doubao.com/chat/38459609482613250");
   assert.equal(receivedCalls[0].thinking, false);
   assert.equal(receivedCalls[0].prompt, "记住暗号海螺42");
+  const firstMessage = store.messages.list().items.find((item) => item.request_id === "req-doubao-1");
+  assert.equal(firstMessage.source_agent, "codex");
+  assert.equal(firstMessage.source_session_id, env.CODEX_THREAD_ID);
+  assert.equal(firstMessage.content.includes("[接力来源]"), false);
 
   // 重复 request_id 幂等返回原会话，不重复调用豆包。
   const dupStart = await startDoubaoSession(
@@ -188,6 +192,11 @@ test("doubao-notify 端到端：start 新建、send 多轮续聊、--deep-think 
   assert.equal(receivedCalls[1].prompt, "刚才的暗号是什么？");
   assert.equal(receivedCalls[1].conversation_id, "38459609482613250");
   assert.equal(receivedCalls[1].thinking, false);
+  const secondMessage = store.messages.list().items.find((item) => item.request_id === "req-doubao-2");
+  assert.equal(secondMessage.source_agent, "codex");
+  assert.equal(secondMessage.source_session_id, env.CODEX_THREAD_ID);
+  assert.equal(secondMessage.external_session_id, "38459609482613250");
+  assert.equal(secondMessage.content.includes("[接力来源]"), false);
 
   await new Promise((r) => setTimeout(r, 15));
   const prog2 = await sendDoubaoMessage(

@@ -10,6 +10,7 @@ import type { ReceiveSessionContext } from "../receive-session.js";
 import type { DshSessionStatus } from "../dsh-sessions.js";
 import type { AgentAliasStore } from "../agent-aliases.js";
 import type { DoubaoMode } from "../../adapters/doubao/config.js";
+import type { CleanupSettingsStore } from "../cleanup-settings.js";
 
 export interface DshSessionOption {
   id: string;
@@ -71,6 +72,8 @@ export const endpoints = [
   "check",
   "delete_subscription",
   "cleanup_subscriptions",
+  "cleanup_settings",
+  "cleanup_settings_save",
 ] as const;
 
 export type Endpoint = (typeof endpoints)[number];
@@ -99,6 +102,8 @@ export interface RelayServiceOptions {
   injectSystemNotice?: (sessionId: string, text: string) => Promise<boolean>;
   // 前置安装接入：按 Agent 安装、自检、卸载与连通测试。
   setup?: SetupService;
+  // 历史数据清理设置，存放在插件数据目录的独立配置文件中。
+  cleanupSettings?: CleanupSettingsStore;
   // 当前豆包激活模式（web / cli），默认 web。
   doubaoMode?: () => DoubaoMode;
   // 插件数据目录（用于只读聚合 background-jobs 接力记录）。

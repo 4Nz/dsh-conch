@@ -245,13 +245,15 @@ export async function sendMessage(input, { env = process.env, home = homedir(), 
         : '必须提供真实目标会话 UUID 和 1～2000 字符的正文');
   if ((query || resolving) && (input.source_agent !== undefined || input.source_session_id !== undefined || input.omit_source !== undefined))
     throw new Error('查询不接受来源参数，不发送消息');
-  if (targetAgent === 'doubao' && (input.source_agent !== undefined || input.source_session_id !== undefined))
-    throw new Error('豆包为单向云端接收方，不支持回传路由，无需提供来源会话参数');
-  // 豆包为单向云端会话，不附加 [接力来源] 路由文本，避免干扰豆包回答。
-  const source = query || resolving || targetAgent === 'doubao' ? null : resolveSource(input, env);
+  // 豆包仍是单向接收方，不附加 [接力来源] 路由文本，但保留来源元数据供 DSH 记录链路。
+  const source = query || resolving ? null : resolveSource(input, env);
   if (!query && !resolving && source && source.agent === targetAgent && normalizeSessionId(targetAgent, input.external_session_id) === source.session_id)
     throw new Error('不能向当前正在运行的同一会话发送消息；跨本 Agent 协作请指定其他会话 ID 或使用 start.mjs 新建会话');
-  const content = query || resolving ? null : withSource(input.content, source, input.request_id);
+  const content = query || resolving
+    ? null
+    : targetAgent === 'doubao'
+      ? input.content
+      : withSource(input.content, source, input.request_id);
   if (content?.length > 2000) {
     const sourceLen = content.length - input.content.length;
     const maxBodyLen = Math.max(0, 2000 - sourceLen);
@@ -271,6 +273,7 @@ export async function sendMessage(input, { env = process.env, home = homedir(), 
     throw new Error('本机凭证格式无效，请在前置安装接入重新生成');
   const body = resolving ? { agent: targetAgent, session_name: input.session_name } : query ? { request_id: input.request_id } : {
     agent: targetAgent, external_session_id: input.external_session_id, request_id: input.request_id, content,
+    ...(source ? { source_agent: source.agent, source_session_id: source.session_id } : {}),
     ...(input.deep_think === true ? { deep_think: true } : {}),
     ...(input.cwd ? { cwd: input.cwd } : {}),
     ...(input.model ? { model: input.model } : {}),
@@ -382,8 +385,8 @@ export async function sendMessage(input, { env = process.env, home = homedir(), 
     return {
       accepted: true, duplicate: result.duplicate === true, message_id: result.message_id, status: result.status,
       ...(recoveredFromTimeout ? { recovered_from_timeout: true } : {}),
-      ...(!query && targetAgent !== 'doubao' ? { source, ...(!source && !input.omit_source ? { source_warning: '未取得来源会话 ID；本次未附来源，需回传时请补充已核实的来源信息' } : {}) } : {}),
-      ...(!query && targetAgent === 'doubao' ? {
+      ...(!query ? { source, ...(!source && !input.omit_source ? { source_warning: '未取得来源会话 ID；本次未附来源，需回传时请补充已核实的来源信息' } : {}) } : {}),
+      ...(targetAgent === 'doubao' ? {
         deep_think: input.deep_think === true,
         view_url: `https://www.doubao.com/chat/${input.external_session_id}`,
         view_hint: `已在豆包原会话继续发送消息，可在豆包网页或客户端查看：https://www.doubao.com/chat/${input.external_session_id}`,

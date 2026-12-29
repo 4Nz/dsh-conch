@@ -20,8 +20,17 @@ export interface AliasSnapshotView {
   agents: Record<string, { display_name: string; aliases: string[] }>;
 }
 
+export interface CleanupSettingsView {
+  format: 1;
+  file: string | null;
+  auto_cleanup: boolean;
+  relay_retention_days: number;
+  subscription_retention_days: number;
+}
+
 const PREVIEW_COUNT = 3;
 const ALIAS_LIMIT = 20;
+const CLEANUP_RETENTION_OPTIONS = [7, 14, 30, 60, 90];
 
 const ALIAS_ORDER: readonly { id: string; label: string }[] = [
   { id: "dsh", label: "DSH" },
@@ -211,6 +220,15 @@ export function renderGeneralSettingsPane({
   onSave,
   onReset,
   onCleanupOld,
+  cleanupSettings,
+  savedCleanupSettings,
+  cleanupLoading,
+  cleanupSaving,
+  cleanupDirty,
+  cleanupError,
+  cleanupMessage,
+  onChangeCleanupSettings,
+  onSaveCleanupSettings,
 }: {
   snapshot: AliasSnapshotView | null;
   draft: Record<string, AliasAgentDraft>;
@@ -225,9 +243,21 @@ export function renderGeneralSettingsPane({
   onSave: (agents: AliasSnapshotView["agents"]) => void;
   onReset: () => void;
   onCleanupOld: () => void;
+  cleanupSettings: CleanupSettingsView | null;
+  savedCleanupSettings: CleanupSettingsView | null;
+  cleanupLoading: boolean;
+  cleanupSaving: boolean;
+  cleanupDirty: boolean;
+  cleanupError: string;
+  cleanupMessage: string;
+  onChangeCleanupSettings: (patch: Partial<CleanupSettingsView>) => void;
+  onSaveCleanupSettings: () => void;
 }) {
   const { agents, errors } = prepareAliases(draft);
   const disabled = loading || saving;
+  const cleanupDisabled = cleanupLoading || cleanupSaving;
+  const savedSubscriptionRetention =
+    savedCleanupSettings?.subscription_retention_days ?? 7;
   return h(
     "div",
     { className: "setup-pane", "data-dsh-part": "general-settings-pane" },
@@ -326,37 +356,148 @@ export function renderGeneralSettingsPane({
           { className: "setup-card-head" },
           h(
             "div",
-            null,
+            { className: "setup-card-heading" },
             h("h3", { className: "setup-card-title" }, "历史数据维护"),
             h(
               "p",
               { className: "muted small" },
-              "每天清理 30 天内无更新的已结束接力。链路中有未决任务时，整条链路保留。",
+              "按保留期自动整理已结束记录。链路中有未决任务时，整条链路保留。",
             ),
             h(
               "p",
               { className: "muted small" },
-              "手动清理会删除创建满 7 天且已结束或到期的订阅、关联通知和普通消息，保留接力记录。",
+              "接力记录与正在执行的任务不会因为清理设置被删除。",
             ),
           ),
-          h(
-            "button",
-            {
-              type: "button",
-              className: "danger-btn",
-              disabled: busy,
-              onClick: () => {
-                if (
-                  window.confirm(
-                    "删除创建满 7 天且已结束或到期的订阅及其关联通知和普通消息？接力记录将保留。此操作不可恢复。",
-                  )
-                )
-                  onCleanupOld();
+          cleanupSettings &&
+            h(
+              "span",
+              {
+                className: `setup-pill ${cleanupSettings.auto_cleanup ? "ok" : "idle"}`,
               },
-            },
-            "清理旧订阅",
+              cleanupSettings.auto_cleanup ? "自动运行" : "已暂停",
+            ),
+        ),
+        cleanupLoading &&
+          h("p", { className: "muted small" }, "正在读取清理设置…"),
+        cleanupSettings &&
+          h(
+            "div",
+            { className: "cleanup-settings-grid" },
+            h(
+              "label",
+              { className: "cleanup-setting-card cleanup-setting-toggle" },
+              h(
+                "span",
+                { className: "cleanup-setting-copy" },
+                h("span", { className: "cleanup-setting-title" }, "自动清理历史"),
+                h(
+                  "span",
+                  { className: "cleanup-setting-help" },
+                  "每天执行一次，仅清理达到保留期的终态记录",
+                ),
+              ),
+              h("input", {
+                type: "checkbox",
+                checked: cleanupSettings.auto_cleanup,
+                disabled: cleanupDisabled,
+                onChange: (event: ChangeEvent<HTMLInputElement>) =>
+                  onChangeCleanupSettings({ auto_cleanup: event.target.checked }),
+              }),
+            ),
+            h(
+              "label",
+              { className: "cleanup-setting-card" },
+              h(
+                "span",
+                { className: "cleanup-setting-copy" },
+                h("span", { className: "cleanup-setting-title" }, "接力记录保留"),
+                h("span", { className: "cleanup-setting-help" }, "接力完成后仍保留链路与回传摘要"),
+              ),
+              h(
+                "select",
+                {
+                  value: String(cleanupSettings.relay_retention_days),
+                  disabled: cleanupDisabled,
+                  onChange: (event: ChangeEvent<HTMLSelectElement>) =>
+                    onChangeCleanupSettings({
+                      relay_retention_days: Number(event.target.value),
+                    }),
+                },
+                ...CLEANUP_RETENTION_OPTIONS.map((days) =>
+                  h("option", { key: days, value: String(days) }, `${days} 天`),
+                ),
+              ),
+            ),
+            h(
+              "label",
+              { className: "cleanup-setting-card" },
+              h(
+                "span",
+                { className: "cleanup-setting-copy" },
+                h("span", { className: "cleanup-setting-title" }, "订阅记录保留"),
+                h("span", { className: "cleanup-setting-help" }, "结束或到期后，连同关联通知与普通消息清理"),
+              ),
+              h(
+                "select",
+                {
+                  value: String(cleanupSettings.subscription_retention_days),
+                  disabled: cleanupDisabled,
+                  onChange: (event: ChangeEvent<HTMLSelectElement>) =>
+                    onChangeCleanupSettings({
+                      subscription_retention_days: Number(event.target.value),
+                    }),
+                },
+                ...CLEANUP_RETENTION_OPTIONS.map((days) =>
+                  h("option", { key: days, value: String(days) }, `${days} 天`),
+                ),
+              ),
+            ),
+          ),
+        h(
+          "div",
+          { className: "cleanup-setting-footer" },
+          h(
+            "span",
+            { className: "muted small" },
+            cleanupSettings?.auto_cleanup
+              ? "保存后从下一次每日清理开始生效"
+              : "自动清理已暂停，手动清理仍可使用",
+          ),
+          h(
+            "div",
+            { className: "row" },
+            h(
+              "button",
+              {
+                type: "button",
+                className: "danger-btn",
+                disabled: busy,
+                onClick: () => {
+                  if (
+                    window.confirm(
+                      `删除创建满 ${savedSubscriptionRetention} 天且已结束或到期的订阅及其关联通知和普通消息？接力记录将保留。此操作不可恢复。`,
+                    )
+                  )
+                    onCleanupOld();
+                },
+              },
+              "立即清理订阅",
+            ),
+            h(
+              "button",
+              {
+                type: "button",
+                className: "primary",
+                disabled: cleanupDisabled || !cleanupSettings || !cleanupDirty,
+                onClick: onSaveCleanupSettings,
+              },
+              cleanupSaving ? "保存中…" : "保存清理设置",
+            ),
           ),
         ),
+        cleanupMessage && h("p", { className: "good small", role: "status" }, cleanupMessage),
+        cleanupError && h("p", { className: "error small", role: "alert" }, cleanupError),
       ),
     ),
   );

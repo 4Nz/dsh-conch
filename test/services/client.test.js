@@ -43,8 +43,12 @@ test("客户端面板注入 RPC 和会话跳转，卸载回收注册", () => {
   assert.ok(panel);
   assert.equal(typeof panel.options.inject().rpc.call, "function");
   assert.equal(typeof panel.options.inject().openSession, "function");
-  const settings = entries.find(e => e.options.name === "settings.section");
-  assert.equal(settings, undefined, "前端默认屏蔽 TeamRelay 设置页入口");
+  const teamSettings = entries.find(e => e.options.name === "settings.section" && e.options.id === "team-relay");
+  assert.equal(teamSettings, undefined, "前端默认屏蔽 TeamRelay 设置页入口");
+  const conchSettings = entries.find(e => e.options.name === "settings.section" && e.options.id === "agent-relay-settings");
+  assert.ok(conchSettings, "Conch 应注册到 DSH 主设置弹窗");
+  assert.equal(conchSettings.options.label(), "Conch 海螺");
+  assert.ok(entries.some(e => e.options.name === "settings.section.icon" && e.options.id === "agent-relay-settings"));
   const leading = entries.find(e => e.options.name === 'sidebar.session.row.leading');
   const hover = entries.find(e => e.options.name === 'sidebar.session.row.hover' && e.options.id === 'agent-relay.unread');
   const watcher = entries.find(e => e.options.name === 'shell.overlay' && e.options.id === 'agent-relay.unread');
@@ -57,7 +61,7 @@ test("客户端面板注入 RPC 和会话跳转，卸载回收注册", () => {
   assert.equal(typeof notifyWatcher.options.inject().rpc.call, 'function');
   assert.equal(typeof notifyWatcher.options.inject().openSession, 'function');
   assert.ok(panelIcon);
-  assert.equal(panelIcon.options.label(), 'conch 海螺');
+  assert.equal(panelIcon.options.label(), 'Conch 海螺');
   assert.equal(leading.options.inject().unread, watcher.options.inject().unread);
   const unread = { subscribe() {}, getSnapshot: () => new Map([['receiver', { sequence: 1 }]]) };
   assert.equal(leading.component({ sessionId: 'other', unread }), null);
@@ -142,7 +146,7 @@ test("客户端面板注入 RPC 和会话跳转，卸载回收注册", () => {
   assert.equal(overlayEl.props.style.top, "var(--dsh-frame-overlay-top, 20px)");
   assert.equal(overlayEl.props.style.WebkitAppRegion, "no-drag");
   for (const cleanup of cleanups.reverse()) cleanup();
-  assert.equal(disposed, 11);
+  assert.equal(disposed, 13);
 });
 
 test("新建订阅选择已有 Codex 会话，不展示专用会话创建和过时发送限制",async()=>{
@@ -234,6 +238,8 @@ for (const changed of [false, true]) {
   const ui=clientHarness(rpc);let tree=ui.render();await ui.flush();tree=ui.render();
   ui.nodes(tree).find(n=>n.type==='button'&&n.props['data-dsh-part']==='panel-tab'&&n.props['data-tab']==='setup').props.onClick();
   tree=ui.render();await ui.flush();tree=ui.render();
+  ui.nodes(tree).find(n=>n.type==='button'&&n.props['data-dsh-part']==='setup-agent-tab'&&n.props['data-agent']==='claude').props.onClick();
+  tree=ui.render();await ui.flush();tree=ui.render();
   await ui.nodes(tree).find(n=>n.type==='button'&&n.children.includes('安装 / 修复')).props.onClick();
   await ui.flush();
   tree=ui.render();
@@ -301,6 +307,8 @@ test('前置安装按服务端登记渲染新 Skill，待接入禁选，切换 A
  } };
  const ui = clientHarness(rpc); let tree = ui.render(); await ui.flush(); tree = ui.render();
  ui.nodes(tree).find(n => n.type === 'button' && n.props['data-dsh-part'] === 'panel-tab' && n.props['data-tab'] === 'setup').props.onClick();
+ tree = ui.render(); await ui.flush(); tree = ui.render();
+ ui.nodes(tree).find(n => n.type === 'button' && n.props['data-dsh-part'] === 'setup-agent-tab' && n.props['data-agent'] === 'claude').props.onClick();
  tree = ui.render(); await ui.flush(); tree = ui.render();
  const boxes = () => ui.nodes(tree).filter(n => n.type === 'input' && n.props.type === 'checkbox');
  assert.equal(boxes().length, 2); assert.ok(boxes().every(n => n.props.checked === false));
@@ -482,16 +490,16 @@ test('AgentRelayIcon 适配宿主传入的侧栏尺寸且不重复挂载通知�
   uiWorkspace: { openSession() {} },
  });
  const expanded = iconComponent({ rpc, size: 16, active: false });
- assert.equal(expanded.props.style.width, '16px');
- assert.equal(expanded.props.style.height, '16px');
- assert.equal(expanded.children.at(-1).props.width, '16');
+ assert.equal(expanded.props.style.width, '20px');
+ assert.equal(expanded.props.style.height, '20px');
+ assert.equal(expanded.children.at(-1).props.width, '20');
  const collapsed = iconComponent({ rpc, size: 18, active: true });
- assert.equal(collapsed.props.style.width, '18px');
- assert.equal(collapsed.children.at(-1).props.height, '18');
+ assert.equal(collapsed.props.style.width, '20px');
+ assert.equal(collapsed.children.at(-1).props.height, '20');
  const fallback = iconComponent({ rpc });
- assert.equal(fallback.props.style.width, '16px');
+ assert.equal(fallback.props.style.width, '20px');
  assert.equal(fallback.props.style.flexShrink, 0);
- assert.equal(fallback.props.title, 'conch 海螺');
+ assert.equal(fallback.props.title, 'Conch 海螺');
  const glyph = fallback.children.at(-1);
  assert.equal(glyph.props.viewBox, '0 0 16 16');
  assert.equal(glyph.props.stroke, 'currentColor');
@@ -765,6 +773,8 @@ test('前置安装抽屉：按本机实测自动默认勾选接力 Skill，豆�
   let tree = ui.render(); await ui.flush(); tree = ui.render();
   ui.nodes(tree).find(n => n.type === 'button' && n.props['data-dsh-part'] === 'panel-tab' && n.props['data-tab'] === 'setup').props.onClick();
   tree = ui.render(); await ui.flush(); tree = ui.render(); await ui.flush(); tree = ui.render();
+  ui.nodes(tree).find(n => n.type === 'button' && n.props['data-dsh-part'] === 'setup-agent-tab' && n.props['data-agent'] === 'claude').props.onClick();
+  tree = ui.render(); await ui.flush(); tree = ui.render();
 
   // 左侧导航应包含 6 个独立 Agent（含 Grok 与豆包）
   const navAgents = ui.nodes(tree)
@@ -1138,6 +1148,11 @@ test('极简三页签面板：展示大肥鱼吹海螺与外链点个 star，接
   // 切到「配置 -> 昵称与维护」，读取并保存六方昵称
   ui.nodes(tree).find(n => n.props?.['data-dsh-part'] === 'panel-tab' && n.props['data-tab'] === 'setup').props.onClick();
   tree = ui.render(); await ui.flush(); tree = ui.render();
+  assert.equal(
+    ui.nodes(tree).find(n => n.props?.['data-dsh-part'] === 'setup-general-tab').props['aria-pressed'],
+    true,
+    '从主导航进入配置时默认展示 Conch 自身的通用设置',
+  );
   ui.nodes(tree).find(n => n.props?.['data-dsh-part'] === 'setup-general-tab').props.onClick();
   tree = ui.render(); await ui.flush(); tree = ui.render();
   assert.equal(calls.some(c => c.endpoint === 'agent_aliases'), true);
