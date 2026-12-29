@@ -158,29 +158,34 @@ export function ConchGlyph({ size = 16 }: { size?: number }) {
   return h(
     "svg",
     {
-      viewBox: "0 0 24 24",
+      viewBox: "0 0 16 16",
       width: String(size),
       height: String(size),
       fill: "none",
       stroke: "currentColor",
-      strokeWidth: size <= 16 ? "2.25" : "2",
+      strokeWidth: "1.15",
       strokeLinecap: "round",
       strokeLinejoin: "round",
       xmlns: "http://www.w3.org/2000/svg",
       "aria-hidden": "true",
       focusable: "false",
     },
-    h("path", {
-      d: "M3.2 19.5C4 11.7 7.5 5.6 12.4 4.8C15.3 4.3 17.9 5.5 18.6 8.4C19.4 11.3 17.1 14 13.9 15.5C11.1 16.9 7.5 17.8 3.2 19.5Z",
-      fill: "currentColor",
-      fillOpacity: "0.18",
-    }),
-    h("path", {
-      d: "M5.1 17.9C7.9 16.9 10 15.4 10.8 13.6C11.5 12 11 10.6 9.6 10.3C8.3 10 7.2 10.9 7.3 12.1C7.4 13.2 8.3 13.9 9.6 13.9",
-    }),
-    h("path", { d: "M7.2 16.9C8.5 14.4 8.9 11.9 8.5 9.8" }),
-    h("path", { d: "M18.9 9.3C20.7 11.1 20.7 13.9 18.9 15.7" }),
-    h("path", { d: "M21 7.1C24.3 10.1 24.3 14.9 21 17.9" }),
+    // 五瓣扇贝沿中轴 x=5.75 对称，整体抬高 45°，壳口和声波朝右上方。
+    h(
+      "g",
+      { transform: "translate(2 1.8) scale(.74) rotate(-45 8 8)" },
+      h("path", {
+        d: "M4 11.6 1.2 8.8 C.15 7.75 .65 6 2 5.8 C1.55 4.2 3.1 3.15 4.25 4 " +
+          "C4.55 2.15 6.95 2.15 7.25 4 C8.4 3.15 9.95 4.2 9.5 5.8 " +
+          "C10.85 6 11.35 7.75 10.3 8.8 L7.5 11.6 8 13.25 H3.5 Z",
+        fill: "currentColor",
+        fillOpacity: "0.1",
+      }),
+      h("path", { d: "M3.8 5.95 Q4.05 7.6 4.9 9.95" }),
+      h("path", { d: "M7.7 5.95 Q7.45 7.6 6.6 9.95" }),
+      h("path", { d: "M12.55 6.4 a2.8 2.8 0 0 1 0 3.2" }),
+      h("path", { d: "M14.25 4.85 a5.25 5.25 0 0 1 0 6.3" }),
+    ),
   );
 }
 
@@ -226,7 +231,7 @@ export function AgentRelayIcon({
         "data-dsh-part": "setup-badge",
         style: {
           position: "absolute",
-          top: "-2px",
+          top: "-3px",
           right: "-2px",
           boxShadow: "0 0 0 1px var(--dsw-alias-bg-base,Canvas)",
           width: "6px",
