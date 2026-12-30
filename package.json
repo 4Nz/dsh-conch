@@ -1,7 +1,7 @@
 {
   "name": "@nz_in_dva/dsh-conch",
-  "version": "0.4.3",
-  "description": "One conch from the big fish summons Claude Code, Codex, Antigravity, Hermes, Doubao, and more: quiet when nothing's new, bubbles up when it matters, less window-switching and copy-pasting — heavy work runs on your desk while you chat from your phone.",
+  "version": "0.4.4",
+  "description": "🐚 Sound the conch! Call agents by nickname, pass the baton and get updates and replies in one chat. No more playing messenger. P.S. Supports Claude Code, Codex, Antigravity, Hermes, Grok and Doubao.",
   "icon": "./assets/plugin-icon.png",
   "keywords": [
     "deepseek",
@@ -10,11 +10,14 @@
     "dsh-plugin",
     "agent",
     "relay",
+    "handoff",
+    "subscription",
     "notify",
     "claude",
     "codex",
     "antigravity",
     "hermes",
+    "grok",
     "doubao"
   ],
   "repository": {
@@ -41,7 +44,7 @@
   "type": "module",
   "engines": {
     "node": ">=24.0.0",
-    "dsh": ">=0.2.0 <0.4.0"
+    "dsh": ">=0.2.0 <0.5.0"
   },
   "scripts": {
     "skills:install": "node scripts/install-skills.mjs",
@@ -78,7 +81,6 @@
     "client": {
       "inject": [
         "@deepseek-ai/dsh-client-ui-sidebar",
-        "@deepseek-ai/dsh-client-ui-settings",
         "@deepseek-ai/dsh-client-ui-tool",
         "@deepseek-ai/dsh-client-ui-layout",
         "@deepseek-ai/dsh-api-session-controller",
@@ -89,13 +91,13 @@
   },
   "peerDependencies": {
     "@deepseek-ai/cordis": "^4.0.4",
-    "@deepseek-ai/dsh-home-paths": ">=0.2.0 <0.4.0 || ^0.2.0-rc.1 || ^0.2.1-rc.1 || ^0.2.2-rc.1 || ^0.2.3-rc.1 || ^0.3.0-rc.1",
-    "@deepseek-ai/dsh-tools": ">=0.2.0 <0.4.0 || ^0.2.0-rc.1 || ^0.2.1-rc.1 || ^0.2.2-rc.1 || ^0.2.3-rc.1 || ^0.3.0-rc.1"
+    "@deepseek-ai/dsh-home-paths": ">=0.2.0 <0.5.0 || ^0.2.0-rc.1 || ^0.2.1-rc.1 || ^0.2.2-rc.1 || ^0.2.3-rc.1 || ^0.3.0-rc.1 || ^0.4.0-rc.1",
+    "@deepseek-ai/dsh-tools": ">=0.2.0 <0.5.0 || ^0.2.0-rc.1 || ^0.2.1-rc.1 || ^0.2.2-rc.1 || ^0.2.3-rc.1 || ^0.3.0-rc.1 || ^0.4.0-rc.1"
   },
   "devDependencies": {
-    "@deepseek-ai/cordis": "^4.2.0",
-    "@deepseek-ai/dsh-home-paths": "0.3.0-rc.2",
-    "@deepseek-ai/dsh-tools": "0.3.0-rc.2",
+    "@deepseek-ai/cordis": "^4.3.0",
+    "@deepseek-ai/dsh-home-paths": "0.4.0-rc.1",
+    "@deepseek-ai/dsh-tools": "0.4.0-rc.1",
     "@types/node": "^24.19.2",
     "@types/react": "^19.3.0",
     "tsdown": "^0.23.7",

@@ -1,4 +1,5 @@
 import { createElement as h, useEffect, useRef, useState } from "react";
+import type { DoubaoInstallProgress } from "../adapters/doubao/mode-types.js";
 import { agentName } from "./format.js";
 import { SETUP_OVERVIEW_EVENT } from "./notifications.js";
 import {
@@ -6,12 +7,22 @@ import {
   recommendOptionalSkills,
   summarizeSetupAgent,
   type DoubaoAccessView,
+  type DoubaoModeConfig,
+  type DoubaoModePatch,
   type NotifySkillEntry,
   type ProbeState,
   type RelayCall,
+  type SetupDoubaoCliLoginResult,
   type SetupOverview,
   type SetupReport,
 } from "./types.js";
+
+const DEFAULT_DOUBAO_MODE_CONFIG: DoubaoModeConfig = {
+  mode: "web",
+  cli_model: null,
+  cli_permission_mode: "ask_always",
+  updated_at: null,
+};
 
 function emitSetupUpdated() {
   if (
@@ -31,17 +42,22 @@ function sameSkillSet(a: readonly string[], b: readonly string[]): boolean {
 
 export function useSetupDrawer({
   call,
+  active,
   drawer,
   setDrawer,
+  onOpenSetup,
   setError,
   setNotice,
 }: {
   call: RelayCall;
+  active?: boolean;
   drawer: string;
   setDrawer: (value: string) => void;
+  onOpenSetup?: () => void;
   setError: (value: string) => void;
   setNotice: (value: string) => void;
 }) {
+  const isOpen = active ?? drawer === "install";
   const [installAgent, setInstallAgent] = useState("claude");
   const [notifyCatalog, setNotifyCatalog] = useState<NotifySkillEntry[]>([]);
   const [enableAgySandbox, setEnableAgySandbox] = useState(false);
@@ -54,20 +70,43 @@ export function useSetupDrawer({
   const [setupSyncBusy, setSetupSyncBusy] = useState(false);
   const [probe, setProbe] = useState<ProbeState | null>(null);
   const [doubaoAuth, setDoubaoAuth] = useState<DoubaoAccessView | null>(null);
+  const [doubaoModeConfig, setDoubaoModeConfig] = useState<DoubaoModeConfig>(
+    DEFAULT_DOUBAO_MODE_CONFIG,
+  );
+  const [doubaoModeBusy, setDoubaoModeBusy] = useState(false);
   const [doubaoBusy, setDoubaoBusy] = useState(false);
   const [doubaoError, setDoubaoError] = useState("");
   const [doubaoDistributing, setDoubaoDistributing] = useState<string | null>(
     null,
   );
   const doubaoRequest = useRef(false);
+  const [cliProgress, setCliProgress] = useState<DoubaoInstallProgress | null>(null);
+  const [cliRevision, setCliRevision] = useState(0);
+  const cliRequest = useRef(0);
+  const cliTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   const [installError, setInstallError] = useState("");
   const [setupMessage, setSetupMessage] = useState("");
+
+  function syncDoubaoModeFromOverview(overview: SetupOverview | null) {
+    if (!overview?.doubao) return;
+    setDoubaoModeConfig((prev) => ({
+      mode: overview.doubao?.mode ?? prev.mode,
+      cli_model:
+        overview.doubao?.cli_model !== undefined
+          ? overview.doubao.cli_model
+          : prev.cli_model,
+      cli_permission_mode:
+        overview.doubao?.cli_permission_mode ?? prev.cli_permission_mode,
+      updated_at: prev.updated_at,
+    }));
+  }
 
   async function refreshSetupOverview(refresh = false) {
     try {
       const value = await call<SetupOverview>("setup_overview", { refresh });
       if (value && Array.isArray(value.agents)) {
         setSetupOverview(value);
+        syncDoubaoModeFromOverview(value);
         if (value.doubao?.auth) {
           setDoubaoAuth((prev) => prev ?? value.doubao!.auth);
         }
@@ -88,9 +127,15 @@ export function useSetupDrawer({
     setSetupMessage("");
     setSetupReport(null);
     setProbe(null);
+    syncDoubaoModeFromOverview(setupOverview);
     setDoubaoAuth(setupOverview?.doubao?.auth ?? null);
     setDoubaoError("");
-    setDrawer("install");
+    if (onOpenSetup) {
+      setDrawer("");
+      onOpenSetup();
+    } else {
+      setDrawer("install");
+    }
     if (!setupOverview) void refreshSetupOverview(false);
   }
 
@@ -113,12 +158,12 @@ export function useSetupDrawer({
       const summary = value?.needs_attention
         ? `已处理 ${updated} 项，仍有冲突或未就绪项，请逐项查看详情。`
         : updated > 0
-          ? `已一键同步 ${updated} 项前置接入配置。`
+          ? `已一键同步 ${updated} 项配置。`
           : "所有已接入 Agent 的前置配置均已是最新。";
       setNotice(summary);
-      if (drawer === "install") {
+      if (isOpen) {
         setSetupMessage(summary);
-        if (installAgent !== "doubao") {
+        if (installAgent !== "doubao" && installAgent !== "general") {
           void call<SetupReport>("setup_check", {
             agent: installAgent,
             optional_skills: optionalSkills,
@@ -133,7 +178,7 @@ export function useSetupDrawer({
     } catch (e) {
       const message = (e as Error).message;
       setError(message);
-      if (drawer === "install") setInstallError(message);
+      if (isOpen) setInstallError(message);
     } finally {
       setSetupSyncBusy(false);
     }
@@ -154,12 +199,61 @@ export function useSetupDrawer({
     }
   }
 
+  const activeDoubaoMode =
+    doubaoModeConfig.mode ?? setupOverview?.doubao?.mode ?? "web";
+
+  const cliOpen = isOpen && installAgent === "doubao" && activeDoubaoMode === "cli";
+
+  // 切回配置页只读恢复进度。安装仅由按钮启动，不在 effect 或重试查询中发起。
+  async function watchCliInstall(start: boolean, request: number, wasRunning = false) {
+    try {
+      const result = await call<DoubaoInstallProgress>(
+        start ? "setup_doubao_cli_install" : "setup_doubao_cli_install_status", {},
+      );
+      if (request !== cliRequest.current) return;
+      if (!result?.stage) throw new Error("缺少安装状态");
+      setCliProgress(result);
+      if (["checking", "installing", "verifying"].includes(result.stage)) {
+        cliTimer.current = setTimeout(() => void watchCliInstall(false, request, true), 900);
+      } else if (start || wasRunning) {
+        setCliRevision(value => value + 1);
+        void refreshSetupOverview(true);
+      }
+    } catch {
+      if (request !== cliRequest.current) return;
+      setCliProgress({ stage: "failed", elapsed: 0, message: "无法确认安装进度，请重新检测后再试。" });
+    }
+  }
+
   useEffect(() => {
-    if (drawer !== "install") return;
+    if (!cliOpen) return;
+    void watchCliInstall(false, ++cliRequest.current);
+    return () => {
+      cliRequest.current++;
+      if (cliTimer.current !== undefined) clearTimeout(cliTimer.current);
+    };
+  }, [cliOpen]);
+
+  function installDoubaoCli() {
+    if (!cliOpen || installBusy || doubaoModeBusy) return;
+    setInstallError("");
+    setSetupMessage("");
+    setCliProgress({ stage: "checking", elapsed: 0, message: "" });
+    void watchCliInstall(true, ++cliRequest.current);
+  }
+
+  useEffect(() => {
+    if (!isOpen) return;
     let live = true;
     setInstallError("");
     setSetupMessage("");
-    if (installAgent === "doubao") {
+    if (installAgent === "general") {
+      setSetupReport(null);
+      return () => {
+        live = false;
+      };
+    }
+    if (installAgent === "doubao" && activeDoubaoMode === "web") {
       setSetupReport(null);
       void call<DoubaoAccessView>("team_doubao", { action: "status" })
         .then((view) => {
@@ -214,13 +308,14 @@ export function useSetupDrawer({
     return () => {
       live = false;
     };
-  }, [drawer, installAgent, optionalSkills]);
+  }, [isOpen, installAgent, optionalSkills, activeDoubaoMode, cliRevision]);
 
   // 若 setupOverview 晚于首次 setup_check 到达且用户尚未手动改过勾选，按本机探测结果自动补全推荐 Skill。
   useEffect(() => {
     if (
-      drawer !== "install" ||
-      installAgent === "doubao" ||
+      !isOpen ||
+      (installAgent === "doubao" && activeDoubaoMode === "web") ||
+      installAgent === "general" ||
       !setupOverview ||
       !setupReport ||
       (setupReport.agent && setupReport.agent !== installAgent) ||
@@ -242,20 +337,27 @@ export function useSetupDrawer({
       optionalTouched.current = true;
       setOptionalSkills(recommended);
     }
-  }, [drawer, installAgent, setupOverview, notifyCatalog, setupReport]);
+  }, [
+    isOpen,
+    installAgent,
+    activeDoubaoMode,
+    setupOverview,
+    notifyCatalog,
+    setupReport,
+  ]);
 
   // 连通测试进行中时每 2 秒刷新一次结果。
   useEffect(() => {
-    if (drawer !== "install" || probe?.status !== "waiting") return;
+    if (!isOpen || probe?.status !== "waiting") return;
     const timer = setInterval(() => {
       void call<ProbeState>("setup_probe_status").then(setProbe).catch(() => {});
     }, 2000);
     return () => clearInterval(timer);
-  }, [drawer, probe?.status]);
+  }, [isOpen, probe?.status]);
 
   // 豆包独立浏览器登录进行中时每 1.5 秒轮询登录态；状态切换后自动刷新总览与当前页检查报告。
   useEffect(() => {
-    if (drawer !== "install" || doubaoAuth?.state !== "logging_in") return;
+    if (!isOpen || doubaoAuth?.state !== "logging_in") return;
     let stopped = false;
     let pending = false;
     const timer = setInterval(async () => {
@@ -293,7 +395,7 @@ export function useSetupDrawer({
       stopped = true;
       clearInterval(timer);
     };
-  }, [drawer, doubaoAuth?.state, installAgent, optionalSkills]);
+  }, [isOpen, doubaoAuth?.state, installAgent, optionalSkills]);
 
   async function runDoubaoAction(
     action: "login" | "check" | "cancel" | "logout",
@@ -362,12 +464,67 @@ export function useSetupDrawer({
     }
   }
 
+  async function updateDoubaoMode(patch: DoubaoModePatch) {
+    if (doubaoModeBusy) return;
+    setDoubaoModeBusy(true);
+    setDoubaoError("");
+    setInstallError("");
+    setSetupMessage("");
+    try {
+      const next = await call<DoubaoModeConfig>("setup_doubao_mode", patch);
+      if (next && (next.mode === "web" || next.mode === "cli")) {
+        setDoubaoModeConfig(next);
+        if (patch.mode !== undefined) {
+          optionalTouched.current = false;
+          autoRecommendedWithOverview.current = false;
+          setOptionalSkills([]);
+          setSetupReport(null);
+          setSetupMessage(
+            next.mode === "cli"
+              ? "已切换为「豆包 · 本地 CLI 模式」，原网页版登录态已保留。"
+              : "已切换为「豆包 · 云端网页模式」，原本地 CLI 登录态已保留。",
+          );
+        } else {
+          setSetupMessage("已保存豆包 CLI 默认配置。");
+        }
+      }
+      void refreshSetupOverview(true);
+    } catch (e) {
+      setDoubaoError((e as Error).message);
+    } finally {
+      setDoubaoModeBusy(false);
+    }
+  }
+
+  async function launchDoubaoCliLogin() {
+    setDoubaoBusy(true);
+    setDoubaoError("");
+    setSetupMessage("");
+    try {
+      const res = await call<SetupDoubaoCliLoginResult>(
+        "setup_doubao_cli_login",
+        {},
+      );
+      if (res?.message) {
+        if (res.launched) setSetupMessage(res.message);
+        else setDoubaoError(res.message);
+      }
+    } catch (e) {
+      setDoubaoError((e as Error).message);
+    } finally {
+      setDoubaoBusy(false);
+    }
+  }
+
   async function runSetup(
     endpoint: "setup_check" | "setup_install" | "setup_uninstall",
   ) {
-    if (installAgent === "doubao") {
+    if (installAgent === "doubao" && activeDoubaoMode === "web") {
       await runDoubaoAction(endpoint === "setup_check" ? "check" : "login");
       return;
+    }
+    if (cliOpen && endpoint === "setup_check" && cliProgress?.stage === "failed") {
+      void watchCliInstall(false, ++cliRequest.current);
     }
     setInstallBusy(true);
     setInstallError("");
@@ -395,13 +552,28 @@ export function useSetupDrawer({
       const changed = report.items.filter(
         (i) => i.action && i.action !== "skipped" && i.action !== "none",
       ).length;
+      const pendingItems = report.items.filter((i) => i.status !== "ok");
+      const onlyGrokLoginPending =
+        installAgent === "grok" &&
+        report.overall === "needs_action" &&
+        pendingItems.length > 0 &&
+        pendingItems.every(
+          (i) =>
+            i.key === "grok_auth" &&
+            (i.status === "missing" || i.status === "outdated"),
+        );
       if (endpoint === "setup_check") setSetupMessage("检查完成。");
       else if (endpoint === "setup_uninstall")
         setSetupMessage("已卸载 channel 配置，通知 Skill 保留。");
-      else if (
+      else if (onlyGrokLoginPending) {
+        const expired = pendingItems.some((i) => i.status === "outdated");
+        setSetupMessage(
+          `${changed > 0 ? `安装完成，本次处理 ${changed} 项；` : "前置 Skill 与配置已就绪；"}Grok ${expired ? "登录凭证已过期" : "尚未登录"}，请先在终端运行 grok login（或设置 XAI_API_KEY），完成后点击「检查安装状态」。`,
+        );
+      } else if (
         report.overall === "needs_action" ||
         report.overall === "unavailable" ||
-        report.items.some((i) => i.status !== "ok")
+        pendingItems.length > 0
       )
         setInstallError(
           `${changed > 0 ? `本次已处理 ${changed} 项，但` : ""}仍有安装项未就绪，请查看下方待处理项或展开安装详情。`,
@@ -470,6 +642,8 @@ export function useSetupDrawer({
     setupSyncBusy,
     probe,
     doubaoAuth,
+    doubaoModeConfig,
+    doubaoModeBusy,
     doubaoBusy,
     doubaoError,
     doubaoDistributing,
@@ -481,6 +655,10 @@ export function useSetupDrawer({
     dismissSetupBanner,
     runSetup,
     runDoubaoAction,
+    updateDoubaoMode,
+    cliProgress,
+    installDoubaoCli,
+    launchDoubaoCliLogin,
     installDoubaoSkillToAgent,
     startProbe,
     changeAgent,
@@ -510,7 +688,7 @@ export function renderSetupBanner(
       ? `v${setupOverview.previous_version} → v${setupOverview.plugin_version}`
       : `v${setupOverview.plugin_version}`;
   const title = setupOverview.needs_attention
-    ? `前置接入需要更新或核对（${versionLabel}）`
+    ? `Conch 海螺配置需要更新或核对（${versionLabel}）`
     : setupOverview.first_time
       ? `欢迎使用海螺 ${versionLabel}`
       : setupOverview.auto_synced_count > 0
@@ -533,7 +711,7 @@ export function renderSetupBanner(
       ? h(
           "p",
           { className: "muted small" },
-          "尚未检测到已接入的外部 Agent。如需订阅进度、接收主动通知或跨 Agent 接力，请点击下方按钮按需安装 Claude、Codex、Antigravity、Hermes 或豆包前置接入。",
+          "尚未检测到已接入的外部 Agent。如需订阅进度、接收主动通知或跨 Agent 接力，请前往「Conch 海螺 → 配置」按需安装 Claude、Codex、Antigravity、Hermes、Grok 或豆包。",
         )
       : h(
           "ul",
@@ -553,7 +731,9 @@ export function renderSetupBanner(
                 key: "doubao",
                 className: doubao!.auth.state === "expired" ? "warn" : "muted",
               },
-              `豆包：${doubao!.auth.state === "expired" ? "登录已失效，请重新登录" : doubao!.auth.state === "connected" ? "已连接" : "登录态已保存"}`,
+              doubao!.mode === "cli"
+                ? `豆包（本地 CLI）：${doubao!.auth.state === "expired" ? "CLI 登录已失效，请运行 doubao login 重新扫码" : doubao!.auth.state === "connected" ? "CLI 已连接" : "CLI 未就绪"}`
+                : `豆包：${doubao!.auth.state === "expired" ? "登录已失效，请重新登录" : doubao!.auth.state === "connected" ? "已连接" : "登录态已保存"}`,
             ),
         ),
     nextSteps.length > 0 &&
@@ -582,7 +762,7 @@ export function renderSetupBanner(
           disabled: actions.setupSyncBusy || actions.busy,
           onClick: actions.onOpenInstall,
         },
-        setupOverview.first_time ? "立即配置前置接入" : "打开前置安装接入",
+        setupOverview.first_time ? "立即前往配置" : "打开 Conch 海螺 → 配置",
       ),
       !setupOverview.first_time &&
         h(

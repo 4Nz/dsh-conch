@@ -64,7 +64,8 @@ export function useDetailDrawer({
       current &&
       (current.agent === "codex" ||
         current.agent === "agy" ||
-        current.agent === "hermes")
+        current.agent === "hermes" ||
+        current.agent === "grok")
     )
       void inspect(current);
   }, [drawer, current?.id]);

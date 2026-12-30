@@ -4,6 +4,7 @@ import type {
   SubscriptionStatus,
 } from "../../storage/index.js";
 import { fail, type EndpointHandler, type RelayContext } from "./types.js";
+import { DEFAULT_CLEANUP_SETTINGS } from "../cleanup-settings.js";
 import { integer, object, text } from "./validators.js";
 
 const AGENT_DISPLAY: Record<string, string> = {
@@ -11,6 +12,7 @@ const AGENT_DISPLAY: Record<string, string> = {
   codex: "Codex",
   agy: "Antigravity",
   hermes: "Hermes",
+  grok: "Grok",
   doubao: "豆包",
 };
 
@@ -25,7 +27,7 @@ function formatPausedNotice(paused: readonly Subscription[]): string {
     labels.length === 1
       ? `「${labels[0]}」`
       : `${labels.length} 条订阅（${labels.join("、")}）`;
-  return `[Agent Relay · 系统提示] 订阅已暂停：${scope}。已删除对应的 Relay 定时提醒，固定 24 小时截止时间不顺延，已有事件和消息记录保留；不会触发额外检查。如需恢复，可在「任务跟踪」面板或本会话顶部提示条点击「继续关注」。`;
+  return `[Agent Relay · 系统提示] 订阅已暂停：${scope}。已删除对应的 Relay 定时提醒，固定 24 小时截止时间不顺延，已有事件和消息记录保留；不会触发额外检查。如需恢复，可在「海螺」面板或本会话顶部提示条点击「继续关注」。`;
 }
 
 function toSessionSubscriptionItem(sub: Subscription) {
@@ -66,6 +68,7 @@ export function createSubscriptionHandlers(
     checks,
     notifications,
     setup,
+    cleanupSettings,
     hasDshSession,
     createDshSession,
     injectSystemNotice,
@@ -423,10 +426,15 @@ export function createSubscriptionHandlers(
       return { deleted: true };
     },
     async cleanup_subscriptions(args) {
-      const retentionDays =
-        args.retention_days === undefined
-          ? 7
-          : integer(args.retention_days, "retention_days", 1, 3650);
+      // 旧页面不传确认天数，不能按可能已被其他窗口缩短的期限直接删除。
+      if (args.retention_days === undefined) {
+        return fail("invalid_input", "未确认订阅保留期，请刷新页面后重新确认清理。");
+      }
+      const retentionDays = integer(args.retention_days, "retention_days", 1, 3650);
+      const current = cleanupSettings?.read() ?? DEFAULT_CLEANUP_SETTINGS;
+      if (retentionDays !== current.subscription_retention_days) {
+        return fail("retention_changed", "订阅保留期已变更，未清理任何记录。请重新确认。");
+      }
       const value = store.cleanupSubscriptions({
         now: Date.now(),
         retention_days: retentionDays,

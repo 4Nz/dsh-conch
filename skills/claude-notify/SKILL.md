@@ -33,6 +33,10 @@ description: 向 Claude（CC/Claude Code/克劳德/克总/小克/克宝）发送
 
 同一请求重试必须保持来源、目标、正文和 request_id 一致。升级前已发送且没有来源后缀的旧请求需要重试时，增加 `--omit-source` 保留原文；补充来源应使用新 request_id，不能改写旧消息。后台旧请求沿用原记录，不追加来源或重新执行。`send.mjs` 在附加来源后检查 2000 码元总上限，超长会显示正文、来源与总长度，且不发 HTTP 请求；`start.mjs` 后台新建仍检查 16000 码元。两者均不自动截断。
 
+### 多目标与下游接力
+
+用户已授权把同一任务分别发给多个目标时，向每个目标单独调用 `send.mjs` 或 `start.mjs`，共用本次任务独有的 `--trace-id` 和简短的 `--trace-title`，每次派发仍用不同的 `--request-id`。在已有明确授权的下游派发中沿用来源的 `trace_id` 并用 `--parent-request-id` 指明直接上游的 `request_id`。这些字段只关联展示，不授予转发或回传权限。不同任务不共用标识，重试原样保留参数。未取得真实来源会话时省略整组关联参数。回传仍使用原约定的 `request_id`。
+
 ## 查找已有会话
 
 ```bash
@@ -132,7 +136,7 @@ node "<当前 Skill 绝对目录>/send.mjs" --progress --request-id "<原发送�
 2. `DSH_HOME/agent-relay/notification-client.json`；
 3. 当前用户主目录下的 `.dsh/agent-relay/notification-client.json`。
 
-macOS 默认 `~/.dsh/agent-relay/notification-client.json`；Windows 默认 `%USERPROFILE%\.dsh\agent-relay\notification-client.json`。自定义 DSH_HOME 未继承时设置上述路径变量。配置由 DSH「前置安装接入」生成，缺失时提示完成安装，不搜索其他凭证。脚本只访问本机回环 HTTP，不跟随重定向；不要把 token 打印或写入消息。
+macOS 默认 `~/.dsh/agent-relay/notification-client.json`；Windows 默认 `%USERPROFILE%\.dsh\agent-relay\notification-client.json`。自定义 DSH_HOME 未继承时设置上述路径变量。配置由 DSH「Conch 海螺 → 配置」生成，缺失时提示完成安装，不搜索其他凭证。脚本只访问本机回环 HTTP，不跟随重定向；不要把 token 打印或写入消息。
 
 Claude 被终端持有时，目标必须已启用 Agent Relay channel；忙时排队，空闲后投递并等待 ack。未启用时拒绝，应提示用户按前置安装说明重新进入目标会话。本 Skill 的发送入口在终端退出时拒绝发送，不回退到后台 `claude -p --resume`；请让用户在可见终端打开原会话并启用 channel 后再核对重试。
 

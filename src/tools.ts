@@ -29,7 +29,7 @@ export function registerTools(
   const agentIds =
     typeof adapters?.ids === "function" && adapters.ids().length > 0
       ? adapters.ids()
-      : ["claude", "codex", "agy", "hermes", "doubao"];
+      : ["claude", "codex", "agy", "hermes", "grok", "doubao"];
   const agent = {
     type: "string",
     enum: agentIds,
@@ -37,7 +37,7 @@ export function registerTools(
   } as const;
   const setupAgent = {
     type: "string",
-    enum: ["claude", "codex", "agy", "hermes"],
+    enum: ["claude", "codex", "agy", "hermes", "grok"],
     required: true,
   } as const;
   const optionalSkills = { type: "array", items: { type: "string" } } as const;
@@ -54,7 +54,7 @@ export function registerTools(
       name: "relay_create_session",
       endpoint: "create_session",
       description:
-        "新建 Relay 专用 Codex 后台会话（须传绝对工作目录）；勿同时在桌面/CLI 接管。",
+        "新建 Relay 专用后台会话（Codex / Hermes / Grok，须传绝对工作目录）；Codex 专用会话勿同时在桌面/CLI 接管。",
       parameters: { agent, cwd: { type: "string", required: true } },
     },
     {
@@ -96,12 +96,22 @@ export function registerTools(
         agent,
         external_session_id: { type: "string", required: true },
         content: { type: "string", required: true },
+        request_id: {
+          type: "string",
+          description: "稳定请求 ID。需要在接力页建立任务关联时必须提供",
+        },
         deep_think: {
           type: "boolean",
           description: "仅 doubao 支持；是否开启深度思考，默认关闭",
         },
         subscription_id: { type: "string" },
         subscribe_after_send: { type: "boolean" },
+        trace_id: { type: "string", description: "同一任务分发给多个目标时共用的唯一标识。传入时附加当前 DSH 会话的接力来源，豆包除外。" },
+        trace_title: { type: "string", description: "同一任务共用的简短标题，配合 trace_id 使用" },
+        parent_request_id: {
+          type: "string",
+          description: "当前下游任务的直接父请求 ID，配合 trace_id 使用",
+        },
         dsh_session_id: { type: "string" },
       },
     },

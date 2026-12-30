@@ -35,6 +35,7 @@ const RULE_AGENT_META: ReadonlyArray<{
   },
   { id: "codex", label: "Codex", skill: "codex-notify" },
   { id: "hermes", label: "Hermes", skill: "hermes-notify" },
+  { id: "grok", label: "Grok", skill: "grok-notify" },
   { id: "doubao", label: "豆包", skill: "doubao-notify" },
 ];
 

@@ -395,4 +395,15 @@ CREATE TABLE relay_doubao_turn (
 ) STRICT;
 CREATE INDEX doubao_turn_session ON relay_doubao_turn(conversation_id, created_at DESC, message_id DESC);
 `,
+  `
+-- v14：历史记录缺失的接力来源保持 NULL，原有消息主键及防重规则不变。
+ALTER TABLE relay_message ADD COLUMN request_id TEXT;
+ALTER TABLE relay_message ADD COLUMN source_agent TEXT;
+ALTER TABLE relay_message ADD COLUMN source_session_id TEXT;
+ALTER TABLE relay_message ADD COLUMN trace_id TEXT;
+ALTER TABLE relay_message ADD COLUMN trace_title TEXT;
+ALTER TABLE relay_message ADD COLUMN parent_request_id TEXT;
+CREATE INDEX message_trace ON relay_message(trace_id, created_at) WHERE trace_id IS NOT NULL;
+CREATE INDEX message_request ON relay_message(agent, request_id) WHERE request_id IS NOT NULL;
+`,
 ];

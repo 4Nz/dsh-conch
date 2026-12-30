@@ -60,4 +60,4 @@ push 与历史进展进入同一路由。push 取消下一次定时等待，DSH 
 - Antigravity（`agy`）先 `relay_inspect` 核对 `send_allowed`。订阅与查阅直接读取本机只读索引与 `transcript.jsonl`，不要求桥接在线；向桌面/IDE 已有会话发送消息需在 Antigravity 的 Automations 面板启用 `DSH Agent Relay Bridge`，未在线时按返回原因提示用户。
 - 发送复用同一路由。确实需要后续关注时显式选择 `subscribe_after_send:true`，复用或创建持续关注，再按主题规划；不要无条件新增重复关注。外部执行结果、发送回执、检查失败、DSH 投递与语义处理状态必须分开。
 
-通知凭证由「前置安装接入」安装到本机私有配置；不写入日志、仓库或摘要。
+通知凭证由「Conch 海螺 → 配置」安装到本机私有配置；不写入日志、仓库或摘要。

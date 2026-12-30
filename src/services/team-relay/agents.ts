@@ -1,5 +1,6 @@
 import type { ClaudeRunner } from "../../adapters/claude/runner.js";
 import type { CodexClient } from "../../adapters/codex/rpc.js";
+import type { DoubaoMode } from "../../adapters/doubao/config.js";
 
 import type { TeamAgentView, DoubaoAccessView } from "./types.js";
 export type { TeamAgentView } from "./types.js";
@@ -7,13 +8,21 @@ export type { TeamAgentView } from "./types.js";
 export const teamAgentIds = ["dsh", "codex", "claude", "doubao", "workbuddy"] as const;
 
 // 只读检查：不创建会话、不启动模型推理、不调用通知安装或 channel 配置。
-export function createTeamAgentInspector({ runClaude, connectCodex, doubaoStatus }: {
+export function createTeamAgentInspector({
+  runClaude,
+  connectCodex,
+  doubaoStatus,
+  doubaoMode,
+  inspectDoubaoCli,
+}: {
   runClaude: ClaudeRunner;
   connectCodex: () => Promise<CodexClient>;
   doubaoStatus?: () => DoubaoAccessView;
+  doubaoMode?: () => DoubaoMode;
+  inspectDoubaoCli?: () => Promise<DoubaoAccessView>;
 }): () => Promise<TeamAgentView[]> {
   return async () => {
-    const [codex, claude] = await Promise.all([
+    const [codex, claude, doubaoView] = await Promise.all([
       (async (): Promise<TeamAgentView> => {
         const base = { id: "codex", label: "Codex", selectable: true };
         try {
@@ -34,14 +43,51 @@ export function createTeamAgentInspector({ runClaude, connectCodex, doubaoStatus
           return { ...base, status: "unavailable", message: "未能运行本机 Claude Code。请确认已安装，且 DSH 能找到 claude 命令。" };
         }
       })(),
+      (async (): Promise<TeamAgentView> => {
+        if (doubaoMode?.() === "cli" && inspectDoubaoCli) {
+          try {
+            const view = await inspectDoubaoCli();
+            return {
+              id: "doubao",
+              label: "豆包（本地 CLI）",
+              selectable: true,
+              status: view.state,
+              message: view.message,
+            };
+          } catch {
+            return {
+              id: "doubao",
+              label: "豆包（本地 CLI）",
+              selectable: true,
+              status: "unavailable",
+              message: "豆包 CLI 状态检测失败，请在前置安装中核对。",
+            };
+          }
+        }
+        if (doubaoStatus) {
+          const view = doubaoStatus();
+          return {
+            id: "doubao",
+            label: "豆包",
+            selectable: true,
+            status: view.state,
+            message: view.message,
+          };
+        }
+        return {
+          id: "doubao",
+          label: "豆包",
+          selectable: false,
+          status: "not_integrated",
+          message: "豆包内置接入服务未就绪。",
+        };
+      })(),
     ]);
     return [
       { id: "dsh", label: "DSH", selectable: true, status: "builtin", message: "使用当前 DSH 配置，无需额外接入。分析、规划和汇总始终由 DSH 负责。" },
-      codex, claude,
-      doubaoStatus ? (() => {
-        const view = doubaoStatus();
-        return { id: "doubao", label: "豆包", selectable: true, status: view.state, message: view.message };
-      })() : { id: "doubao", label: "豆包", selectable: false, status: "not_integrated", message: "豆包内置接入服务未就绪。" },
+      codex,
+      claude,
+      doubaoView,
       { id: "workbuddy", label: "WorkBuddy", selectable: false, status: "unsupported", message: "暂未支持。" },
     ];
   };

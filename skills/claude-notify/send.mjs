@@ -10,21 +10,26 @@ const targetAgent = {
   'codex-notify': 'codex',
   'agy-notify': 'agy',
   'hermes-notify': 'hermes',
+  'grok-notify': 'grok',
   'doubao-notify': 'doubao',
 }[basename(dirname(fileURLToPath(import.meta.url)))];
 const uuidSessionId = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const hermesSessionId = /^[A-Za-z0-9][A-Za-z0-9_-]{5,127}$/;
+const grokSessionId = /^[A-Za-z0-9][A-Za-z0-9_-]{5,127}$/;
 const doubaoSessionId = /^[A-Za-z0-9_-]{6,64}$/;
 
 export function isValidSessionId(agent, id) {
   if (typeof id !== 'string') return false;
   if (agent === 'hermes') return hermesSessionId.test(id);
+  if (agent === 'grok') return grokSessionId.test(id);
   if (agent === 'doubao') return doubaoSessionId.test(id);
   return uuidSessionId.test(id);
 }
 
 function normalizeSessionId(agent, id) {
-  return agent === 'hermes' || agent === 'doubao' ? id : id.toLowerCase();
+  if (agent === 'hermes' || agent === 'doubao') return id;
+  if (agent === 'grok') return uuidSessionId.test(id) ? id.toLowerCase() : id;
+  return id.toLowerCase();
 }
 
 export async function readStdinText({ stream = process.stdin, maxBytes = 64 * 1024, timeoutMs = 15000 } = {}) {
@@ -83,11 +88,36 @@ function unambiguousEnvSessionId(agent, env = process.env) {
       ? env.ANTIGRAVITY_CONVERSATION_ID?.trim()
       : agent === 'hermes'
         ? env.HERMES_SESSION_ID?.trim()
-        : null;
+        : agent === 'grok'
+          ? env.GROK_SESSION_ID?.trim()
+          : null;
   return raw && isValidSessionId(agent, raw) ? normalizeSessionId(agent, raw) : null;
 }
 
+function hasTrace(input) {
+  return input.trace_id !== undefined || input.trace_title !== undefined || input.parent_request_id !== undefined;
+}
+
 export function resolveSource(input = {}, env = process.env) {
+  const source = resolveSession(input, env);
+  if (!hasTrace(input)) return source;
+  if (!source) throw new Error('关联接力任务需要明确的来源会话');
+  const field = (key, max) => {
+    const value = input[key];
+    if (typeof value !== 'string' || !value.trim() || value.length > max || /[\r\n]/.test(value))
+      throw new Error(`${key} 必须是 1～${max} 字符的单行文本`);
+    return value.trim();
+  };
+  const metadata = { ...source, trace_id: field('trace_id', 128) };
+  if (input.trace_title !== undefined) metadata.trace_title = field('trace_title', 120);
+  if (input.parent_request_id !== undefined) {
+    metadata.parent_request_id = field('parent_request_id', 500);
+    if (metadata.parent_request_id === input.request_id) throw new Error('父请求不能是本次请求');
+  }
+  return metadata;
+}
+
+function resolveSession(input, env) {
   const explicit = input.source_agent !== undefined || input.source_session_id !== undefined;
   if (input.omit_source === true) {
     if (explicit) throw new Error('省略来源不能与显式来源同时使用');
@@ -101,15 +131,16 @@ export function resolveSource(input = {}, env = process.env) {
     const claude = env.CLAUDE_CODE_SESSION_ID?.trim();
     const agy = env.ANTIGRAVITY_CONVERSATION_ID?.trim();
     const hermes = env.HERMES_SESSION_ID?.trim();
-    const sources = [Boolean(thread || session), Boolean(claude), Boolean(agy), Boolean(hermes)].filter(Boolean).length;
+    const grok = env.GROK_SESSION_ID?.trim();
+    const sources = [Boolean(thread || session), Boolean(claude), Boolean(agy), Boolean(hermes), Boolean(grok)].filter(Boolean).length;
     if ((thread && session && thread.toLowerCase() !== session.toLowerCase()) || sources > 1)
       throw new Error('来源会话环境冲突，请用 --source-agent 与 --source-session-id 指定已核实的当前会话');
-    id = thread || session || claude || agy || hermes;
+    id = thread || session || claude || agy || hermes || grok;
     if (!id) return null;
-    agent = thread || session ? 'codex' : claude ? 'claude' : agy ? 'agy' : 'hermes';
+    agent = thread || session ? 'codex' : claude ? 'claude' : agy ? 'agy' : hermes ? 'hermes' : 'grok';
   }
-  if (!['codex', 'claude', 'agy', 'hermes'].includes(agent) || !isValidSessionId(agent, id))
-    throw new Error('来源必须同时提供 Agent（codex/claude/agy/hermes）与真实会话 ID');
+  if (!['codex', 'claude', 'agy', 'hermes', 'grok'].includes(agent) || !isValidSessionId(agent, id))
+    throw new Error('来源必须同时提供 Agent（codex/claude/agy/hermes/grok）与真实会话 ID');
   const normalized = normalizeSessionId(agent, id);
   if (explicit) {
     const envId = unambiguousEnvSessionId(agent, env);
@@ -154,8 +185,19 @@ function shouldStopWaitingProgress(output) {
   return false;
 }
 
+const validDoubaoEfforts = new Set(['none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max']);
+const validDoubaoPermissions = new Set(['ask_always', 'ask_risky', 'always_allow']);
+
+async function readLocalDoubaoMode(cfgFile) {
+  try {
+    const raw = JSON.parse(await readFile(join(dirname(cfgFile), 'doubao-mode.json'), 'utf8'));
+    if (raw?.mode === 'cli' || raw?.mode === 'web') return raw.mode;
+  } catch { /* 默认 web */ }
+  return 'web';
+}
+
 export async function sendMessage(input, { env = process.env, home = homedir(), retryDelaysMs = [300, 1000], pollIntervalMs = 3000 } = {}) {
-  if (!targetAgent) throw new Error('请保留 claude-notify、codex-notify、agy-notify、hermes-notify 或 doubao-notify 的 Skill 目录名');
+  if (!targetAgent) throw new Error('请保留 claude-notify、codex-notify、agy-notify、hermes-notify、grok-notify 或 doubao-notify 的 Skill 目录名');
   const resolving = input?.resolve === true;
   if (resolving && (typeof input.session_name !== 'string' || !input.session_name.trim() || input.session_name.length > 500))
     throw new Error('查找必须提供会话名称');
@@ -163,41 +205,79 @@ export async function sendMessage(input, { env = process.env, home = homedir(), 
     throw new Error('必须提供稳定的 request_id');
   const progress = input.progress === true;
   const query = input.status === true || progress;
+  const cfgFile = configPath(env, home);
+  const doubaoMode = targetAgent === 'doubao' ? await readLocalDoubaoMode(cfgFile) : 'web';
+  if (hasTrace(input) && (query || resolving || targetAgent === 'doubao'))
+    throw new Error('查询和豆包单向投递不接受接力关联参数');
   if (input.wait !== undefined && !progress)
     throw new Error('--wait 仅支持与 --progress 一起使用');
-  if (input.wait !== undefined && targetAgent === 'doubao')
+  if (input.wait !== undefined && targetAgent === 'doubao' && doubaoMode !== 'cli')
     throw new Error('doubao-notify 暂不支持 --wait，请直接使用 --progress 查询');
-  const waitSeconds = progress && targetAgent !== 'doubao' ? parseWaitSeconds(input.wait) : 0;
+  const waitSeconds = progress && (targetAgent !== 'doubao' || doubaoMode === 'cli') ? parseWaitSeconds(input.wait) : 0;
   if (input.deep_think !== undefined && typeof input.deep_think !== 'boolean')
     throw new Error('deep_think 必须为布尔值');
   if (input.deep_think === true && targetAgent !== 'doubao')
     throw new Error('仅 doubao-notify 支持 --deep-think 深度思考开关');
   if ((query || resolving) && input.deep_think !== undefined)
     throw new Error('查询不接受 --deep-think 参数');
+  const hasDoubaoCliOpts =
+    input.cwd !== undefined ||
+    input.model !== undefined ||
+    input.effort !== undefined ||
+    input.permission_mode !== undefined ||
+    input.attach_dsh_notify !== undefined;
+  if (hasDoubaoCliOpts && targetAgent !== 'doubao')
+    throw new Error('仅 doubao-notify（本地 CLI 模式）支持 --cwd / --model / --effort / --permission-mode / --attach-dsh-notify');
+  if ((query || resolving) && hasDoubaoCliOpts)
+    throw new Error('查询不接受 --cwd / --model / --effort / --permission-mode 参数');
+  if (input.effort !== undefined && !validDoubaoEfforts.has(input.effort))
+    throw new Error(`effort 必须为 ${[...validDoubaoEfforts].join(' / ')} 之一`);
+  if (input.permission_mode !== undefined && !validDoubaoPermissions.has(input.permission_mode))
+    throw new Error('permission_mode 必须为 ask_always、ask_risky 或 always_allow');
+  if (input.attach_dsh_notify !== undefined && typeof input.attach_dsh_notify !== 'boolean')
+    throw new Error('attach_dsh_notify 必须为布尔值');
   if (!query && !resolving && (!isValidSessionId(targetAgent, input.external_session_id)
     || typeof input.content !== 'string' || !input.content.trim() || input.content.length > 2000))
     throw new Error(targetAgent === 'doubao'
       ? '必须提供本插件创建的豆包会话 ID 和 1～2000 字符的正文'
-      : targetAgent === 'hermes'
+      : targetAgent === 'hermes' || targetAgent === 'grok'
         ? '必须提供真实目标会话 ID 和 1～2000 字符的正文'
         : '必须提供真实目标会话 UUID 和 1～2000 字符的正文');
   if ((query || resolving) && (input.source_agent !== undefined || input.source_session_id !== undefined || input.omit_source !== undefined))
     throw new Error('查询不接受来源参数，不发送消息');
-  if (targetAgent === 'doubao' && (input.source_agent !== undefined || input.source_session_id !== undefined))
-    throw new Error('豆包为单向云端接收方，不支持回传路由，无需提供来源会话参数');
-  // 豆包为单向云端会话，不附加 [接力来源] 路由文本，避免干扰豆包回答。
-  const source = query || resolving || targetAgent === 'doubao' ? null : resolveSource(input, env);
+  // 豆包仍是单向接收方，不附加 [接力来源] 路由文本，但保留来源元数据供 DSH 记录链路。
+  // 未显式指定来源时，豆包遇到多来源环境变量冲突降级为不记录来源并告警，避免嵌套环境阻断原有调用。
+  let source = null;
+  let sourceConflictWarning = null;
+  if (!query && !resolving) {
+    const explicitSource = input.source_agent !== undefined || input.source_session_id !== undefined;
+    try {
+      source = resolveSource(input, env);
+    } catch (error) {
+      if (targetAgent === 'doubao' && !explicitSource && input.omit_source !== true && /来源会话环境冲突/.test(error?.message ?? '')) {
+        source = null;
+        sourceConflictWarning = '检测到多个来源会话环境变量冲突，本次向豆包发送已降级为不记录来源；如需精确记录请传 --source-agent 与 --source-session-id，或使用 --omit-source 跳过';
+        console.warn(`[doubao-notify] ${sourceConflictWarning}`);
+      } else {
+        throw error;
+      }
+    }
+  }
   if (!query && !resolving && source && source.agent === targetAgent && normalizeSessionId(targetAgent, input.external_session_id) === source.session_id)
     throw new Error('不能向当前正在运行的同一会话发送消息；跨本 Agent 协作请指定其他会话 ID 或使用 start.mjs 新建会话');
-  const content = query || resolving ? null : withSource(input.content, source, input.request_id);
+  const content = query || resolving
+    ? null
+    : targetAgent === 'doubao'
+      ? input.content
+      : withSource(input.content, source, input.request_id);
   if (content?.length > 2000) {
     const sourceLen = content.length - input.content.length;
     const maxBodyLen = Math.max(0, 2000 - sourceLen);
     throw new Error(`正文加来源信息超过 2000 个 UTF-16 码元（当前 ${content.length}，正文 ${input.content.length}，来源 ${sourceLen}，扣除来源后正文最多 ${maxBodyLen} 码元）；请缩短正文或发送摘要与文件路径，未发送`);
   }
   let config;
-  try { config = JSON.parse(await readFile(configPath(env, home), 'utf8')); }
-  catch { throw new Error('未找到有效的本机配置，请在 DSH 前置安装接入生成凭证；自定义位置使用 DSH_AGENT_RELAY_CONFIG'); }
+  try { config = JSON.parse(await readFile(cfgFile, 'utf8')); }
+  catch { throw new Error('未找到有效的本机配置，请在 DSH「Conch 海螺 → 配置」生成凭证；自定义位置使用 DSH_AGENT_RELAY_CONFIG'); }
   let endpoint;
   try {
     endpoint = new URL(config.endpoint);
@@ -206,20 +286,28 @@ export async function sendMessage(input, { env = process.env, home = homedir(), 
     endpoint.pathname = resolving ? '/api/agent-relay/sessions/resolve' : progress ? '/api/agent-relay/messages/progress' : query ? '/api/agent-relay/messages/status' : '/api/agent-relay/messages';
   } catch { throw new Error('配置必须指向本机 127.0.0.1 的 HTTP 通知入口'); }
   if (typeof config.token !== 'string' || !/^[A-Za-z0-9_-]{43}$/.test(config.token))
-    throw new Error('本机凭证格式无效，请在前置安装接入重新生成');
+    throw new Error('本机凭证格式无效，请在「Conch 海螺 → 配置」重新生成');
   const body = resolving ? { agent: targetAgent, session_name: input.session_name } : query ? { request_id: input.request_id } : {
     agent: targetAgent, external_session_id: input.external_session_id, request_id: input.request_id, content,
+    ...(source ? { source_agent: source.agent, source_session_id: source.session_id } : {}),
     ...(input.deep_think === true ? { deep_think: true } : {}),
+    ...(input.cwd ? { cwd: input.cwd } : {}),
+    ...(input.model ? { model: input.model } : {}),
+    ...(input.effort ? { effort: input.effort } : {}),
+    ...(input.permission_mode ? { permission_mode: input.permission_mode } : {}),
+    ...(input.attach_dsh_notify === true ? { attach_dsh_notify: true } : {}),
   };
   const requestTimeoutMs = progress
     ? 30000
     : (query || resolving)
       ? 15000
-      : (targetAgent === 'hermes' || targetAgent === 'doubao')
-        ? 90000
-        : targetAgent === 'agy'
-          ? 45000
-          : 30000;
+      : targetAgent === 'doubao' && doubaoMode === 'cli'
+        ? 190000
+        : (targetAgent === 'hermes' || targetAgent === 'grok' || targetAgent === 'doubao')
+          ? 90000
+          : targetAgent === 'agy'
+            ? 45000
+            : 30000;
   async function requestOnce() {
     let response;
     let recoveredFromTimeout = false;
@@ -313,8 +401,15 @@ export async function sendMessage(input, { env = process.env, home = homedir(), 
     return {
       accepted: true, duplicate: result.duplicate === true, message_id: result.message_id, status: result.status,
       ...(recoveredFromTimeout ? { recovered_from_timeout: true } : {}),
-      ...(!query && targetAgent !== 'doubao' ? { source, ...(!source && !input.omit_source ? { source_warning: '未取得来源会话 ID；本次未附来源，需回传时请补充已核实的来源信息' } : {}) } : {}),
-      ...(!query && targetAgent === 'doubao' ? {
+      ...(!query ? {
+        source,
+        ...(sourceConflictWarning
+          ? { source_warning: sourceConflictWarning }
+          : !source && !input.omit_source
+            ? { source_warning: '未取得来源会话 ID；本次未附来源，需回传时请补充已核实的来源信息' }
+            : {}),
+      } : {}),
+      ...(targetAgent === 'doubao' ? {
         deep_think: input.deep_think === true,
         view_url: `https://www.doubao.com/chat/${input.external_session_id}`,
         view_hint: `已在豆包原会话继续发送消息，可在豆包网页或客户端查看：https://www.doubao.com/chat/${input.external_session_id}`,
@@ -345,7 +440,23 @@ if (process.argv[1] && (import.meta.url === pathToFileURL(resolve(process.argv[1
   || import.meta.url === pathToFileURL(realpathSync(process.argv[1])).href)) {
   try {
     const input = {};
-    const allowed = new Set(['external-session-id', 'request-id', 'content', 'content-file', 'session-name', 'source-agent', 'source-session-id', 'wait']);
+    const allowed = new Set([
+      'external-session-id',
+      'request-id',
+      'content',
+      'content-file',
+      'session-name',
+      'source-agent',
+      'source-session-id',
+      'trace-id',
+      'trace-title',
+      'parent-request-id',
+      'wait',
+      'cwd',
+      'model',
+      'effort',
+      'permission-mode',
+    ]);
     const seen = new Set();
     const args = process.argv.slice(2);
     for (let i = 0; i < args.length; i++) {
@@ -357,6 +468,7 @@ if (process.argv[1] && (import.meta.url === pathToFileURL(resolve(process.argv[1
       if (key === 'resolve') { input.resolve = true; continue; }
       if (key === 'omit-source') { input.omit_source = true; continue; }
       if (key === 'deep-think') { input.deep_think = true; continue; }
+      if (key === 'attach-dsh-notify') { input.attach_dsh_notify = true; continue; }
       if (key === 'stdin') { input.stdin = true; continue; }
       if (!allowed.has(key) || args[i + 1] === undefined) throw new Error('参数无效：发送需 --external-session-id、--request-id 和正文（--stdin、--content 或 --content-file）；查询用 --status --request-id');
       input[key.replaceAll('-', '_')] = args[++i];

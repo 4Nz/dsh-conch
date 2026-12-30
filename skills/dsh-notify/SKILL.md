@@ -5,11 +5,11 @@ description: 向 DSH（大肥鱼/蓝鲸/鲸鱼/小鲸鱼/D老师/DeepSeek/DS）�
 
 # T2-T3-T7 外部 Agent 消息通知
 
-这个 Skill 供 Claude（CC/克劳德）、Codex（CDX）、Antigravity（`agy`，哈基米/反重力）、Hermes（`hermes`，爱马仕/赫尔墨斯）以及后续接入的外部 Agent 共用。它把任务结果摘要、中间进展、提问请求或用户授权的回复消息推送到本机 DSH（大肥鱼/蓝鲸/鲸鱼/D老师/DeepSeek/DS）Agent Relay（通过同目录 `send.mjs` 执行，不是 MCP 工具；收到 Claude channel 消息时调用 `ack` 只确认推送，不会代替本 Skill 向 DSH 发消息）。未指定目标时，由 Relay 按 `(agent, external_session_id)` 创建或复用唯一会话路由、复用原 DSH 接收会话并持久保存事件。Agent 不需要为了发送通知预先创建订阅。完整默认及自定义 Agent 昵称见 `$DSH_HOME/agent-relay/agent-aliases.json`（默认 `~/.dsh/agent-relay/agent-aliases.json`）。
+这个 Skill 供 Claude（CC/克劳德）、Codex（CDX）、Antigravity（`agy`，哈基米/反重力）、Hermes（`hermes`，爱马仕/赫尔墨斯）、Grok（`grok`，格罗克/老马/马斯克/xAI）以及后续接入的外部 Agent 共用。它把任务结果摘要、中间进展、提问请求或用户授权的回复消息推送到本机 DSH（大肥鱼/蓝鲸/鲸鱼/D老师/DeepSeek/DS）Agent Relay（通过同目录 `send.mjs` 执行，不是 MCP 工具；收到 Claude channel 消息时调用 `ack` 只确认推送，不会代替本 Skill 向 DSH 发消息）。未指定目标时，由 Relay 按 `(agent, external_session_id)` 创建或复用唯一会话路由、复用原 DSH 接收会话并持久保存事件。Agent 不需要为了发送通知预先创建订阅。完整默认及自定义 Agent 昵称见 `$DSH_HOME/agent-relay/agent-aliases.json`（默认 `~/.dsh/agent-relay/agent-aliases.json`）。
 
 ## 发送前准备
 
-- 只使用当前 Agent 上下文中真实的 `agent` 和 `external_session_id`；不要按标题、工作目录或猜测生成会话 ID，也不要从上下文复制其他同 Agent 会话的 UUID。若运行环境已提供当前 Agent 的会话环境变量（`CODEX_THREAD_ID`/`CODEX_SESSION_ID`、`CLAUDE_CODE_SESSION_ID`、`ANTIGRAVITY_CONVERSATION_ID`、`HERMES_SESSION_ID`），可省略 `--external-session-id` 由脚本自动读取；若显式传入了与环境变量不一致的同 Agent 会话 ID，脚本会直接拦截报错以防路由串话。
+- 只使用当前 Agent 上下文中真实的 `agent` 和 `external_session_id`；不要按标题、工作目录或猜测生成会话 ID，也不要从上下文复制其他同 Agent 会话的 UUID。若运行环境已提供当前 Agent 的会话环境变量（`CODEX_THREAD_ID`/`CODEX_SESSION_ID`、`CLAUDE_CODE_SESSION_ID`、`ANTIGRAVITY_CONVERSATION_ID`、`HERMES_SESSION_ID`、`GROK_SESSION_ID`），可省略 `--external-session-id` 由脚本自动读取；若显式传入了与环境变量不一致的同 Agent 会话 ID，脚本会直接拦截报错以防路由串话。
 - **多目标防串话确认**：当上下文中出现过多个不同的 DSH 目标会话且用户要求定向通知却未明确指出具体目标时，不要猜一个 ID 直接发，先列出候选名称/ID 向用户确认；未要求定向时省略目标参数，由 Relay 复用默认路由。
 - 使用本 Skill 同目录的 `send.mjs` 发送。脚本每次调用读取本机配置，不要把凭证读出到工具输出、会话记录、命令行、代码、日志或通知摘要。
 - 为本次结果事件生成稳定的 `request_id`。重试同一个 HTTP 请求时必须复用同一个值，不能为同一结果生成新 ID；同一会话的不同结果使用不同 ID，不能把一个 ID 用于不同外部来源。
@@ -38,9 +38,9 @@ description: 向 DSH（大肥鱼/蓝鲸/鲸鱼/小鲸鱼/D老师/DeepSeek/DS）�
 2. `DSH_HOME/agent-relay/notification-client.json`（设置了 `DSH_HOME` 时）。
 3. 当前用户主目录下的 `.dsh/agent-relay/notification-client.json`。
 
-默认路径在 macOS 为 `~/.dsh/agent-relay/notification-client.json`；Windows 为 `%USERPROFILE%\.dsh\agent-relay\notification-client.json`。使用系统用户主目录和 Node 路径 API，不硬编码用户名。自定义 DSH_HOME 且外部 Agent 没继承该变量时，将前置安装接入页面显示的配置路径作为 `DSH_AGENT_RELAY_CONFIG`；该变量只包含路径，不包含凭证。
+默认路径在 macOS 为 `~/.dsh/agent-relay/notification-client.json`；Windows 为 `%USERPROFILE%\.dsh\agent-relay\notification-client.json`。使用系统用户主目录和 Node 路径 API，不硬编码用户名。自定义 DSH_HOME 且外部 Agent 没继承该变量时，将「Conch 海螺 → 配置」页面显示的配置路径作为 `DSH_AGENT_RELAY_CONFIG`；该变量只包含路径，不包含凭证。
 
-通知凭证在 DSH「任务跟踪 → 前置安装接入」安装时自动生成，随通知 Skill 一起落地；文件里就是明文 token 和本机 HTTP 地址，脚本每次读取最新内容，凭证轮换后无需重启 Codex/Claude。配置缺失时说明原因，不搜索无关文件、不猜测凭证，不把哈希摘要作为 Bearer token。
+通知凭证在 DSH「Conch 海螺 → 配置」安装时自动生成，随通知 Skill 一起落地；文件里就是明文 token 和本机 HTTP 地址，脚本每次读取最新内容，凭证轮换后无需重启 Codex/Claude。配置缺失时说明原因，不搜索无关文件、不猜测凭证，不把哈希摘要作为 Bearer token。
 
 调用同目录发送脚本，并用真实会话 ID 和稳定 request_id 替换占位符；摘要仅包含用户需要的任务结果。多行或含引号摘要在 macOS / Linux 可用 `--summary-stdin <<'EOF'`，在 Windows PowerShell 5.1 建议写入 UTF-8 文件并用 `--summary-file`（与 `--summary` 三者互斥）。默认 Codex 全局 Skill 的示例：
 
@@ -150,5 +150,6 @@ node "<本 Skill 目录>/send.mjs" --progress --request-id "<原请求ID>" --wai
 - Codex：使用当前 Codex 会话 ID；通知入口与 Adapter 发送能力独立；已有 Codex 会话按本机 daemon 的官方队列能力投递，独立历史回退只读，Relay 专用会话可直接发起轮次。通知方只需能访问本机 HTTP 入口。
 - Antigravity（`agy`）：使用当前会话环境变量 `ANTIGRAVITY_CONVERSATION_ID` 作为 `external_session_id`；桌面端、IDE 与 `agy` CLI 共用 `~/.gemini/config/skills/dsh-notify`。
 - Hermes（`hermes`）：使用当前会话环境变量 `HERMES_SESSION_ID` 作为 `external_session_id`（非 UUID 格式同样受支持）；采用无头后台模式，不依赖打开桌面端或终端会话，Skill 安装在 `$HERMES_HOME/skills/dsh-notify`。
+- Grok（`grok`）：使用当前真实会话 ID（或环境变量 `GROK_SESSION_ID`）作为 `external_session_id`；采用无头后台模式并自动防护活跃 TUI 并发写冲突，Skill 安装在 `$GROK_HOME/skills/dsh-notify`（默认 `~/.grok/skills/dsh-notify`）。
 
-本 Skill 不创建订阅、不调用 `relay_subscribe`、不调用 `relay_send`，也不通过标题或工作目录查找外部 Agent 会话；DSH 目标会话名只由服务端精确解析。若用户需要关注外部会话进展，交给 DSH 侧 Agent Relay 工具处理；若要从当前 Agent 向指定 Claude / Codex / Antigravity / Hermes 会话（含同 Agent 的其他会话）或豆包转发、接力，可使用已安装的 `claude-notify` / `codex-notify` / `agy-notify` / `hermes-notify` / `doubao-notify`，它们共用本机凭证。
+本 Skill 不创建订阅、不调用 `relay_subscribe`、不调用 `relay_send`，也不通过标题或工作目录查找外部 Agent 会话；DSH 目标会话名只由服务端精确解析。若用户需要关注外部会话进展，交给 DSH 侧 Agent Relay 工具处理；若要从当前 Agent 向指定 Claude / Codex / Antigravity / Hermes / Grok 会话（含同 Agent 的其他会话）或豆包转发、接力，可使用已安装的 `claude-notify` / `codex-notify` / `agy-notify` / `hermes-notify` / `grok-notify` / `doubao-notify`，它们共用本机凭证。

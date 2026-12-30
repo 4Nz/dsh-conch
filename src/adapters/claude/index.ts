@@ -372,7 +372,7 @@ export function createClaudeAdapter(
           status: "unready",
           method: "claude_channel_probe",
           reason: "会话已被终端进程持有且未配置 Agent Relay channel",
-          hint: "请先在「前置安装接入」完成 Claude channel 安装，或退出终端后再由后台 resume",
+          hint: "请先在「Conch 海螺 → 配置 → Claude Code」完成 Claude channel 安装，或退出终端后再由后台 resume",
           checked_at: checkedAt,
         };
       }

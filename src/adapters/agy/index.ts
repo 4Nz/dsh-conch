@@ -89,6 +89,7 @@ function cleanAgyChildEnv(baseEnv: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
   delete next.CODEX_THREAD_ID;
   delete next.CODEX_SESSION_ID;
   delete next.HERMES_SESSION_ID;
+  delete next.GROK_SESSION_ID;
   return next;
 }
 
@@ -1272,7 +1273,7 @@ export function createAgyAdapter(options: AgyAdapterOptions = {}): AgentAdapter 
     async runPrompt(): Promise<RunPromptResult> {
       return {
         status: "rejected",
-        reason: "Antigravity 通知 Skill 由前置安装接入直接写入 ~/.gemini/config/skills，无需启动模型执行提示词",
+        reason: "Antigravity 通知 Skill 由「Conch 海螺 → 配置」直接写入 ~/.gemini/config/skills，无需启动模型执行提示词",
       };
     },
   };

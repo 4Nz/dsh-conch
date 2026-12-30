@@ -200,6 +200,7 @@ test("push server 长轮询客户端断开时通过 Request.signal 立即中止�
   const channel = createClaudeChannelService({
     store,
     listAgents: async () => [{ pid: 10, sessionId: S1, status: "idle" }],
+    readProcessArgs: async () => null,
   });
   const routes = createChannelRoutes({
     channel,

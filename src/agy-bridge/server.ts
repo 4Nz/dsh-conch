@@ -94,7 +94,7 @@ export function startAgyBridgeClient({
 
   async function callRelay(path: string, body: unknown, signal?: AbortSignal) {
     const token = readToken();
-    if (!token) throw new Error("未找到 Antigravity 桥接凭证，请在 DSH 前置安装接入中修复");
+    if (!token) throw new Error("未找到 Antigravity 桥接凭证，请在 DSH「Conch 海螺 → 配置 → Antigravity」中修复");
     const response = await fetchImpl(`${relayBase}/${path}`, {
       method: "POST",
       headers: {

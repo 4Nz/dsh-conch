@@ -43,8 +43,12 @@ test("客户端面板注入 RPC 和会话跳转，卸载回收注册", () => {
   assert.ok(panel);
   assert.equal(typeof panel.options.inject().rpc.call, "function");
   assert.equal(typeof panel.options.inject().openSession, "function");
-  const settings = entries.find(e => e.options.name === "settings.section");
-  assert.equal(settings, undefined, "前端默认屏蔽 TeamRelay 设置页入口");
+  const teamSettings = entries.find(e => e.options.name === "settings.section" && e.options.id === "team-relay");
+  assert.equal(teamSettings, undefined, "前端默认屏蔽 TeamRelay 设置页入口");
+  const conchSettings = entries.find(e => e.options.name === "settings.section" && e.options.id === "agent-relay-settings");
+  assert.ok(conchSettings, "Conch 应注册到 DSH 主设置弹窗");
+  assert.equal(conchSettings.options.label(), "Conch 海螺");
+  assert.ok(entries.some(e => e.options.name === "settings.section.icon" && e.options.id === "agent-relay-settings"));
   const leading = entries.find(e => e.options.name === 'sidebar.session.row.leading');
   const hover = entries.find(e => e.options.name === 'sidebar.session.row.hover' && e.options.id === 'agent-relay.unread');
   const watcher = entries.find(e => e.options.name === 'shell.overlay' && e.options.id === 'agent-relay.unread');
@@ -57,6 +61,7 @@ test("客户端面板注入 RPC 和会话跳转，卸载回收注册", () => {
   assert.equal(typeof notifyWatcher.options.inject().rpc.call, 'function');
   assert.equal(typeof notifyWatcher.options.inject().openSession, 'function');
   assert.ok(panelIcon);
+  assert.equal(panelIcon.options.label(), 'Conch 海螺');
   assert.equal(leading.options.inject().unread, watcher.options.inject().unread);
   const unread = { subscribe() {}, getSnapshot: () => new Map([['receiver', { sequence: 1 }]]) };
   assert.equal(leading.component({ sessionId: 'other', unread }), null);
@@ -141,7 +146,7 @@ test("客户端面板注入 RPC 和会话跳转，卸载回收注册", () => {
   assert.equal(overlayEl.props.style.top, "var(--dsh-frame-overlay-top, 20px)");
   assert.equal(overlayEl.props.style.WebkitAppRegion, "no-drag");
   for (const cleanup of cleanups.reverse()) cleanup();
-  assert.equal(disposed, 11);
+  assert.equal(disposed, 13);
 });
 
 test("新建订阅选择已有 Codex 会话，不展示专用会话创建和过时发送限制",async()=>{
@@ -207,7 +212,7 @@ test('Codex 前置安装接入不再读取提示词，缺失 Skill 后可直接�
  const render=()=>{cursor=0;return plugin.AgentRelayPanel({rpc,openSession(){}});};
  const flush=async()=>{for(const run of effects.splice(0))run();await new Promise(r=>setImmediate(r));};
  let tree=render();await flush();tree=render();
- nodes(tree).find(n=>n.type==='button'&&n.children.includes('前置安装接入')).props.onClick();
+ nodes(tree).find(n=>n.type==='button'&&n.props['data-dsh-part']==='panel-tab'&&n.props['data-tab']==='setup').props.onClick();
  tree=render();await flush();tree=render();
  nodes(tree).find(n=>n.type==='button'&&n.props['data-dsh-part']==='setup-agent-tab'&&n.props['data-agent']==='codex').props.onClick();
  tree=render();await flush();tree=render();
@@ -231,7 +236,9 @@ for (const changed of [false, true]) {
   ], next_steps: [] };
   const rpc={async call(_c,method){const endpoint=method.split('/').at(-1);return{ok:true,value:endpoint==='agents'?[]:endpoint==='list'?{items:[]}:report};}};
   const ui=clientHarness(rpc);let tree=ui.render();await ui.flush();tree=ui.render();
-  ui.nodes(tree).find(n=>n.type==='button'&&n.children.includes('前置安装接入')).props.onClick();
+  ui.nodes(tree).find(n=>n.type==='button'&&n.props['data-dsh-part']==='panel-tab'&&n.props['data-tab']==='setup').props.onClick();
+  tree=ui.render();await ui.flush();tree=ui.render();
+  ui.nodes(tree).find(n=>n.type==='button'&&n.props['data-dsh-part']==='setup-agent-tab'&&n.props['data-agent']==='claude').props.onClick();
   tree=ui.render();await ui.flush();tree=ui.render();
   await ui.nodes(tree).find(n=>n.type==='button'&&n.children.includes('安装 / 修复')).props.onClick();
   await ui.flush();
@@ -243,13 +250,14 @@ for (const changed of [false, true]) {
  });
 }
 
-test('订阅列表：主动通知不显示立即检查与重新订阅，最近检查标注等待外部推送',async()=>{
+test('订阅列表极简展示单行，详情抽屉按主动订阅与主动通知区分操作和检查文案',async()=>{
  let plugin,cursor=0;const states=[],effects=[];
  const react={createElement:(type,props,...children)=>({type,props:props??{},children:children.flat(Infinity).filter(x=>x!==null&&x!==false&&x!==undefined)}),
  useState(initial){const i=cursor++;if(!(i in states))states[i]=initial;return[states[i],v=>{states[i]=typeof v==='function'?v(states[i]):v;}];},
  useRef(initial){const i=cursor++;return states[i]??=({current:initial});},
  useEffect(run,deps){const i=cursor++;if(!states[i]||deps.some((d,j)=>d!==states[i][j])){states[i]=deps;effects.push(run);}}};
- runInNewContext(readFileSync(new URL('../../lib/client.js',import.meta.url),'utf8'),{window:{__ModuleLoader__:{load(e){plugin=e.factory(()=>react);}}}});
+ runInNewContext(readFileSync(new URL('../../lib/client.js',import.meta.url),'utf8'),{window:{__ModuleLoader__:{load(e){plugin=entryFactory(e,react);}}}});
+ function entryFactory(e,r){return e.factory(()=>r);}
  const now=Date.now();
  const base={agent:'claude',max_consecutive_failures:3,consecutive_failures:0,max_lifetime_seconds:3600,last_checked_at:null,last_check_status:null,schedule_task_id:null,notification:null,created_at:now-60_000,expires_at:now+3_600_000};
  const items=[
@@ -259,29 +267,36 @@ test('订阅列表：主动通知不显示立即检查与重新订阅，最近�
   {...base,id:'poll-ready-missing',type:'poll',external_session_id:'ext-5',external_session_title:'规划状态缺频率',status:'active',dsh_session_id:'dsh-5',planning_state:'ready',selected_interval_seconds:null},
   {...base,id:'poll-ended',type:'poll',external_session_id:'ext-4',external_session_title:'已结束的检查',status:'ended',end_reason:'completed',dsh_session_id:'dsh-4'},
  ];
- const rpc={async call(_channel,method){return{ok:true,value:method.endsWith('/agents')?[]:method.endsWith('/list')?{items,next_cursor:null}:{}};}};
+ const rpc={async call(_channel,method){return{ok:true,value:method.endsWith('/agents')?[]:method.endsWith('/list')?{items,next_cursor:null}:method.endsWith('/events')?{items:[],next_sequence:null}:{}};}};
  const nodes=tree=>[tree,...tree.children.filter(x=>typeof x==='object').flatMap(nodes)];
  const render=()=>{cursor=0;return plugin.AgentRelayPanel({rpc,openSession(){}});};
  const flush=async()=>{for(const run of effects.splice(0))run();await new Promise(r=>setImmediate(r));};
  let tree=render();await flush();tree=render();
- const headers=nodes(tree).filter(n=>n.type==='th').map(n=>n.children.filter(x=>typeof x==='string').join(''));
- assert.deepEqual(headers,['外部会话','Agent / 类型','订阅状态','频率','开始时间','有效期','最近检查','会话消息','操作']);
- const rows=nodes(tree).filter(n=>n.type==='tr');
- const rowOf=title=>rows.find(r=>nodes(r).some(n=>Array.isArray(n.children)&&n.children.includes(title)));
- const rowButtons=row=>nodes(row).filter(n=>n.type==='button').map(b=>b.children.filter(x=>typeof x==='string').join(''));
- const pushActive=rowButtons(rowOf('通知中的会话'));
- assert.ok(!pushActive.includes('立即检查'));
- assert.ok(nodes(rowOf('通知中的会话')).some(n=>Array.isArray(n.children)&&n.children.includes('等待外部推送')));
- assert.ok(nodes(rowOf('通知中的会话')).some(n=>Array.isArray(n.children)&&n.children.includes('不适用（主动通知）')));
- const pushEnded=rowButtons(rowOf('已结束的通知'));
- assert.ok(!pushEnded.includes('重新订阅'));
- assert.ok(pushEnded.includes('打开 DSH 接收会话')===false);
- assert.ok(!rowButtons(rowOf('检查中的会话')).includes('立即检查'));
- assert.ok(nodes(rowOf('检查中的会话')).some(n=>Array.isArray(n.children)&&n.children.includes('尚未选择频率')));
- const inconsistent=rowOf('规划状态缺频率');
- assert.ok(nodes(inconsistent).some(n=>Array.isArray(n.children)&&n.children.includes('待 DSH 规划')));
- assert.ok(!nodes(inconsistent).some(n=>Array.isArray(n.children)&&n.children.includes('频率已规划')));
- assert.ok(rowButtons(rowOf('已结束的检查')).includes('重新订阅'));
+ assert.equal(nodes(tree).some(n=>n.type==='table'),false,'主列表不再渲染横向滚动宽表');
+ const rows=nodes(tree).filter(n=>n.props?.['data-dsh-part']==='subscription-row');
+ assert.equal(rows.length,5);
+ const openRow=async(title)=>{
+  const row=nodes(tree).find(n=>n.props?.['data-dsh-part']==='subscription-row'&&nodes(n).some(x=>Array.isArray(x.children)&&x.children.includes(title)));
+  assert.ok(row,title);
+  row.props.onClick();tree=render();await flush();tree=render();
+ };
+ const drawerButtons=()=>nodes(tree).filter(n=>n.type==='button').map(b=>b.children.filter(x=>typeof x==='string').join(''));
+ const drawerText=()=>nodes(tree).flatMap(n=>n.children.filter(c=>typeof c==='string')).join(' ');
+ await openRow('通知中的会话');
+ assert.ok(!drawerButtons().includes('立即检查'));
+ assert.ok(drawerText().includes('等待外部推送'));
+ assert.ok(drawerText().includes('不适用（主动通知）'));
+ await openRow('已结束的通知');
+ assert.ok(!drawerButtons().includes('重新订阅'));
+ assert.equal(drawerButtons().includes('打开 DSH 接收会话'),false);
+ await openRow('检查中的会话');
+ assert.ok(drawerButtons().includes('立即检查'));
+ assert.ok(drawerText().includes('尚未选择频率'));
+ await openRow('规划状态缺频率');
+ assert.ok(drawerText().includes('待 DSH 规划'));
+ assert.ok(!drawerText().includes('频率已规划'));
+ await openRow('已结束的检查');
+ assert.ok(drawerButtons().includes('重新订阅'));
 });
 
 test('前置安装按服务端登记渲染新 Skill，待接入禁选，切换 Agent 清空选择', async () => {
@@ -291,7 +306,9 @@ test('前置安装按服务端登记渲染新 Skill，待接入禁选，切换 A
   return { ok: true, value: endpoint === 'list' ? { items: [] } : endpoint === 'agents' ? [] : { overall: 'ok', items: [], next_steps: [], optional_skills: [{name:'new-agent-notify',label:'新 Agent',available:true},{name:'pending-agent-notify',label:'待适配 Agent',available:false,reason:'待接入'}] } };
  } };
  const ui = clientHarness(rpc); let tree = ui.render(); await ui.flush(); tree = ui.render();
- ui.nodes(tree).find(n => n.type === 'button' && n.children.includes('前置安装接入')).props.onClick();
+ ui.nodes(tree).find(n => n.type === 'button' && n.props['data-dsh-part'] === 'panel-tab' && n.props['data-tab'] === 'setup').props.onClick();
+ tree = ui.render(); await ui.flush(); tree = ui.render();
+ ui.nodes(tree).find(n => n.type === 'button' && n.props['data-dsh-part'] === 'setup-agent-tab' && n.props['data-agent'] === 'claude').props.onClick();
  tree = ui.render(); await ui.flush(); tree = ui.render();
  const boxes = () => ui.nodes(tree).filter(n => n.type === 'input' && n.props.type === 'checkbox');
  assert.equal(boxes().length, 2); assert.ok(boxes().every(n => n.props.checked === false));
@@ -310,7 +327,7 @@ test('前置安装按服务端登记渲染新 Skill，待接入禁选，切换 A
 });
 
 function clientHarness(rpc, extra = {}) {
- let plugin, cursor = 0; const states = [], effects = [], timers = [], opened = [];
+ let plugin, cursor = 0; const states = [], effects = [], timers = [], timerIntervals = [], opened = [];
  const react = {
   createElement: (type, props, ...children) => ({ type, props: props ?? {}, children: children.flat(Infinity).filter(x => x !== null && x !== false && x !== undefined) }),
   useState(initial) { const i = cursor++; if (!(i in states)) states[i] = initial; return [states[i], v => { states[i] = typeof v === 'function' ? v(states[i]) : v; }]; },
@@ -318,13 +335,27 @@ function clientHarness(rpc, extra = {}) {
   useEffect(run, deps) { const i = cursor++; if (!states[i] || deps.some((d, j) => d !== states[i][j])) { states[i] = deps; effects.push(run); } },
  };
  runInNewContext(readFileSync(new URL('../../lib/client.js', import.meta.url), 'utf8'), {
-  window: { __ModuleLoader__: { load(e) { plugin = e.factory(() => react); } } },
-  setInterval(run) { timers.push(run); return timers.length; }, clearInterval() {}, ...extra,
+  window: { confirm: extra.confirm, __ModuleLoader__: { load(e) { plugin = e.factory(() => react); } } },
+  setInterval(run, ms) { timers.push(run); timerIntervals.push(ms); return timers.length; }, clearInterval() {}, ...extra,
  });
  const nodes = tree => [tree, ...tree.children.filter(x => typeof x === 'object').flatMap(nodes)];
  const render = () => { cursor = 0; return plugin.AgentRelayPanel({ rpc, openSession(id) { opened.push(id); } }); };
  const flush = async () => { for (const run of effects.splice(0)) run(); await new Promise(r => setImmediate(r)); };
- return { nodes, render, flush, timers, opened, mountIcon(iconProps = {}) {
+ return { nodes, render, flush, timers, timerIntervals, opened, mountSettings() {
+  let settings;
+  plugin.apply({
+   slots: {
+    inject(_name, run) { return run(); },
+    register(options, component) {
+     if (options.name === 'settings.section' && options.id === 'agent-relay-settings')
+       settings = () => component(options.inject());
+     return () => {};
+    },
+   },
+   connection: { rpc }, uiWorkspace: { openSession() {} },
+  });
+  return () => { cursor = 0; return settings(); };
+ }, mountIcon(iconProps = {}) {
   let icon;
   let notifyWatcher;
   plugin.apply({
@@ -398,8 +429,9 @@ test('详情真实显示规划与批次状态，事件续页保留旧页，原�
  }};
  const ui=clientHarness(rpc);const{nodes}=ui;let tree=ui.render();await ui.flush();tree=ui.render();
  const text=()=>nodes(tree).flatMap(n=>n.children.filter(c=>typeof c==='string')).join(' ');
+ assert.ok(text().includes('待核对'));
+ nodes(tree).find(n=>n.props?.['data-dsh-part']==='subscription-row'&&nodes(n).some(x=>Array.isArray(x.children)&&x.children.includes('原关注会话'))).props.onClick();tree=ui.render();await ui.flush();tree=ui.render();
  assert.ok(text().includes('关注中'));assert.ok(text().includes('待 DSH 规划'));assert.ok(text().includes('尚未选择频率'));assert.ok(text().includes('投递未知，待人工核对'));
- nodes(tree).find(n=>n.type==='button'&&n.children.includes('原关注会话')).props.onClick();tree=ui.render();await ui.flush();tree=ui.render();
  assert.ok(text().includes('第一条进展'));assert.ok(text().includes('已暂停接收 Agent 消息'));
  await nodes(tree).find(n=>n.type==='button'&&n.children.includes('更多事件')).props.onClick();await ui.flush();tree=ui.render();
  assert.ok(text().includes('第一条进展'));assert.ok(text().includes('第二条进展'));assert.ok(text().includes('待人工处理'));
@@ -414,14 +446,16 @@ test('重新关注不带旧时间或强制接收会话，编辑仅改失败阈�
  const calls=[];let sub=bridgeSub({status:'ended'});
  const rpc={async call(_channel,method,args){const endpoint=method.split('/').at(-1);calls.push({endpoint,args});return{ok:true,value:endpoint==='agents'?[]:endpoint==='list'?{items:[sub]}:endpoint==='current'?{route:{dsh_session_id:'original-dsh'},subscription:null}:endpoint==='subscribe'?{subscription:sub,schedule_ready:false}:endpoint==='events'?{items:[],next_sequence:null}:{}};}};
  const ui=clientHarness(rpc);const{nodes}=ui;let tree=ui.render();await ui.flush();tree=ui.render();
+ const openSubRow=()=>{nodes(tree).find(n=>n.props?.['data-dsh-part']==='subscription-row'&&nodes(n).some(x=>Array.isArray(x.children)&&x.children.includes('原关注会话'))).props.onClick();tree=ui.render();};
+ openSubRow();await ui.flush();tree=ui.render();
  await nodes(tree).find(n=>n.type==='button'&&n.children.includes('重新订阅')).props.onClick();await ui.flush();tree=ui.render();
  const renew=calls.find(c=>c.endpoint==='subscribe').args;
  assert.equal(renew.topic,'等待审查完成');assert.equal('dsh_session_id' in renew,false);assert.equal('max_lifetime_seconds' in renew,false);assert.equal('check_interval_seconds' in renew,false);
- nodes(tree).find(n=>n.type==='button'&&n.children.includes('原关注会话')).props.onClick();tree=ui.render();await ui.flush();tree=ui.render();
+ openSubRow();await ui.flush();tree=ui.render();
  await nodes(tree).find(n=>n.type==='button'&&n.children.includes('暂停接收 Agent 消息')).props.onClick();await ui.flush();tree=ui.render();
  assert.equal(calls.find(c=>c.endpoint==='mute').args.muted,true);assert.equal(calls.some(c=>c.endpoint==='stop'),false);
  sub={...sub,status:'active'};nodes(tree).find(n=>n.type==='button'&&n.children.includes('刷新')).props.onClick();await ui.flush();tree=ui.render();
- nodes(tree).find(n=>n.type==='button'&&n.children.includes('原关注会话')).props.onClick();tree=ui.render();await ui.flush();tree=ui.render();
+ openSubRow();await ui.flush();tree=ui.render();
  nodes(tree).find(n=>n.type==='button'&&n.children.includes('修改配置')).props.onClick();tree=ui.render();
  assert.equal(nodes(tree).some(n=>n.type==='input'&&n.props['aria-label']?.includes('分钟')),false);
  await nodes(tree).find(n=>n.type==='button'&&n.children.includes('保存')).props.onClick();await ui.flush();
@@ -470,14 +504,26 @@ test('AgentRelayIcon 适配宿主传入的侧栏尺寸且不重复挂载通知�
   uiWorkspace: { openSession() {} },
  });
  const expanded = iconComponent({ rpc, size: 16, active: false });
- assert.equal(expanded.props.style.width, '16px');
- assert.equal(expanded.props.style.height, '16px');
- assert.equal(expanded.children.at(-1).props.width, '16');
+ assert.equal(expanded.props.style.width, '20px');
+ assert.equal(expanded.props.style.height, '20px');
+ assert.equal(expanded.children.at(-1).props.width, '20');
  const collapsed = iconComponent({ rpc, size: 18, active: true });
- assert.equal(collapsed.props.style.width, '18px');
- assert.equal(collapsed.children.at(-1).props.height, '18');
+ assert.equal(collapsed.props.style.width, '20px');
+ assert.equal(collapsed.children.at(-1).props.height, '20');
  const fallback = iconComponent({ rpc });
  assert.equal(fallback.props.style.width, '20px');
+ assert.equal(fallback.props.style.flexShrink, 0);
+ assert.equal(fallback.props.title, 'Conch 海螺');
+ const glyph = fallback.children.at(-1);
+ assert.equal(glyph.props.viewBox, '0 0 16 16');
+ assert.equal(glyph.props.stroke, 'currentColor');
+ assert.equal(glyph.children.length, 1, '图标使用单一旋转组保持 45 度方向');
+ const iconGroups = glyph.children[0].children;
+ assert.equal(iconGroups.length, 2, '扇贝与声波使用独立旋转组');
+ assert.equal(iconGroups[0].props.transform, 'rotate(45 8 8)');
+ assert.equal(iconGroups[1].props.transform, 'rotate(-45 8 8)');
+ assert.equal(iconGroups[0].children.length, 3, '扇贝轮廓与两道放射纹');
+ assert.equal(iconGroups[1].children.length, 2, '第一版方向的两道声波');
  await ui.flush();
  assert.equal(methods.some(m => m.endsWith('/notify_poll')), false, '侧栏图标不再持有桌面通知轮询');
 });
@@ -536,7 +582,9 @@ test('打开接收会话先核对状态，历史订阅保留原目标，异常�
   return {ok:true,value:endpoint==='agents'?[]:endpoint==='list'?{items:[sub]}:endpoint==='routes'?{items:[]}:{}};
  }};
  const ui = clientHarness(rpc);
- ui.render(); await ui.flush();
+ let tree = ui.render(); await ui.flush(); tree = ui.render();
+ ui.nodes(tree).find(n=>n.props?.['data-dsh-part']==='subscription-row').props.onClick();
+ tree = ui.render(); await ui.flush(); tree = ui.render();
  const click = async () => {
   const button = ui.nodes(ui.render()).find(n=>n.type==='button'&&n.children.includes('打开 DSH 接收会话'));
   assert.ok(button, '按钮应明确指向 DSH 接收会话');
@@ -563,7 +611,7 @@ test('后台沙箱默认不勾选，仅安装提交勾选值和自检版本', as
   let tree = ui.render();
   const button = label => ui.nodes(tree).find(n => n.type === 'button' && n.children.includes(label));
   const sandbox = () => ui.nodes(tree).find(n => n.type === 'input' && n.props.type === 'checkbox');
-  button('前置安装接入').props.onClick();
+  ui.nodes(tree).find(n => n.type === 'button' && n.props['data-dsh-part'] === 'panel-tab' && n.props['data-tab'] === 'setup').props.onClick();
   tree = ui.render(); await ui.flush(); tree = ui.render();
   ui.nodes(tree).find(n => n.type === 'button' && n.props['data-dsh-part'] === 'setup-agent-tab' && n.props['data-agent'] === 'agy').props.onClick();
   tree = ui.render(); await ui.flush(); tree = ui.render();
@@ -615,7 +663,7 @@ test('前置安装抽屉：Antigravity 直接展示 Automations 开启提示与�
   let tree = ui.render();
   await ui.flush();
   tree = ui.render();
-  ui.nodes(tree).find(n => n.type === 'button' && n.children.includes('前置安装接入')).props.onClick();
+  ui.nodes(tree).find(n => n.type === 'button' && n.props['data-dsh-part'] === 'panel-tab' && n.props['data-tab'] === 'setup').props.onClick();
   tree = ui.render();
   await ui.flush();
   tree = ui.render();
@@ -737,14 +785,16 @@ test('前置安装抽屉：按本机实测自动默认勾选接力 Skill，豆�
   };
   const ui = clientHarness(rpc);
   let tree = ui.render(); await ui.flush(); tree = ui.render();
-  ui.nodes(tree).find(n => n.type === 'button' && n.children.includes('前置安装接入')).props.onClick();
+  ui.nodes(tree).find(n => n.type === 'button' && n.props['data-dsh-part'] === 'panel-tab' && n.props['data-tab'] === 'setup').props.onClick();
   tree = ui.render(); await ui.flush(); tree = ui.render(); await ui.flush(); tree = ui.render();
+  ui.nodes(tree).find(n => n.type === 'button' && n.props['data-dsh-part'] === 'setup-agent-tab' && n.props['data-agent'] === 'claude').props.onClick();
+  tree = ui.render(); await ui.flush(); tree = ui.render();
 
-  // 左侧导航应包含 5 个独立 Agent（含豆包）
+  // 左侧导航应包含 6 个独立 Agent（含 Grok 与豆包）
   const navAgents = ui.nodes(tree)
     .filter(n => n.props?.['data-dsh-part'] === 'setup-agent-tab')
     .map(n => n.props['data-agent']);
-  assert.deepEqual(navAgents, ['claude', 'codex', 'agy', 'hermes', 'doubao']);
+  assert.deepEqual(navAgents, ['claude', 'codex', 'agy', 'hermes', 'grok', 'doubao']);
 
   // Claude 页应按本机实测默认勾选 claude-notify（支持跨本 Agent 会话）、codex-notify 和 agy-notify，不勾 hermes-notify（未检测到）与 doubao-notify（未登录）
   const checkedSkillNames = () => ui.nodes(tree)
@@ -779,7 +829,7 @@ test('前置安装抽屉：按本机实测自动默认勾选接力 Skill，豆�
   const loginBtns = ui.nodes(tree).filter(n => n.type === 'button' && n.children.includes('登录豆包'));
   assert.equal(loginBtns.length, 1, '豆包页常规态只应在底部操作栏渲染一个「登录豆包」按钮');
   const claudeDistRow = ui.nodes(dist).find(n => n.props?.className === 'setup-dist-row' && ui.nodes(n).some(x => x.children?.includes('Claude Code')));
-  ui.nodes(claudeDistRow).find(n => n.type === 'button' && n.children.includes('一键补装')).props.onClick();
+  ui.nodes(claudeDistRow).find(n => n.type === 'button' && n.children.includes('补装')).props.onClick();
   await ui.flush(); tree = ui.render();
   const installCall = calls.find(c => c.endpoint === 'setup_install' && c.args?.agent === 'claude');
   assert.ok(installCall && installCall.args.optional_skills.includes('doubao-notify'));
@@ -788,4 +838,762 @@ test('前置安装抽屉：按本机实测自动默认勾选接力 Skill，豆�
   ui.nodes(tree).find(n => n.type === 'button' && n.props['data-dsh-part'] === 'setup-agent-tab' && n.props['data-agent'] === 'agy').props.onClick();
   tree = ui.render(); await ui.flush(); tree = ui.render(); await ui.flush(); tree = ui.render();
   assert.deepEqual(checkedSkillNames(), ['claude-notify', 'codex-notify', 'agy-notify', 'doubao-notify']);
+});
+
+test("接力分页按页替换，跳页、刷新、筛选与更改每页条数保留正确的位置", async () => {
+  const calls = [];
+  let indexed = true, fail = false, total = 23;
+  const ui = clientHarness({ async call(_, method, args) {
+    if (!method.endsWith("/relay_records")) return { ok: true, value: method.endsWith("/agents") ? [] : { items: [] } };
+    calls.push(args);
+    if (fail) return { ok: false, error: { message: "加载记录失败" } };
+    const count = args.filter === "warn" ? 2 : total;
+    const start = args.cursor?.updated_at ?? 0;
+    const following = [];
+    for (let i = start + args.limit; i < count; i += args.limit) following.push({ key: "k" + i, updated_at: i });
+    const items = Array.from({ length: Math.min(args.limit, count - start) }, (_, i) => ({
+      id: "message-" + (start + i), kind: "message", source_agent: "dsh", target_agent: "codex",
+      summary: "接力任务 " + (start + i + 1), updated_at: 5000 - start - i,
+      status: args.filter === "warn" ? "failed" : "sent",
+    }));
+    return { ok: true, value: {
+      items, counts: { all: total, warn: 2, sent: total - 2, running: 0, done: 0 },
+      next_cursor: following[0] ?? null,
+      ...(indexed && args.include_page_cursors ? { following_cursors: following } : {}),
+    } };
+  } }, { document: { visibilityState: "visible" } });
+  let tree = ui.render();
+  const settle = async () => { tree = ui.render(); await ui.flush(); tree = ui.render(); };
+  const button = name => ui.nodes(tree).find(n => n.type === "button" && n.children.includes(name));
+  const select = label => ui.nodes(tree).find(n => n.type === "select" && n.props["aria-label"] === label);
+  const rows = () => ui.nodes(tree).filter(n => n.props.className === "row-title").map(n => n.children[0]);
+  const click = async name => { button(name).props.onClick(); await settle(); };
+  await settle();
+  ui.nodes(tree).find(n => n.props["data-tab"] === "relay").props.onClick();
+  await settle();
+  assert.equal(rows().length, 10);
+  assert.equal(button("上一页").props.disabled, true);
+  assert.equal(button("加载更多"), undefined);
+  assert.equal(select("跳转到接力页").children.length, 3);
+  await ui.timers.at(-1)();
+  assert.equal(calls.length, 2);
+  assert.equal(calls.at(-1).cursor, null);
+  select("跳转到接力页").props.onChange({ target: { value: "3" } });
+  await settle();
+  assert.equal(calls.length, 3, "直接跳页只请求一次");
+  assert.deepEqual(rows(), ["接力任务 21", "接力任务 22", "接力任务 23"]);
+  assert.equal(button("下一页").props.disabled, true);
+  await click("上一页");
+  assert.equal(rows()[0], "接力任务 11");
+  await click("刷新");
+  assert.equal(calls.at(-1).cursor.key, "k10");
+  assert.equal(select("跳转到接力页").props.value, 2);
+  fail = true;
+  await click("下一页");
+  assert.equal(rows()[0], "接力任务 11", "请求失败仍显示原页");
+  fail = false;
+  await click("需关注");
+  assert.equal(calls.at(-1).cursor, null);
+  assert.equal(calls.at(-1).filter, "warn");
+  assert.equal(rows().length, 2);
+  await click("全部");
+  await click("下一页");
+  select("每页接力任务数").props.onChange({ target: { value: "20" } });
+  await settle();
+  assert.equal(calls.at(-1).cursor, null);
+  assert.equal(rows().length, 20);
+  await click("下一页");
+  await click("回到最新");
+  assert.equal(rows()[0], "接力任务 1");
+  indexed = false;
+  await click("刷新");
+  assert.equal(select("跳转到接力页"), undefined);
+  await click("下一页");
+  assert.equal(rows().length, 3, "旧服务端仍可前后翻页");
+  total = 20;
+  await click("刷新");
+  assert.equal(rows().length, 20, "尾页清空后回到第一页");
+  assert.equal(button("上一页").props.disabled, true);
+});
+
+test("接力标题隐藏会话编号与 Markdown，保留分组上下文和详情原文", async () => {
+  const base = {
+    kind: "message", source_agent: "agy", target_agent: "codex", status: "sent",
+    source_session_id: "abcdef12-3456-7890-1234-123456789012",
+    source_title: "会话 abcdef12…", target_title: null, cwd: "/workspace/示例项目",
+    updated_at: Date.now(), created_at: Date.now(),
+  };
+  const summary = "## 评审结论 **可进入下一轮**。详细步骤请查看记录。";
+  const items = [
+    { ...base, id: "a", target_session_id: "task-1", trace_id: "trace-title", trace_title: "前端评审任务", summary },
+    { ...base, id: "b", target_session_id: "task-2", trace_id: "trace-title", trace_title: "前端评审任务", target_title: "检查交付清单", summary: "忽略此摘要", status: "rejected" },
+    { ...base, id: "c", source_session_id: null, target_session_id: "123abc45-9234", target_title: "123abc45...", summary: "" },
+    { ...base, id: "d", source_session_id: null, target_session_id: "task-4", target_title: "**结论：先做第一步。** 然后继续", summary: "" },
+  ];
+  const ui = clientHarness({ async call(channel, method) {
+    return { ok: true, value: method.endsWith("/relay_records") ? { items } : method.endsWith("/agents") ? [] : { items: [] } };
+  } });
+  let tree = ui.render(); await ui.flush(); tree = ui.render();
+  ui.nodes(tree).find(node => node.props["data-tab"] === "relay").props.onClick();
+  tree = ui.render(); await ui.flush(); tree = ui.render();
+  ui.nodes(tree).find(node => node.props["data-dsh-part"] === "relay-toggle").props.onClick();
+  tree = ui.render();
+  const titles = ui.nodes(tree).filter(node => node.props.className?.includes("row-title")).map(node => node.children[0]);
+  assert.ok(ui.nodes(tree).some(node => node.children.includes("前端评审任务")));
+  assert.deepEqual(titles, ["前端评审任务", "评审结论：可进入下一轮", "忽略此摘要", "示例项目 · 会话消息", "结论：先做第一步"]);
+  ui.nodes(tree).find(node => node.props["data-dsh-part"] === "relay-branch").props.onClick();
+  tree = ui.render();
+  assert.ok(ui.nodes(tree).some(node => node.children.includes(summary)));
+  assert.ok(ui.nodes(tree).some(node => node.children.includes(base.source_session_id)));
+});
+
+test("同方向同名的不同请求补发起时间，只有一条的任务保留简洁副标题", async () => {
+  const items = ["检查数据", "检查数据", "检查标题"].map((summary, index) => ({
+    id: "m" + index, request_id: "r" + index, summary, source_agent: "unknown", target_agent: "claude",
+    kind: "message", status: "sent", created_at: 1000 * (index + 1), updated_at: 4000 - index,
+  }));
+  const ui = clientHarness({ async call(_, method) {
+    return { ok: true, value: method.endsWith("/relay_records") ? { items } : method.endsWith("/agents") ? [] : { items: [] } };
+  } });
+  ui.render(); await ui.flush();
+  ui.nodes(ui.render()).find(n => n.props["data-tab"] === "relay").props.onClick();
+  ui.render(); await ui.flush();
+  const nodes = ui.nodes(ui.render());
+  const extra = nodes.filter(n => n.props.className === "relay-context").map(n => n.props.title);
+  assert.equal(extra.length, 2);
+  assert.notEqual(extra[0], extra[1]);
+  assert.ok(extra.every(s => s.includes("发起")));
+  assert.ok(nodes.some(n => n.children.includes("来源未知")));
+});
+
+test("接力树在最后一个分支处终止主干，点击下游只展示一份短任务与各阶段事实", async () => {
+  const base = {
+    kind: "message", trace_id: "t", trace_title: "检查多端流程", source_agent: "dsh",
+    source_session_id: "A", target_agent: "codex", status: "sent", delivery_status: "sent",
+    created_at: 100, updated_at: 200,
+  };
+  const items = [
+    { ...base, id: "b", request_id: "r1", target_session_id: "B", summary: "检查界面" },
+    { ...base, id: "c", request_id: "r2", target_agent: "agy", target_session_id: "C", summary: "检查存储" },
+    { ...base, id: "d", request_id: "r3", source_agent: "agy", source_session_id: "C",
+      target_agent: "claude", target_session_id: "D", parent_request_id: "r2", summary: "验证迁移",
+      status: "replied", execution_status: "completed", reply_status: "sent", reply_summary: "验证通过", reply_at: 250 },
+  ];
+  const ui = clientHarness({ async call(_, method) {
+    return { ok: true, value: method.endsWith("/relay_records") ? { items } : method.endsWith("/agents") ? [] : { items: [] } };
+  } });
+  ui.render(); await ui.flush();
+  ui.nodes(ui.render()).find(n => n.props["data-tab"] === "relay").props.onClick();
+  ui.render(); await ui.flush();
+  ui.nodes(ui.render()).find(n => n.props["data-dsh-part"] === "relay-toggle").props.onClick();
+  const rows = ui.nodes(ui.render()).filter(n => n.props["data-dsh-part"] === "relay-branch");
+  assert.deepEqual(rows.map(n => n.props["data-depth"]), [0, 0, 1]);
+  assert.deepEqual(rows.map(row => ui.nodes(row).filter(n => n.props.className === "branch-guide").length), [1, 0, 0]);
+  rows[2].props.onClick();
+  const drawer = ui.nodes(ui.render()).find(n => n.props.title === "接力详情");
+  assert.ok(ui.nodes(drawer).some(n => n.type === "h3" && n.children.includes("验证迁移")));
+  assert.ok(!ui.nodes(drawer).some(n => n.children.includes("任务内容")));
+  const stages = ui.nodes(drawer).find(n => n.props.className === "relay-stages");
+  for (const label of ["投递", "已送达", "执行", "已完成", "回传", "已回传"])
+    assert.ok(ui.nodes(stages).some(n => n.children.includes(label)), label);
+});
+
+test('原生 Conch 设置提供项目外链，清理开关和保留期仅在保存后生效', async () => {
+  const saved = { format: 1, auto_cleanup: true, relay_retention_days: 30, subscription_retention_days: 7 };
+  const writes = [];
+  const ui = clientHarness({ async call(_channel, method, payload) {
+    if (method === 'agent-relay/agent_aliases') return { ok: true, value: { agents: {} } };
+    if (method === 'agent-relay/cleanup_settings') return { ok: true, value: saved };
+    writes.push({ method, payload });
+    return { ok: true, value: { ...saved, ...payload } };
+  } });
+  const render = ui.mountSettings();
+  const links = ui.nodes(render()).filter(n => n.type === 'a');
+  assert.deepEqual(links.map(n => n.props.href), [
+    'https://github.com/4Nz/dsh-conch', 'https://github.com/4Nz/dsh-conch/issues/new',
+  ]);
+  for (const link of links) {
+    assert.equal(link.props.target, '_blank');
+    assert.equal(link.props.rel, 'noopener noreferrer');
+  }
+  await ui.flush();
+  const node = predicate => ui.nodes(render()).find(predicate);
+  const field = label => node(n => n.props['aria-label'] === label);
+  const save = () => node(n => n.children.includes('保存清理设置'));
+  assert.equal(field('自动清理历史').props.role, 'switch');
+  assert.equal(save().props.disabled, true);
+  field('自动清理历史').props.onChange({ target: { checked: false } });
+  assert.equal(save().props.disabled, false);
+  field('自动清理历史').props.onChange({ target: { checked: true } });
+  assert.equal(save().props.disabled, true);
+  field('接力记录保留期').props.onChange({ target: { value: '60' } });
+  field('订阅记录保留期').props.onChange({ target: { value: '14' } });
+  assert.ok(node(n => n.children.some(c => typeof c === 'string' && c.includes('仍按已保存的 7 天'))));
+  assert.equal(writes.length, 0);
+  save().props.onClick();
+  await ui.flush();
+  assert.deepEqual(writes.map(({ method }) => method), ['agent-relay/cleanup_settings_save']);
+  assert.deepEqual({ ...writes[0].payload }, { auto_cleanup: true, relay_retention_days: 60, subscription_retention_days: 14 });
+  assert.equal(save().props.disabled, true);
+});
+
+test('昵称在变更行提示重名，保留内置名称，只有有效改动才能保存', async () => {
+  const { defaultAgentAliasConfig } = await import('../../lib/services/agent-aliases.js');
+  const saves = [];
+  const ui = clientHarness({ async call(_channel, method, payload) {
+    if (method === 'agent-relay/agent_aliases') return { ok: true, value: defaultAgentAliasConfig() };
+    if (method === 'agent-relay/agent_aliases_save') {
+      saves.push(payload);
+      return { ok: true, value: payload };
+    }
+    return { ok: false, error: { message: '未配置' } };
+  } });
+  const render = ui.mountSettings();
+  render(); await ui.flush();
+  const nodes = () => ui.nodes(render());
+  const field = label => nodes().find(n => n.props['aria-label'] === label);
+  const save = () => nodes().find(n => n.children.includes('保存昵称'));
+  const edit = (label, value) => field(label).props.onChange({ target: { value }, nativeEvent: {} });
+  const errors = label => {
+    const row = nodes().find(n => n.props.className === 'alias-editor-row' &&
+      n.children.some(c => c.props?.['aria-label'] === label + ' 主昵称'));
+    return ui.nodes(row).filter(n => n.props.role === 'alert').map(n => n.children[0]);
+  };
+  assert.equal(save().props.disabled, true);
+  edit('DSH 主昵称', '哈基米');
+  assert.deepEqual(errors('DSH'), ['“哈基米”已由 Antigravity 使用']);
+  assert.deepEqual(errors('Antigravity'), []);
+  assert.equal(save().props.disabled, true);
+  edit('DSH 主昵称', ' 大肥鱼 ');
+  assert.deepEqual(errors('DSH'), []);
+  assert.equal(save().props.disabled, true);
+  edit('Codex 主昵称', 'hERmes');
+  assert.deepEqual(errors('Codex'), ['“hERmes”已由 Hermes 使用']);
+  assert.equal(save().props.disabled, true);
+  edit('Codex 主昵称', 'Codex');
+  nodes().find(n => n.props['aria-label']?.startsWith('编辑 DSH 别名')).props.onClick();
+  edit('DSH 别名', 'Antigravity');
+  assert.deepEqual(errors('DSH'), ['“Antigravity”已由 Antigravity 使用']);
+  assert.equal(save().props.disabled, true);
+  edit('DSH 别名', '蓝鲸');
+  assert.equal(save().props.disabled, true);
+  edit('DSH 别名', '泡泡鱼');
+  assert.equal(save().props.disabled, false);
+  edit('Codex 主昵称', '泡泡鱼');
+  assert.equal(errors('DSH').length, 1);
+  assert.equal(errors('Codex').length, 1);
+  assert.equal(save().props.disabled, true);
+  edit('Codex 主昵称', 'Codex');
+  save().props.onClick(); await ui.flush();
+  assert.equal(saves.length, 1);
+  assert.equal(saves[0].agents.dsh.aliases.at(-1), '泡泡鱼');
+  assert.equal(save().props.disabled, true);
+});
+
+test('跨窗口手动清理在弹窗前及确认后都核对保留期，保留本地草稿，不自动重试', async t => {
+  const { mkdtempSync, rmSync } = await import('node:fs');
+  const { tmpdir } = await import('node:os');
+  const { join } = await import('node:path');
+  const { openRelayStore } = await import('../../lib/storage/index.js');
+  const { subscription } = await import('../storage/helpers.js');
+  const { createCleanupSettingsStore } = await import('../../lib/services/cleanup-settings.js');
+  const { createRelayService } = await import('../../lib/services/relay.js');
+  const dataDir = mkdtempSync(join(tmpdir(), 'conch-cleanup-ui-'));
+  const store = openRelayStore({ dataDir });
+  t.after(() => { store.close(); rmSync(dataDir, { recursive: true, force: true }); });
+  const settings = createCleanupSettingsStore(join(dataDir, 'cleanup-settings.json'));
+  const changeDays = days => settings.save({ subscription_retention_days: days });
+  changeDays(14);
+  const time = Date.now() - 10 * 86400000;
+  store.subscriptions.create({ ...subscription('old', 'push'), created_at: time, updated_at: time });
+  const relay = createRelayService({ store, cleanupSettings: settings });
+  const attempts = [], confirmations = [];
+  let confirm = () => false;
+  const ui = clientHarness({ async call(_channel, method, payload) {
+    if (method === 'agent-relay/cleanup_subscriptions') attempts.push(payload.retention_days);
+    return relay.call(method.slice('agent-relay/'.length), payload);
+  } }, { confirm(text) { confirmations.push(text); return confirm(); } });
+  const render = ui.mountSettings();
+  render(); await ui.flush();
+  const nodes = () => ui.nodes(render());
+  const field = label => nodes().find(n => n.props['aria-label'] === label);
+  const clean = async () => {
+    nodes().find(n => n.children.includes('立即清理订阅')).props.onClick();
+    await ui.flush();
+  };
+  field('自动清理历史').props.onChange({ target: { checked: false } });
+  changeDays(7);
+  await clean();
+  assert.equal(confirmations.length, 0);
+  assert.equal(field('订阅记录保留期').props.value, '7');
+  assert.equal(field('自动清理历史').props.checked, false);
+  assert.equal(settings.read().auto_cleanup, true);
+  assert.ok(nodes().some(n => n.props.role === 'alert' && n.children[0].includes('未清理')));
+  await clean(); // 取消
+  assert.match(confirmations[0], /满 7 天/);
+  assert.deepEqual(attempts, []);
+  confirm = () => { changeDays(14); return true; };
+  await clean();
+  assert.deepEqual(attempts, [7]);
+  assert.equal(field('订阅记录保留期').props.value, '14');
+  assert.ok(nodes().some(n => n.props.role === 'alert' && n.children[0].includes('重新确认')));
+  confirm = () => { changeDays(7); return true; };
+  await clean();
+  assert.match(confirmations.at(-1), /满 14 天/);
+  assert.deepEqual(attempts, [7, 14]);
+  assert.equal((await relay.call('cleanup_subscriptions', {})).ok, false);
+  assert.ok(store.subscriptions.get('old'));
+  field('订阅记录保留期').props.onChange({ target: { value: '60' } });
+  confirm = () => true;
+  await clean();
+  assert.match(confirmations.at(-1), /满 7 天/);
+  assert.deepEqual(attempts, [7, 14, 7]);
+  assert.equal(store.subscriptions.get('old'), null);
+  assert.equal(field('订阅记录保留期').props.value, '60');
+});
+
+test('原生设置中清理选项加载失败仍可展开别名，不显示不可用的手动清理操作', async () => {
+  const ui = clientHarness({ async call(_channel, method) {
+    if (method === 'agent-relay/agent_aliases')
+      return { ok: true, value: { agents: { dsh: { display_name: 'DSH', aliases: ['鲸鱼'] } } } };
+    return { ok: false, error: { message: '读取维护设置失败' } };
+  } });
+  const render = ui.mountSettings();
+  render();
+  await ui.flush();
+  const nodes = ui.nodes(render());
+  assert.ok(nodes.some(n => n.props.role === 'alert' && n.children.includes('读取维护设置失败')));
+  assert.ok(!nodes.some(n => n.children.includes('立即清理订阅')));
+  nodes.find(n => n.props.className === 'alias-preview').props.onClick();
+  assert.ok(ui.nodes(render()).some(n => n.props['aria-label'] === 'DSH 别名'));
+});
+
+test('极简三页签面板：展示项目外链，接力页支持 1 拖多树状分组，配置页支持昵称保存', async () => {
+  const calls = [];
+  const aliasSnapshot = {
+    format: 1,
+    file: '/tmp/agent-aliases.json',
+    summary: '大肥鱼 = DSH',
+    conflicts: [],
+    agents: {
+      dsh: { display_name: '大肥鱼', aliases: ['蓝鲸'] },
+      agy: { display_name: '哈基米', aliases: ['反重力'] },
+      claude: { display_name: 'Claude', aliases: ['CC'] },
+      codex: { display_name: 'Codex', aliases: [] },
+      hermes: { display_name: 'Hermes', aliases: [] },
+      grok: { display_name: 'Grok', aliases: ['格罗克'] },
+      doubao: { display_name: '豆包', aliases: [] },
+    },
+  };
+  const relayRecords = [
+    {
+      id: 'job:codex:1',
+      request_id: 'req-codex',
+      kind: 'launch',
+      source_agent: 'agy',
+      source_session_id: 'src-1',
+      source_title: '海螺侧栏与 UI 改版',
+      trace_id: 'parallel-review',
+      trace_title: '海螺 UI 并行评审',
+      target_agent: 'codex',
+      target_session_id: 'codex-1',
+      target_title: '评审海螺 UI 样式',
+      cwd: '/repo',
+      mode: 'desktop',
+      cli_command: 'codex resume codex-1',
+      status: 'running',
+      summary: '评审样式与布局',
+      reply_summary: null,
+      error: null,
+      created_at: Date.now() - 60_000,
+      updated_at: Date.now() - 30_000,
+    },
+    {
+      id: 'msg:claude:1',
+      request_id: 'req-claude',
+      kind: 'message',
+      source_agent: 'agy',
+      source_session_id: 'src-1',
+      source_title: '海螺侧栏与 UI 改版',
+      trace_id: 'parallel-review',
+      trace_title: '海螺 UI 并行评审',
+      target_agent: 'claude',
+      target_session_id: 'claude-1',
+      target_title: '审查前端安全边界',
+      cwd: '/repo',
+      mode: 'channel',
+      cli_command: null,
+      status: 'completed',
+      summary: '检查注入边界',
+      reply_summary: '未发现高危注入风险',
+      error: null,
+      created_at: Date.now() - 120_000,
+      updated_at: Date.now() - 10_000,
+    },
+    {
+      id: 'msg:single:1',
+      request_id: 'req-single',
+      kind: 'message',
+      source_agent: 'claude',
+      source_session_id: 'src-single',
+      source_title: '单路联调',
+      target_agent: 'dsh',
+      target_session_id: 'dsh-1',
+      target_title: '排查 502',
+      cwd: null,
+      mode: 'direct',
+      cli_command: null,
+      status: 'sent',
+      summary: '已定位超时点',
+      reply_summary: null,
+      error: null,
+      created_at: Date.now() - 180_000,
+      updated_at: Date.now() - 150_000,
+    },
+  ];
+  const rpc = {
+    async call(_channel, method, args) {
+      const endpoint = method.split('/').at(-1);
+      calls.push({ endpoint, args });
+      if (endpoint === 'list') return { ok: true, value: { items: [], next_cursor: null } };
+      if (endpoint === 'agents') return { ok: true, value: [] };
+      if (endpoint === 'relay_records') return { ok: true, value: { items: relayRecords } };
+      if (endpoint === 'agent_aliases') return { ok: true, value: aliasSnapshot };
+      if (endpoint === 'agent_aliases_save') {
+        return {
+          ok: true,
+          value: { ...aliasSnapshot, agents: args.agents ?? aliasSnapshot.agents },
+        };
+      }
+      if (endpoint === 'setup_check') return { ok: true, value: { overall: 'ok', items: [], next_steps: [] } };
+      return { ok: true, value: {} };
+    },
+  };
+
+  const ui = clientHarness(rpc);
+  let tree = ui.render(); await ui.flush(); tree = ui.render();
+
+  // 顶栏隐藏重复品牌图标，仅保留主导航和外链按钮
+  assert.equal(ui.nodes(tree).some(n => n.props?.className === 'brand-mark'), false);
+  const star = ui.nodes(tree).find(n => n.type === 'a' && n.props?.['data-dsh-part'] === 'star-link');
+  assert.ok(star, '应渲染外链「点个 star」按钮');
+  assert.equal(star.props.href, 'https://github.com/4Nz/dsh-conch');
+  assert.equal(star.props.target, '_blank');
+  const issue = ui.nodes(tree).find(n => n.type === 'a' && n.props?.['data-dsh-part'] === 'issue-link');
+  assert.ok(issue, '应渲染 GitHub Issue 反馈入口');
+  assert.equal(issue.props.href, 'https://github.com/4Nz/dsh-conch/issues/new');
+  assert.equal(issue.props.target, '_blank');
+
+  // 切换到「接力」Tab：1 拖多按发起会话折叠成 1 组 2 分支，单路显示为 1 条紧凑行
+  ui.nodes(tree).find(n => n.props?.['data-dsh-part'] === 'panel-tab' && n.props['data-tab'] === 'relay').props.onClick();
+  tree = ui.render(); await ui.flush(); tree = ui.render();
+  assert.equal(calls.some(c => c.endpoint === 'relay_records'), true);
+  const groups = ui.nodes(tree).filter(n => n.props?.['data-dsh-part'] === 'relay-group');
+  const singleRows = ui.nodes(tree).filter(n => n.props?.['data-dsh-part'] === 'relay-row');
+  assert.equal(groups.length, 1, '同源 2 路接力应聚合为 1 个树状分组');
+  ui.nodes(tree).find(n => n.props?.['data-dsh-part'] === 'relay-toggle').props.onClick();
+  tree = ui.render();
+  const branches = ui.nodes(tree).filter(n => n.props?.['data-dsh-part'] === 'relay-branch');
+  assert.equal(branches.length, 2, '1 拖多分组内应展示 2 条单行分支');
+  assert.equal(singleRows.length, 1, '单路接力应精简为 1 行');
+  const logos = root => ui.nodes(root).map(node => node.props['data-agent-logo']).filter(Boolean);
+  assert.deepEqual(logos(singleRows[0]), ['claude', 'dsh']);
+
+  // 点击分支打开只读详情抽屉，展示回传摘要
+  const claudeBranch = branches.find(b => ui.nodes(b).some(x => x.children?.includes('审查前端安全边界')));
+  claudeBranch.props.onClick();
+  tree = ui.render();
+  const detailText = ui.nodes(tree).flatMap(n => n.children.filter(c => typeof c === 'string')).join(' ');
+  assert.ok(detailText.includes('未发现高危注入风险'));
+  const detail = ui.nodes(tree).find(node => node.props.title === '接力详情');
+  const direction = ui.nodes(detail).find(node => node.props.className === 'agent-direction');
+  assert.equal(direction.props['aria-label'], 'Antigravity 接力给 Claude');
+  assert.deepEqual(logos(direction), ['agy', 'claude']);
+
+  relayRecords[1] = { ...relayRecords[1], reply_summary: '第二次核对通过' };
+  ui.nodes(tree).find(node => node.children.includes('只读刷新')).props.onClick();
+  await ui.flush(); tree = ui.render();
+  assert.ok(ui.nodes(tree).some(node => node.children.includes('第二次核对通过')));
+  relayRecords.splice(1, 1);
+  ui.nodes(tree).find(node => node.children.includes('只读刷新')).props.onClick();
+  await ui.flush(); tree = ui.render();
+  assert.ok(ui.nodes(tree).some(node => node.children.some(child => typeof child === 'string' && child.includes('打开时的快照'))));
+  ui.nodes(tree).find(node => node.children.includes('关闭')).props.onClick();
+  tree = ui.render();
+  const filterRelay = label => ui.nodes(tree).find(node => node.type === 'button' && node.children.includes(label));
+  filterRelay('有结果').props.onClick();
+  tree = ui.render();
+  assert.equal(filterRelay('有结果').props['aria-pressed'], true);
+  assert.equal(ui.nodes(tree).some(node => node.props['data-dsh-part'] === 'relay-row'), false);
+  filterRelay('已送达').props.onClick();
+  tree = ui.render();
+  assert.equal(ui.nodes(tree).filter(node => node.props['data-dsh-part'] === 'relay-row').length, 1);
+
+  // 切到「配置 -> 昵称与维护」，读取并保存昵称
+  ui.nodes(tree).find(n => n.props?.['data-dsh-part'] === 'panel-tab' && n.props['data-tab'] === 'setup').props.onClick();
+  tree = ui.render(); await ui.flush(); tree = ui.render();
+  assert.equal(
+    ui.nodes(tree).find(n => n.props?.['data-dsh-part'] === 'setup-general-tab').props['aria-pressed'],
+    true,
+    '从主导航进入配置时默认展示 Conch 自身的通用设置',
+  );
+  ui.nodes(tree).find(n => n.props?.['data-dsh-part'] === 'setup-general-tab').props.onClick();
+  tree = ui.render(); await ui.flush(); tree = ui.render();
+  assert.equal(calls.some(c => c.endpoint === 'agent_aliases'), true);
+  const editor = ui.nodes(tree).find(node => node.props.className === 'alias-editor-list');
+  for (const part of ['star-link', 'issue-link'])
+    assert.equal(ui.nodes(tree).filter(n => n.props['data-dsh-part'] === part).length, 1);
+  assert.deepEqual(logos(editor), ['dsh', 'agy', 'claude', 'codex', 'hermes', 'grok', 'doubao']);
+  for (const icon of ui.nodes(editor).filter(node => node.props['data-agent-logo'])) {
+    assert.equal(icon.props['aria-hidden'], true);
+    const graphic = icon.children[0];
+    assert.ok(graphic.type === 'svg' || (graphic.type === 'img' && graphic.props.src.startsWith('data:image/')));
+  }
+  const dshDisplayInput = ui.nodes(tree).find(n => n.type === 'input' && n.props['aria-label'] === 'DSH 主昵称');
+  assert.equal(dshDisplayInput.props.value, '大肥鱼');
+  const preview = () => ui.nodes(tree).find(node => node.props.className === 'alias-preview');
+  preview().props.onClick();
+  tree = ui.render();
+  dshDisplayInput.props.onChange({ target: { value: '大肥鱼Pro' } });
+  tree = ui.render();
+  const aliasField = () => ui.nodes(tree).find(node => node.props['aria-label'] === 'DSH 别名');
+  const saveButton = () => ui.nodes(tree).find(node => node.type === 'button' && node.children.includes('保存昵称'));
+  const typeAlias = (value, isComposing = false) => {
+    aliasField().props.onChange({ target: { value }, nativeEvent: { isComposing } });
+    tree = ui.render();
+  };
+  typeAlias('海浪', true);
+  aliasField().props.onKeyDown({ key: 'Enter', nativeEvent: { isComposing: true } });
+  tree = ui.render();
+  assert.equal(aliasField().props.value, '海浪');
+  typeAlias('海浪，Ocean、ocean,蓝鲸,大肥鱼Pro');
+  assert.equal(aliasField().props.value, '');
+  const extra = Array.from({ length: 17 }, (_, index) => `小鱼${index}`);
+  typeAlias([...extra, '最后一个'].join('、'));
+  assert.equal(saveButton().props.disabled, true);
+  assert.ok(aliasField().props.value.endsWith('最后一个'));
+  assert.equal(ui.nodes(tree).filter(node => node.props.className === 'alias-tag').length, 3);
+  typeAlias('CC');
+  assert.equal(saveButton().props.disabled, true);
+  typeAlias('新别名');
+  assert.equal(saveButton().props.disabled, false);
+  ui.nodes(tree).find(node => node.props['data-tab'] === 'subscriptions').props.onClick();
+  tree = ui.render(); await ui.flush();
+  ui.nodes(tree).find(node => node.props['data-tab'] === 'setup').props.onClick();
+  tree = ui.render(); await ui.flush(); tree = ui.render();
+  assert.equal(aliasField().props.value, '新别名');
+  await ui.nodes(tree).find(n => n.type === 'button' && n.children.includes('保存昵称')).props.onClick();
+  await ui.flush(); tree = ui.render();
+  const saveCall = calls.find(c => c.endpoint === 'agent_aliases_save');
+  assert.ok(saveCall && saveCall.args.agents.dsh.display_name === '大肥鱼Pro');
+  assert.deepEqual([...saveCall.args.agents.dsh.aliases], ['蓝鲸', '海浪', 'Ocean', '新别名']);
+  assert.equal(ui.nodes(preview()).filter(node => node.props.className === 'alias-chip').length, 3);
+  assert.ok(ui.nodes(preview()).some(node => node.children.includes('+1')));
+  preview().props.onClick();
+  tree = ui.render();
+  typeAlias(extra.slice(0, 16).join('、'));
+  assert.equal(aliasField().props.readOnly, true);
+  assert.equal(saveButton().props.disabled, false);
+  assert.ok(ui.nodes(tree).some(node => node.children.includes('20/20')));
+});
+
+test('Grok 前置安装页：展示专属详情文案、未登录不误报安装失败、重复安装幂等且接力页正确识别 Grok', async () => {
+  const calls = [];
+  let loggedIn = false;
+  let installed = false;
+  const catalog = [
+    { name: 'claude-notify', label: '向 Claude 接力', target_agent: 'claude', files: ['SKILL.md', 'send.mjs'], available: true, reason: null },
+    { name: 'grok-notify', label: '向 Grok 接力（无头后台）', target_agent: 'grok', files: ['SKILL.md', 'send.mjs', 'start.mjs', 'directory.mjs'], available: true, reason: null },
+  ];
+  const makeGrokReport = (isInstall) => {
+    const firstInstall = isInstall && !installed;
+    if (isInstall) installed = true;
+    const skillAction = firstInstall ? 'installed' : 'skipped';
+    const items = [
+      { key: 'grok', status: 'ok', action: isInstall ? 'skipped' : undefined, message: 'Grok CLI 1.0.97（无头模式，无需打开会话）' },
+      loggedIn
+        ? { key: 'grok_auth', status: 'ok', action: isInstall ? 'skipped' : undefined, message: '已检测到有效的 ~/.grok/auth.json 登录凭证' }
+        : { key: 'grok_auth', status: 'missing', action: isInstall ? 'none' : undefined, message: '未检测到 ~/.grok/auth.json 或 XAI_API_KEY；请先在终端运行 grok login 完成登录' },
+      { key: 'notification', status: installed ? 'ok' : 'missing', action: isInstall ? skillAction : undefined, message: '通知凭证已就绪' },
+      { key: 'skill', status: installed ? 'ok' : 'missing', action: isInstall ? skillAction : undefined, message: 'dsh-notify 已安装' },
+      { key: 'create-agent-notify', status: installed ? 'ok' : 'missing', action: isInstall ? skillAction : undefined, message: 'create-agent-notify 已安装' },
+      { key: 'grok-notify', status: installed ? 'ok' : 'missing', action: isInstall ? skillAction : undefined, message: 'grok-notify 已安装' },
+    ];
+    return {
+      agent: 'grok',
+      overall: !loggedIn || !installed ? 'needs_action' : firstInstall ? 'changed' : 'ok',
+      version: '1.0.97',
+      items,
+      optional_skills: catalog,
+      installed_optional_skills: installed ? ['grok-notify'] : [],
+      next_steps: loggedIn ? [] : ['Grok 尚未登录：请先在终端运行 grok login（或设置 XAI_API_KEY），完成后即可使用无头续接与新建任务'],
+    };
+  };
+  const makeOverview = () => ({
+    plugin_version: '0.4.4',
+    previous_version: null,
+    upgraded: false,
+    dismissed: true,
+    first_time: false,
+    auto_synced_count: 0,
+    needs_attention: false,
+    show_banner: false,
+    checked_at: Date.now(),
+    agents: [
+      {
+        agent: 'grok',
+        configured: installed,
+        detected: true,
+        overall: loggedIn && installed ? 'ok' : 'needs_action',
+        version: '1.0.97',
+        installed_optional_skills: installed ? ['grok-notify'] : [],
+        outdated: [],
+        missing: loggedIn ? [] : [{ key: 'grok_auth', status: 'missing', message: '未登录' }],
+        conflict: [],
+        updated_items: [],
+        next_steps: [],
+      },
+    ],
+    detected_agents: {
+      grok: { installed: true, reason: 'Grok CLI 1.0.97' },
+    },
+  });
+
+  const rpc = {
+    async call(_c, method, args) {
+      const endpoint = method.split('/').at(-1);
+      calls.push({ endpoint, args });
+      if (endpoint === 'agents') return { ok: true, value: [{ agent: 'grok', capabilities: { listSessions: true, snapshot: true, sendMessage: true, createSession: true } }] };
+      if (endpoint === 'list') return { ok: true, value: { items: [], next_cursor: null } };
+      if (endpoint === 'relay_records') {
+        return {
+          ok: true,
+          value: {
+            items: [
+              { id: 'msg-grok-1', kind: 'message', source_agent: 'dsh', target_agent: 'grok', summary: '让 Grok 排查配置', status: 'sent', updated_at: 2000 },
+            ],
+            counts: { all: 1, warn: 0, sent: 1, running: 0, done: 0 },
+            next_cursor: null,
+          },
+        };
+      }
+      if (endpoint === 'setup_overview') return { ok: true, value: makeOverview() };
+      if (endpoint === 'setup_check') {
+        if (args.agent === 'grok') return { ok: true, value: makeGrokReport(false) };
+        return { ok: true, value: { agent: args.agent, overall: 'ok', version: '1.0.0', items: [], optional_skills: catalog, installed_optional_skills: [], next_steps: [] } };
+      }
+      if (endpoint === 'setup_install') {
+        assert.equal(args.agent, 'grok');
+        return { ok: true, value: makeGrokReport(true) };
+      }
+      return { ok: true, value: {} };
+    },
+  };
+
+  const ui = clientHarness(rpc);
+  const allText = () => ui.nodes(tree).flatMap(n => n.children.filter(c => typeof c === 'string')).join(' ');
+  let tree = ui.render(); await ui.flush(); tree = ui.render();
+
+  // 接力页应显示 Grok 而非「来源未知」
+  ui.nodes(tree).find(n => n.props?.['data-dsh-part'] === 'panel-tab' && n.props['data-tab'] === 'relay').props.onClick();
+  tree = ui.render(); await ui.flush(); tree = ui.render();
+  assert.ok(allText().includes('Grok'));
+  assert.equal(allText().includes('来源未知'), false);
+
+  // 切到配置页 -> Grok 标签
+  ui.nodes(tree).find(n => n.props?.['data-dsh-part'] === 'panel-tab' && n.props['data-tab'] === 'setup').props.onClick();
+  tree = ui.render(); await ui.flush(); tree = ui.render();
+  ui.nodes(tree).find(n => n.props?.['data-dsh-part'] === 'setup-agent-tab' && n.props['data-agent'] === 'grok').props.onClick();
+  tree = ui.render(); await ui.flush(); tree = ui.render(); await ui.flush(); tree = ui.render();
+
+  // 展开安装详情展示 Grok 专属文案，不回落到 Codex 文案，且展示待登录指引
+  assert.ok(allText().includes('为 Grok 一次配好无头接入'));
+  assert.equal(allText().includes('npm install -g @openai/codex'), false);
+  assert.ok(ui.nodes(tree).some(n => n.props?.['data-dsh-part'] === 'grok-login-guide'));
+  assert.ok(allText().includes('grok login'));
+  assert.equal(ui.nodes(tree).some(n => n.props?.role === 'alert'), false);
+
+  // 未登录状态下点击「安装 / 修复」：安装 Skill 成功，提示登录而非报红错
+  ui.nodes(tree).find(n => n.type === 'button' && n.children.includes('安装 / 修复')).props.onClick();
+  await ui.flush(); tree = ui.render(); await ui.flush(); tree = ui.render();
+  assert.equal(ui.nodes(tree).some(n => n.props?.role === 'alert'), false, '未登录不得以 role=alert 误报为安装失败');
+  const statusNode1 = ui.nodes(tree).find(n => n.props?.role === 'status');
+  assert.ok(statusNode1 && statusNode1.children.join('').includes('grok login'));
+  const grokTab = ui.nodes(tree).find(n => n.props?.['data-dsh-part'] === 'setup-agent-tab' && n.props['data-agent'] === 'grok');
+  assert.ok(ui.nodes(grokTab).some(n => n.children.includes('待登录')));
+
+  // 未登录状态下重复点击「安装 / 修复」：幂等提示登录，无红错
+  ui.nodes(tree).find(n => n.type === 'button' && n.children.includes('安装 / 修复')).props.onClick();
+  await ui.flush(); tree = ui.render();
+  assert.equal(ui.nodes(tree).some(n => n.props?.role === 'alert'), false);
+  const statusNode2 = ui.nodes(tree).find(n => n.props?.role === 'status');
+  assert.ok(statusNode2 && statusNode2.children.join('').includes('前置 Skill 与配置已就绪'));
+
+  // 模拟登录后重新检查并再次执行安装：返回已就绪、无改动
+  loggedIn = true;
+  ui.nodes(tree).find(n => n.type === 'button' && n.children.includes('检查安装状态')).props.onClick();
+  await ui.flush(); tree = ui.render();
+  assert.ok(allText().includes('已登录'));
+  assert.equal(ui.nodes(tree).some(n => n.props?.['data-dsh-part'] === 'grok-login-guide'), false);
+  ui.nodes(tree).find(n => n.type === 'button' && n.children.includes('重新检查并修复')).props.onClick();
+  await ui.flush(); tree = ui.render();
+  assert.equal(ui.nodes(tree).some(n => n.props?.role === 'alert'), false);
+  const statusNode3 = ui.nodes(tree).find(n => n.props?.role === 'status');
+  assert.ok(statusNode3 && statusNode3.children.join('').includes('无需改动，所有项已就绪'));
+});
+
+test("接力分组进行中不显示 0/N 已回传，且轮询按运行态退避并在打开抽屉时暂停", async () => {
+  const base = {
+    kind: "launch", trace_id: "trace-run", trace_title: "并行运行中任务", source_agent: "dsh",
+    source_session_id: "S0", created_at: 1000, updated_at: 2000,
+  };
+  let runningMode = true;
+  const ui = clientHarness({ async call(_, method) {
+    if (!method.endsWith("/relay_records")) return { ok: true, value: method.endsWith("/agents") ? [] : { items: [] } };
+    const items = runningMode
+      ? [
+          { ...base, id: "r1", request_id: "req-1", target_agent: "codex", target_session_id: "C1", status: "running", execution_status: "running", summary: "分支一" },
+          { ...base, id: "r2", request_id: "req-2", target_agent: "claude", target_session_id: "C2", status: "running", execution_status: "running", summary: "分支二" },
+        ]
+      : [
+          { ...base, id: "r1", request_id: "req-1", target_agent: "codex", target_session_id: "C1", status: "sent", delivery_status: "sent", summary: "分支一" },
+          { ...base, id: "r2", request_id: "req-2", target_agent: "claude", target_session_id: "C2", status: "sent", delivery_status: "sent", summary: "分支二" },
+        ];
+    return {
+      ok: true,
+      value: {
+        items,
+        counts: runningMode
+          ? { all: 1, running: 1, sent: 0, done: 0, warn: 0 }
+          : { all: 1, running: 0, sent: 1, done: 0, warn: 0 },
+        next_cursor: null,
+      },
+    };
+  } }, { document: { visibilityState: "visible" } });
+
+  let tree = ui.render(); await ui.flush(); tree = ui.render();
+  ui.nodes(tree).find(n => n.props["data-tab"] === "relay").props.onClick();
+  tree = ui.render(); await ui.flush(); tree = ui.render(); await ui.flush(); tree = ui.render();
+  const parentRow = ui.nodes(tree).find(n => n.props["data-dsh-part"] === "relay-parent");
+  const parentText = ui.nodes(parentRow).flatMap(n => n.children.filter(c => typeof c === "string")).join("");
+  assert.ok(parentText.includes("进行中"), `应显示进行中，实际: ${parentText}`);
+  assert.equal(parentText.includes("已回传"), false, "无结果时不得显示 0/2 已回传");
+  assert.equal(ui.timerIntervals.at(-1), 5_000, "存在进行中任务时按 5 秒轮询");
+
+  // 打开接力详情抽屉后不再新增后台轮询定时器
+  const countBeforeDrawer = ui.timers.length;
+  parentRow.props.onClick();
+  tree = ui.render(); await ui.flush(); tree = ui.render();
+  assert.equal(ui.timers.length, countBeforeDrawer, "打开详情抽屉时应暂停自动轮询");
+  // 关闭抽屉并切换到无进行中任务的列表，验证文案与 15 秒退避
+  runningMode = false;
+  ui.nodes(tree).find(n => n.type === "button" && n.children.includes("关闭")).props.onClick();
+  tree = ui.render(); await ui.flush(); tree = ui.render();
+  ui.nodes(tree).find(n => n.type === "button" && n.children.includes("刷新")).props.onClick();
+  tree = ui.render(); await ui.flush(); tree = ui.render(); await ui.flush(); tree = ui.render(); await ui.flush(); tree = ui.render();
+  const sentRow = ui.nodes(tree).find(n => n.props["data-dsh-part"] === "relay-parent");
+  const sentText = ui.nodes(sentRow).flatMap(n => n.children.filter(c => typeof c === "string")).join("");
+  assert.ok(sentText.includes("0/2 有结果"), `已送达但无结果应显示 0/2 有结果，实际: ${sentText}`);
+  assert.equal(sentText.includes("已回传"), false);
+  assert.equal(ui.timerIntervals.at(-1), 15_000, "空闲无进行中任务时退避至 15 秒");
 });

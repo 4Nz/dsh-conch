@@ -12,6 +12,19 @@ import {
   resolveHermesCommand,
   resolveHermesSkillsDir,
 } from "../../adapters/hermes/paths.js";
+import {
+  resolveGrokCommand,
+  resolveGrokSkillsDir,
+} from "../../adapters/grok/paths.js";
+import {
+  resolveDoubaoCliCommand,
+  resolveDoubaoSkillsDir,
+} from "../../adapters/doubao/cli-paths.js";
+import {
+  createDoubaoModeStore,
+  type DoubaoModeConfig,
+  type DoubaoModePatch,
+} from "../../adapters/doubao/config.js";
 import { INSTRUCTIONS } from "../../channel/server.js";
 import { PLUGIN_VERSION } from "../../version.js";
 import { createNpmCodexInstaller } from "../codex-cli-setup.js";
@@ -19,6 +32,12 @@ import { needsElectronRunAsNode, resolveNodeExecutable } from "../node-runtime.j
 import { createAgySetupProvider } from "./agy.js";
 import { createClaudeSetupProvider } from "./claude.js";
 import { createCodexSetupProvider } from "./codex.js";
+import {
+  createDoubaoCliSetupProvider,
+  doubaoCliStatusToAccessView,
+} from "./doubao-cli.js";
+import { createDoubaoCliInstaller } from "./doubao-installer.js";
+import { createGrokSetupProvider } from "./grok.js";
 import { createHermesSetupProvider } from "./hermes.js";
 import { createSetupCommon } from "./common.js";
 import { agySidecarConfigText, aliasesRuleText, ruleText, shellBlock } from "./templates.js";
@@ -32,6 +51,8 @@ import {
   type ItemStatus,
   type ProbeState,
   type SetupAgentOverview,
+  type SetupDoubaoCliLoginResult,
+  type SetupDoubaoCliStatus,
   type SetupDoubaoOverview,
   type SetupItem,
   type SetupOverview,
@@ -51,6 +72,8 @@ export {
   type ItemStatus,
   type ProbeState,
   type SetupAgentOverview,
+  type SetupDoubaoCliLoginResult,
+  type SetupDoubaoCliStatus,
   type SetupDoubaoOverview,
   type SetupItem,
   type SetupOverview,
@@ -71,11 +94,15 @@ export function createSetupService({
   probePowerShell,
   agyRunner,
   hermesRunner,
+  grokRunner,
+  doubaoCliRunner,
+  doubaoModeStore,
+  launchDoubaoCliLogin,
   agyBridge,
   agyBridgeCredentials,
   pushServerStatus,
   doubaoStatus,
-  supportedNotifyAgents = () => ["claude", "codex", "agy", "hermes", "doubao"],
+  supportedNotifyAgents = () => ["claude", "codex", "agy", "hermes", "grok", "doubao"],
   agentAliases,
   homeDir = homedir(),
   env = process.env,
@@ -116,6 +143,15 @@ export function createSetupService({
     platform,
     existsFile,
   });
+  const grokSkills = resolveGrokSkillsDir({
+    env,
+    homeDir,
+    platform,
+    existsFile,
+  });
+  const doubaoSkills = resolveDoubaoSkillsDir({ env, homeDir, platform });
+  const resolvedDoubaoModeStore =
+    doubaoModeStore ?? createDoubaoModeStore(null);
   const relayPort = Number(env.DSH_AGENT_RELAY_PORT ?? 37421);
   // 未注入独立 agy 桥接凭证服务时回退复用 channelCredentials，保持旧单测零配置兼容。
   const bridgeCreds = agyBridgeCredentials ?? channelCredentials;
@@ -145,6 +181,32 @@ export function createSetupService({
       });
       return { command: cmd.command, args: cmd.args };
     });
+  const resolvedGrokRunner =
+    grokRunner ??
+    createResolvedRunner((args) => {
+      const cmd = resolveGrokCommand({
+        cliArgs: args,
+        env,
+        homeDir,
+        platform,
+        nodePath: resolvedNodePath,
+        existsFile,
+      });
+      return { command: cmd.command, args: cmd.args };
+    });
+  const resolvedDoubaoCliRunner =
+    doubaoCliRunner ??
+    createResolvedRunner((args) => {
+      const cmd = resolveDoubaoCliCommand({
+        cliArgs: args,
+        env,
+        homeDir,
+        platform,
+        nodePath: resolvedNodePath,
+        existsFile,
+      });
+      return { command: cmd.command, args: cmd.args };
+    });
 
   const skillTarget: Partial<Record<Agent, string>> = {
     claude: join(claudeDir, "skills", NOTIFICATION_SKILL, "SKILL.md"),
@@ -156,6 +218,8 @@ export function createSetupService({
     ),
     agy: join(agySkills, NOTIFICATION_SKILL, "SKILL.md"),
     hermes: join(hermesSkills, NOTIFICATION_SKILL, "SKILL.md"),
+    grok: join(grokSkills, NOTIFICATION_SKILL, "SKILL.md"),
+    doubao: join(doubaoSkills, NOTIFICATION_SKILL, "SKILL.md"),
   };
 
   const common = createSetupCommon({
@@ -225,7 +289,32 @@ export function createSetupService({
     log,
   });
 
-  function doubaoAuthItem(view: { state: string; message: string }): SetupItem {
+  const grokProvider = createGrokSetupProvider({
+    common,
+    grokRunner: resolvedGrokRunner,
+    homeDir,
+    env,
+    platform,
+    existsFile,
+    log,
+  });
+
+  const doubaoCliProvider = createDoubaoCliSetupProvider({
+    common,
+    doubaoCliRunner: resolvedDoubaoCliRunner,
+    hasCustomRunner: Boolean(doubaoCliRunner),
+    launchLogin: launchDoubaoCliLogin,
+    homeDir,
+    env,
+    platform,
+    existsFile,
+    log,
+  });
+
+  function doubaoAuthItem(
+    view: { state: string; message: string },
+    mode: "web" | "cli" = "web",
+  ): SetupItem {
     if (view.state === "connected") {
       return { key: "doubao_auth", status: "ok", message: view.message };
     }
@@ -248,21 +337,35 @@ export function createSetupService({
     return {
       key: "doubao_auth",
       status: "missing",
-      message: "尚未登录豆包；请切换到左侧「豆包」页签点击「登录豆包」完成扫码或短信登录",
+      message:
+        mode === "cli"
+          ? "豆包（本地 CLI 模式）尚未扫码登录；请切换到左侧「豆包」页签完成 doubao login 扫码登录"
+          : "尚未登录豆包；请切换到左侧「豆包」页签点击「登录豆包」完成扫码或短信登录",
     };
   }
 
-  function finish(
+  async function finish(
     report: SetupReport,
     blocking: boolean,
     selected: string[] = [],
-  ): SetupReport {
-    // 仅在勾选或已安装 doubao-notify 时按需读取豆包登录态，未触达豆包时保持懒加载。
-    if (doubaoStatus && selected.includes("doubao-notify")) {
-      const auth = doubaoStatus();
-      report.doubao_auth = auth;
-      if (!report.items.some((i) => i.key === "doubao_auth")) {
-        report.items.push(doubaoAuthItem(auth));
+  ): Promise<SetupReport> {
+    const mode = resolvedDoubaoModeStore.mode();
+    // 仅在勾选或已安装 doubao-notify 时按需读取当前豆包模式的登录态，未触达豆包时保持懒加载。
+    if (report.agent !== "doubao" && selected.includes("doubao-notify")) {
+      if (mode === "cli") {
+        const cli = await doubaoCliProvider.inspectCliStatus();
+        const auth = doubaoCliStatusToAccessView(cli);
+        report.doubao_cli = cli;
+        report.doubao_auth = auth;
+        if (!report.items.some((i) => i.key === "doubao_auth")) {
+          report.items.push(doubaoAuthItem(auth, "cli"));
+        }
+      } else if (doubaoStatus) {
+        const auth = doubaoStatus();
+        report.doubao_auth = auth;
+        if (!report.items.some((i) => i.key === "doubao_auth")) {
+          report.items.push(doubaoAuthItem(auth, "web"));
+        }
       }
     }
     const changed = report.items.some(
@@ -283,11 +386,14 @@ export function createSetupService({
           : "ok";
     const steps: string[] = [...(report.next_steps ?? [])];
     if (
+      report.agent !== "doubao" &&
       report.doubao_auth &&
       !["saved", "connected"].includes(report.doubao_auth.state)
     ) {
       steps.push(
-        "使用 doubao-notify 需要本机已登录豆包：请切换到左侧「豆包」页签点击「登录豆包」在独立浏览器窗口完成扫码或短信登录",
+        mode === "cli"
+          ? "使用 doubao-notify（本地 CLI 模式）需要本机已安装并扫码登录 doubao CLI：请切换到左侧「豆包」页签查看安装与 doubao login 扫码登录引导"
+          : "使用 doubao-notify 需要本机已登录豆包：请切换到左侧「豆包」页签点击「登录豆包」在独立浏览器窗口完成扫码或短信登录",
       );
     }
     if (report.items.some((i) => i.key === "shell" && i.status === "ok")) {
@@ -341,6 +447,12 @@ export function createSetupService({
   }
 
   let cachedOverview: SetupOverview | null = null;
+  const doubaoInstaller = createDoubaoCliInstaller({
+    homeDir, env, platform, existsFile, nodePath: resolvedNodePath,
+    includeStandardFallbacks: allowStandardNpmFallback,
+    runCli: resolvedDoubaoCliRunner,
+    invalidate: () => { cachedOverview = null; },
+  });
   let startupSyncPromise: Promise<SetupOverview> | null = null;
   const startupUpdatedByAgent = new Map<Agent, string[]>();
 
@@ -388,15 +500,32 @@ export function createSetupService({
     };
   }
 
-  function buildDoubaoOverview(
+  async function buildDoubaoOverview(
     agents: SetupAgentOverview[],
-  ): SetupDoubaoOverview | undefined {
-    if (!doubaoStatus) return undefined;
-    const auth = doubaoStatus();
+  ): Promise<SetupDoubaoOverview | undefined> {
+    const modeConfig = resolvedDoubaoModeStore.read();
+    if (!doubaoStatus && modeConfig.mode !== "cli") return undefined;
     const installedOn = agents
       .filter((a) => a.installed_optional_skills.includes("doubao-notify"))
       .map((a) => a.agent);
+    if (modeConfig.mode === "cli") {
+      const cli = await doubaoCliProvider.inspectCliStatus();
+      const auth = doubaoCliStatusToAccessView(cli);
+      return {
+        mode: "cli",
+        cli_model: modeConfig.cli_model,
+        cli_permission_mode: modeConfig.cli_permission_mode,
+        configured: cli.installed && cli.state === "connected",
+        auth,
+        cli,
+        installed_on: installedOn,
+      };
+    }
+    const auth = doubaoStatus!();
     return {
+      mode: "web",
+      cli_model: modeConfig.cli_model,
+      cli_permission_mode: modeConfig.cli_permission_mode,
       configured: auth.state === "connected" || auth.state === "saved",
       auth,
       installed_on: installedOn,
@@ -415,26 +544,41 @@ export function createSetupService({
       };
     }
     if (doubao) {
-      map.doubao = {
-        installed: doubao.configured,
-        reason:
-          doubao.auth.state === "connected"
-            ? "豆包已连接"
-            : doubao.auth.state === "saved"
-              ? "豆包登录态已保存"
-              : doubao.auth.state === "expired"
-                ? "豆包登录已失效"
-                : "豆包尚未登录",
-      };
+      if (doubao.mode === "cli") {
+        const cli = doubao.cli;
+        map.doubao = {
+          installed: doubao.configured,
+          reason:
+            cli?.state === "connected"
+              ? `豆包 CLI ${cli.version ?? ""} 已登录`.trim()
+              : cli?.state === "not_installed"
+                ? "未安装豆包 CLI"
+                : cli?.state === "expired"
+                  ? "豆包 CLI 登录已失效"
+                  : "豆包 CLI 尚未扫码登录",
+        };
+      } else {
+        map.doubao = {
+          installed: doubao.configured,
+          reason:
+            doubao.auth.state === "connected"
+              ? "豆包已连接"
+              : doubao.auth.state === "saved"
+                ? "豆包登录态已保存"
+                : doubao.auth.state === "expired"
+                  ? "豆包登录已失效"
+                  : "豆包尚未登录",
+        };
+      }
     }
     return map;
   }
 
-  function composeOverview(
+  async function composeOverview(
     agents: SetupAgentOverview[],
     state: SetupVersionState,
-  ): SetupOverview {
-    const doubao = buildDoubaoOverview(agents);
+  ): Promise<SetupOverview> {
+    const doubao = await buildDoubaoOverview(agents);
     const detectedAgents = buildDetectedAgents(agents, doubao);
     const configuredAgents = agents.filter((a) => a.configured);
     const firstTime = configuredAgents.length === 0 && !doubao?.configured;
@@ -477,24 +621,32 @@ export function createSetupService({
     selected: string[] = [],
   ): Promise<SetupReport> {
     if (agent === "doubao") {
-      throw new TypeError(
-        "豆包为单向云端接收方，无需本机客户端安装；请在 Claude/Codex/Antigravity/Hermes 前置安装页勾选 doubao-notify 并点击「登录豆包」即可使用",
-      );
+      if (resolvedDoubaoModeStore.mode() !== "cli") {
+        throw new TypeError(
+          "豆包当前为云端网页模式，无需本机客户端安装；请在「豆包」页签切换为「本地 CLI 模式」或在网页模式中点击「登录豆包」",
+        );
+      }
+      const { report, blocking } = await doubaoCliProvider.check(selected);
+      return await finish(report, blocking, selected);
     }
     if (agent === "codex") {
       const { report, blocking } = await codexProvider.check(selected);
-      return finish(report, blocking, selected);
+      return await finish(report, blocking, selected);
     }
     if (agent === "agy") {
       const { report, blocking } = await agyProvider.check(selected);
-      return finish(report, blocking, selected);
+      return await finish(report, blocking, selected);
     }
     if (agent === "hermes") {
       const { report, blocking } = await hermesProvider.check(selected);
+      return await finish(report, blocking, selected);
+    }
+    if (agent === "grok") {
+      const { report, blocking } = await grokProvider.check(selected);
       return finish(report, blocking, selected);
     }
     const { report, blocking } = await claudeProvider.check(selected);
-    return finish(report, blocking, selected);
+    return await finish(report, blocking, selected);
   }
 
   async function installBase(
@@ -502,24 +654,32 @@ export function createSetupService({
     selected: string[],
   ): Promise<SetupReport> {
     if (agent === "doubao") {
-      throw new TypeError(
-        "豆包为单向云端接收方，无需本机客户端安装；请在 Claude/Codex/Antigravity/Hermes 前置安装页勾选 doubao-notify 并点击「登录豆包」即可使用",
-      );
+      if (resolvedDoubaoModeStore.mode() !== "cli") {
+        throw new TypeError(
+          "豆包当前为云端网页模式，无需本机客户端安装；请在「豆包」页签切换为「本地 CLI 模式」或在网页模式中点击「登录豆包」",
+        );
+      }
+      const { report, blocking } = await doubaoCliProvider.install(selected);
+      return await finish(report, blocking, selected);
     }
     if (agent === "codex") {
       const { report, blocking } = await codexProvider.install(selected);
-      return finish(report, blocking, selected);
+      return await finish(report, blocking, selected);
     }
     if (agent === "agy") {
       const { report, blocking } = await agyProvider.install(selected);
-      return finish(report, blocking, selected);
+      return await finish(report, blocking, selected);
     }
     if (agent === "hermes") {
       const { report, blocking } = await hermesProvider.install(selected);
+      return await finish(report, blocking, selected);
+    }
+    if (agent === "grok") {
+      const { report, blocking } = await grokProvider.install(selected);
       return finish(report, blocking, selected);
     }
     const { report, blocking } = await claudeProvider.install(selected);
-    return finish(report, blocking, selected);
+    return await finish(report, blocking, selected);
   }
 
   // 安全自动同步：仅修复已接入 Agent 中 status === "outdated" 的插件自有配置/Skill，
@@ -573,7 +733,7 @@ export function createSetupService({
         toAgentOverview(report, startupUpdatedByAgent.get(agent) ?? []),
       );
     }
-    const overview = composeOverview(agents, state);
+    const overview = await composeOverview(agents, state);
     cachedOverview = overview;
     return overview;
   }
@@ -620,7 +780,7 @@ export function createSetupService({
           `写入前置安装状态失败：${error instanceof Error ? error.message : String(error)}`,
         );
       }
-      const overview = composeOverview(agents, nextState);
+      const overview = await composeOverview(agents, nextState);
       cachedOverview = overview;
       return overview;
     })();
@@ -661,7 +821,7 @@ export function createSetupService({
     } catch {
       /* 忽略状态文件写入异常 */
     }
-    const overview = composeOverview(agents, nextState);
+    const overview = await composeOverview(agents, nextState);
     cachedOverview = overview;
     return overview;
   }
@@ -679,7 +839,7 @@ export function createSetupService({
       /* 忽略状态文件写入异常 */
     }
     if (cachedOverview) {
-      cachedOverview = composeOverview(cachedOverview.agents, nextState);
+      cachedOverview = await composeOverview(cachedOverview.agents, nextState);
       return cachedOverview;
     }
     return inspectOverview();
@@ -699,9 +859,10 @@ export function createSetupService({
           codex: "Codex",
           agy: "Antigravity",
           hermes: "Hermes",
+          grok: "Grok",
         } as Record<string, string>)[agent] ?? agent;
       throw new TypeError(
-        `${name} 前置安装未完成，请先在「前置安装接入」页完成安装：${missing}`,
+        `${name} 前置安装未完成，请先在「Conch 海螺 → 配置」完成安装：${missing}`,
       );
     }
   }
@@ -747,6 +908,23 @@ export function createSetupService({
     probeStart: () => claudeProvider.probeStart(),
     probeStatus: () => claudeProvider.probeStatus(),
     syncClaudeAliases: () => claudeProvider.syncAliases(),
+    doubaoMode(): DoubaoModeConfig {
+      return resolvedDoubaoModeStore.read();
+    },
+    setDoubaoMode(patch: DoubaoModePatch): DoubaoModeConfig {
+      if (patch.mode === "web" && doubaoInstaller.running())
+        throw new Error("豆包 CLI 正在安装，请稍后切换接入方式。");
+      const updated = resolvedDoubaoModeStore.write(patch);
+      cachedOverview = null;
+      return updated;
+    },
+    startDoubaoCliInstall() {
+      if (resolvedDoubaoModeStore.mode() !== "cli")
+        throw new Error("请先切换到本地 CLI 模式。");
+      return doubaoInstaller.start();
+    },
+    doubaoCliInstallStatus: doubaoInstaller.status,
+    launchDoubaoCliLogin: () => doubaoCliProvider.launchCliLogin(),
     requireReady,
     // 供页面展示的规则与说明。
     instructions: INSTRUCTIONS,

@@ -1,4 +1,5 @@
 import { createElement as h } from "react";
+import { agentMark, panelIcon } from "./panel-icons.js";
 import { Drawer, fieldInput, fieldSelect } from "./drawer.js";
 import {
   agentName,
@@ -8,6 +9,7 @@ import {
   expiryText,
   formatStart,
   frequencyText,
+  hasFrequency,
   label,
   planningText,
   typeLabel,
@@ -23,6 +25,7 @@ export function renderCreateDrawer(ctx: {
   targets: any[];
   candidateLoading: boolean;
   candidateError: string;
+  doubaoCliEnabled?: boolean;
   busy: boolean;
   onClose: () => void;
   onSubmit: (event: Event) => void;
@@ -43,6 +46,7 @@ export function renderCreateDrawer(ctx: {
     targets,
     candidateLoading,
     candidateError,
+    doubaoCliEnabled = false,
     busy,
     onClose,
     onSubmit,
@@ -65,7 +69,15 @@ export function renderCreateDrawer(ctx: {
         ["codex", "Codex"],
         ["agy", "Antigravity"],
         ["hermes", "Hermes"],
+        ["grok", "Grok"],
+        ...(doubaoCliEnabled ? ([["doubao", "豆包 (CLI)"]] as [string, string][]) : []),
       ]),
+      agent === "doubao" &&
+        h(
+          "div",
+          { className: "notice muted small" },
+          "选择豆包本地 CLI 发现的跨端会话进行订阅。订阅通过 doubao --export 构造合成游标轮询历史，不接管原会话。",
+        ),
       agent === "codex" &&
         h(
           "div",
@@ -83,6 +95,12 @@ export function renderCreateDrawer(ctx: {
           "div",
           { className: "notice muted small" },
           "选择已有的 Hermes 会话进行订阅。订阅只读 state.db，不接管原会话；发送消息直接经无头 hermes CLI 续接，无需打开桌面端或终端会话。",
+        ),
+      agent === "grok" &&
+        h(
+          "div",
+          { className: "notice muted small" },
+          "选择已有的 Grok 会话进行订阅。订阅只读本地会话记录，不接管原会话；发送消息经无头 grok -p 续接，若该会话正被活跃 TUI 进程持有会自动拦截防冲突。",
         ),
       fieldSelect(
         "外部会话",
@@ -186,9 +204,10 @@ export function renderEventSection(
     onLoadMore,
     onReadBatch,
   } = ctx;
+  const eventList = Array.isArray(events) ? events : [];
   return h(
     "section",
-    { "aria-label": "事件与批次" },
+    { "aria-label": "事件与批次", className: "event-section" },
     h("h2", null, "事件与批次"),
     h(
       "p",
@@ -196,10 +215,10 @@ export function renderEventSection(
       "忙时事件排队合批；已送达仍需 DSH 判断。未知投递先核对，不盲目重发。",
     ),
     eventsError && h("p", { role: "alert", className: "error" }, eventsError),
-    ...events.map((event) =>
+    ...eventList.map((event) =>
       h(
         "article",
-        { key: event.id, className: "notice small" },
+        { key: event.id, className: "event-row small" },
         h(
           "p",
           null,
@@ -225,7 +244,7 @@ export function renderEventSection(
       ),
     ),
     eventsLoading && h("p", null, "正在读取事件…"),
-    !eventsLoading && !events.length && !eventsError && h("p", { className: "muted" }, "暂无事件"),
+    !eventsLoading && !eventList.length && !eventsError && h("p", { className: "muted" }, "暂无事件"),
     eventNext !== null &&
       h(
         "button",
@@ -302,29 +321,23 @@ export function renderDetailDrawer(
     { title: "订阅详情", onClose },
     h(
       "div",
-      null,
-      h("h2", null, sub.external_session_title ?? sub.external_session_id),
-      h(
-        "p",
-        { className: "muted small" },
-        `${typeLabel(sub.type)} · ${agentName(sub.agent)}`,
+      { className: "detail-intro" },
+      h("h3", null, sub.external_session_title || sub.external_session_id),
+      h("div", { className: "row small" },
+        agentMark(sub.agent), agentName(sub.agent),
+        h("span", { className: "setup-pill idle" }, typeLabel(sub.type)),
+        h("span", { className: `setup-pill ${sub.status === "active" ? "ok" : sub.status === "paused" ? "warn" : "idle"}` }, label(sub.status)),
+        sub.type === "poll" && hasFrequency(sub) && h("span", { className: "setup-pill idle" }, frequencyText(sub)),
       ),
+      sub.end_reason && h("span", { className: "muted small" }, label(sub.end_reason)),
     ),
     h(
       "dl",
       { className: "detail" },
       ...[
-        ["订阅 ID", sub.id],
-        ["外部会话 ID", sub.external_session_id],
-        ["工作目录", sub.external_cwd ?? "—"],
-        ["Agent / 类型", `${agentName(sub.agent)} / ${typeLabel(sub.type)}`],
-        [
-          "订阅状态",
-          `${label(sub.status)}${sub.end_reason ? ` · ${label(sub.end_reason)}` : ""}`,
-        ],
         ["关注主题", sub.topic ?? "定期汇报新的进展或回复"],
         ["DSH 调度状态", planningText(sub)],
-        ["实际检查频率", frequencyText(sub)],
+        ...(sub.type === "push" || !hasFrequency(sub) ? [["实际检查频率", frequencyText(sub)]] : []),
         ["Agent 消息接收", sub.muted ? "已暂停，事件保留" : "接收中"],
         ["开始时间", formatStart(sub.created_at)],
         [
@@ -333,9 +346,17 @@ export function renderDetailDrawer(
         ],
         ["最近检查", checkText(sub)],
         ["会话消息", deliveryText(sub)],
-        ["接收会话", sub.dsh_session_id ?? "—"],
         ...(sub.notification ? [["旧通知摘要", sub.notification.summary ?? "—"]] : []),
       ].flatMap(([k, v]) => [h("dt", { key: `${k}-k` }, k), h("dd", { key: k }, v)]),
+    ),
+    h("details", { className: "detail-ids" },
+      h("summary", null, panelIcon("next"), "会话标识与工作目录"),
+      h("dl", { className: "detail" },
+        h("dt", null, "订阅 ID"), h("dd", null, sub.id),
+        h("dt", null, "外部会话 ID"), h("dd", null, sub.external_session_id),
+        h("dt", null, "工作目录"), h("dd", null, sub.external_cwd ?? "—"),
+        h("dt", null, "接收会话"), h("dd", null, sub.dsh_session_id ?? "—"),
+      ),
     ),
     h(
       "div",
@@ -361,7 +382,10 @@ export function renderDetailDrawer(
       sub.status !== "ended" &&
         h("button", { disabled: busy, onClick: () => onOpenEdit(sub) }, "修改配置"),
     ),
-    (sub.agent === "codex" || sub.agent === "agy" || sub.agent === "hermes") &&
+    (sub.agent === "codex" ||
+      sub.agent === "agy" ||
+      sub.agent === "hermes" ||
+      sub.agent === "grok") &&
       !canSend &&
       h(
         "p",
@@ -396,13 +420,18 @@ export function renderDetailDrawer(
       !sub.schedule_task_id &&
       h("p", { className: "warn" }, "已选频率，宿主提醒尚未就绪，等待对账。"),
     eventSection,
-    (sub.agent === "codex" || sub.agent === "agy" || sub.agent === "hermes") &&
+    (sub.agent === "codex" ||
+      sub.agent === "agy" ||
+      sub.agent === "hermes" ||
+      sub.agent === "grok") &&
       h(
         "p",
         { className: "notice muted" },
         sub.agent === "hermes"
           ? "Hermes 订阅与查阅只读 state.db；发送消息直接通过无头 hermes CLI 续接，不要求打开会话，历史读取状态未知不代表任务完成。"
-          : "订阅和查阅不要求会话可发送；发送能力以当前连接与会话检查结果为准，实时状态未知不代表任务完成。",
+          : sub.agent === "grok"
+            ? "Grok 订阅与查阅只读本地会话记录；发送消息通过无头 grok -p 续接（保留本机权限策略，活跃 TUI 持有时自动保护），历史读取状态未知不代表任务完成。"
+            : "订阅和查阅不要求会话可发送；发送能力以当前连接与会话检查结果为准，实时状态未知不代表任务完成。",
       ),
     h("footer", null, controls),
   );
@@ -462,7 +491,10 @@ export function renderEditDrawer(
     ),
     fieldInput("连续失败阈值", failures, onChangeFailures, { min: 1, max: 100 }),
     error && h("p", { role: "alert", className: "error" }, error),
-    h("button", { disabled: busy, onClick: () => onSave(sub) }, "保存"),
+    h("footer", null,
+      h("button", { disabled: busy, onClick: onClose }, "取消"),
+      h("button", { className: "primary", disabled: busy, onClick: () => onSave(sub) }, "保存"),
+    ),
   );
 }
 
@@ -509,10 +541,9 @@ export function renderSendDrawer(
       "较长内容请先汇总；调研报告可保存为接收方可访问的文档，发送摘要与路径，不建议分段发送。",
     ),
     error && h("p", { role: "alert", className: "error" }, error),
-    h(
-      "button",
-      { disabled: busy || !message.trim() || !canSend, onClick: () => onSend(sub) },
-      "确认目标并发送",
+    h("footer", null,
+      h("button", { disabled: busy, onClick: onClose }, "取消"),
+      h("button", { className: "primary", disabled: busy || !message.trim() || !canSend, onClick: () => onSend(sub) }, "确认目标并发送"),
     ),
   );
 }
@@ -547,13 +578,11 @@ export function renderConflictDrawer(
         ? "原关注仍已暂停；同主题订阅不会自动恢复定时检查。选择继续关注会恢复原关注并恢复接收 Agent 消息，截止时间保持不变。"
         : "同一外部会话只能有一个有效关注。继续将保留原主题和接收会话；停止重新来会结束原关注后创建新关注期。",
     ),
-    h(
-      "button",
-      { disabled: busy, onClick: onContinue },
-      conflict.paused ? "继续关注" : "继续原关注",
+    h("footer", null,
+      conflict.paused
+        ? h("button", { disabled: busy, onClick: onClose }, "保持暂停")
+        : h("button", { className: "danger-btn", disabled: busy, onClick: onRestart }, "停止重新来"),
+      h("button", { className: "primary", disabled: busy, onClick: onContinue }, conflict.paused ? "继续关注" : "继续原关注"),
     ),
-    conflict.paused
-      ? h("button", { disabled: busy, onClick: onClose }, "保持暂停")
-      : h("button", { disabled: busy, onClick: onRestart }, "停止重新来"),
   );
 }

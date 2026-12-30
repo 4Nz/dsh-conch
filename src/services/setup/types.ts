@@ -6,6 +6,11 @@ import type { CodexInstaller, Ps1Probe } from "../codex-cli-setup.js";
 import type { Agent } from "../../storage/types.js";
 import type { ClaudeRunner } from "../../adapters/claude/runner.js";
 import type {
+  DoubaoCliPermissionMode,
+  DoubaoMode,
+  DoubaoModeStore,
+} from "../../adapters/doubao/config.js";
+import type {
   ChannelCredentialService,
   NotificationCredentialService,
 } from "../credentials.js";
@@ -28,7 +33,7 @@ export const CREATOR_FILES = [
   "scripts/register.mjs",
 ];
 
-export const ALL_AGENTS: readonly Agent[] = ["claude", "codex", "agy", "hermes"];
+export const ALL_AGENTS: readonly Agent[] = ["claude", "codex", "agy", "hermes", "grok"];
 
 export const CONFIGURED_ITEM_KEYS = new Set([
   "skill",
@@ -57,6 +62,25 @@ export interface SetupItem {
   backup?: string;
 }
 
+export interface SetupDoubaoCliStatus {
+  installed: boolean;
+  version: string | null;
+  command: string | null;
+  state: "not_installed" | "signed_out" | "expired" | "connected" | "unavailable";
+  user_id: string | null;
+  device_id: string | null;
+  message: string;
+  install_command: string;
+  login_command: string;
+  skills_dir: string;
+}
+
+export interface SetupDoubaoCliLoginResult {
+  launched: boolean;
+  command: string;
+  message: string;
+}
+
 export interface SetupReport {
   agent: Agent;
   overall: "ok" | "changed" | "needs_action" | "unavailable";
@@ -64,6 +88,7 @@ export interface SetupReport {
   items: SetupItem[];
   agy_sandbox?: AgySandboxItem;
   doubao_auth?: DoubaoAccessView;
+  doubao_cli?: SetupDoubaoCliStatus;
   optional_skills?: NotifySkillEntry[];
   installed_optional_skills?: string[];
   sessions?: { online: number; need_restart: string[] };
@@ -86,8 +111,12 @@ export interface SetupAgentOverview {
 }
 
 export interface SetupDoubaoOverview {
+  mode: DoubaoMode;
+  cli_model: string | null;
+  cli_permission_mode: DoubaoCliPermissionMode;
   configured: boolean;
   auth: DoubaoAccessView;
+  cli?: SetupDoubaoCliStatus;
   installed_on: Agent[];
 }
 
@@ -138,6 +167,10 @@ export interface SetupServiceOptions {
   probePowerShell?: Ps1Probe;
   agyRunner?: ClaudeRunner;
   hermesRunner?: ClaudeRunner;
+  grokRunner?: ClaudeRunner;
+  doubaoCliRunner?: ClaudeRunner;
+  doubaoModeStore?: DoubaoModeStore;
+  launchDoubaoCliLogin?: () => Promise<SetupDoubaoCliLoginResult>;
   agyBridge?: Pick<AgyBridgeService, "registrations">;
   agyBridgeCredentials?: Pick<ChannelCredentialService, "reset" | "verify">;
   pushServerStatus?: () => {

@@ -1,4 +1,5 @@
 import { createElement as h, useEffect, useRef } from "react";
+import { panelIcon } from "./panel-icons.js";
 
 // 抽屉统一支持 Escape、焦点圈定与关闭后焦点恢复。
 export function Drawer({
@@ -18,9 +19,9 @@ export function Drawer({
     const focusable = () =>
       Array.from(
         root.querySelectorAll<HTMLElement>(
-          'button:not(:disabled),input,select,textarea,[tabindex="0"]',
+          'button:not(:disabled),input:not(:disabled),select:not(:disabled),textarea:not(:disabled),summary,[tabindex="0"]',
         ),
-      );
+      ).filter((element) => element.getClientRects().length > 0);
     focusable()[0]?.focus();
     const keydown = (e: KeyboardEvent) => {
       if (e.key === "Escape") {
@@ -67,7 +68,7 @@ export function Drawer({
         "div",
         { className: "row between drawer-head" },
         h("div", { className: "row" }, h("h2", null, title), headerExtra ?? null),
-        h("button", { onClick: onClose, "aria-label": "关闭" }, "关闭"),
+      h("button", { type: "button", className: "btn-subtle close-btn", onClick: onClose, "aria-label": "关闭" }, panelIcon("close", 18)),
       ),
       children,
     ),

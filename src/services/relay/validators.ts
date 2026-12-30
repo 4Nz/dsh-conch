@@ -1,4 +1,4 @@
-import { createHash } from "node:crypto";
+import { relayMessageKey } from "../../storage/relay-source.js";
 import type { AdapterRegistry } from "../../adapters/registry.js";
 import type { Agent } from "../../storage/index.js";
 import {
@@ -10,7 +10,7 @@ import {
 export const UUID_ID =
   /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
-const BUILTIN_AGENTS = new Set<string>(["claude", "codex", "agy", "hermes", "doubao"]);
+const BUILTIN_AGENTS = new Set<string>(["claude", "codex", "agy", "hermes", "grok", "doubao"]);
 
 export function object(value: unknown): Record<string, unknown> {
   if (!value || typeof value !== "object" || Array.isArray(value))
@@ -25,7 +25,7 @@ export function text(value: unknown, name: string, max = 500): string {
 }
 
 export function externalMessageId(requestId: unknown): string {
-  return `external:${createHash("sha256").update(text(requestId, "request_id")).digest("hex")}`;
+  return relayMessageKey(text(requestId, "request_id"));
 }
 
 export function messageContent(value: unknown): string {
@@ -84,7 +84,7 @@ export function parseAgent(
   const supported =
     typeof adapters?.ids === "function" && adapters.ids().length > 0
       ? adapters.ids().join("、")
-      : "claude、codex、agy、hermes 或 doubao";
+      : "claude、codex、agy、hermes、grok 或 doubao";
   throw new TypeError(`Agent 必须为 ${supported}`);
 }
 

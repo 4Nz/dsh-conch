@@ -1,5 +1,20 @@
 # 变更记录
 
+## Unreleased
+
+- **Conch 海螺界面重塑、接力历史与 SQLite v14 迁移**：
+  - **升级与回滚注意（SQLite v14 迁移）**：追加 v14 迁移在 `relay_message` 表新增 `request_id`、`source_agent`、`source_session_id`、`trace_id`、`trace_title`、`parent_request_id` 字段及索引，并在事务内安全回填可核实的 `[接力来源]` 记录，完整保留原消息、订阅与队列数据。旧版插件无法打开 v14 数据库；升级前请停止宿主并离线备份 `$DSH_HOME/agent-relay` 与宿主状态，如需回滚至 v13 及以下版本，须先停止宿主并配套恢复旧版插件及同一时点的 v13 快照。
+  - 将面板重塑为「Conch 海螺」三页签布局（订阅、接力、配置），新增按任务组聚合的接力历史、多级树状分支、可编辑 Agent 昵称与历史清理设置（`cleanup-settings.json`，损坏或读取异常时按失败关闭自动停用定时清理并记 warn 日志）。
+  - 为接力后台任务新增 Desktop 进度自动刷新与超时陈旧判定，并在保留策略中增加 7 天陈旧未决宽限期出口，防止陈旧 `running`/`unknown`/`queued` 或损坏任务目录永久固定整组 trace。
+
+## 0.4.4 - 2026-12-28
+
+- **DSH `0.4.x`（含桌面端 `0.4.0-rc.1`）兼容适配**：
+  - 将 `engines.dsh` 放宽至 `>=0.2.0 <0.5.0`，同步扩展 `peerDependencies` 中 `@deepseek-ai/dsh-home-paths` 与 `@deepseek-ai/dsh-tools` 的版本范围至覆盖 `<0.5.0` 并包含 `^0.4.0-rc.1`，消除 DSH `0.4.0-rc.1` 下的 `pnpm` peer 告警并兼容未来 `0.4.0` 正式版及 `0.4.x` 系列。
+  - 开发依赖同步更新至 `@deepseek-ai/dsh-home-paths@0.4.0-rc.1`、`@deepseek-ai/dsh-tools@0.4.0-rc.1` 与 `@deepseek-ai/cordis@^4.3.0`。
+  - 清理 `package.json` 的 `dsh.client.inject` 中已不再使用的冗余声明 `@deepseek-ai/dsh-client-ui-settings`。
+  - 同步更新中英文 README、发布与升级说明及发布校验回归测试。
+
 ## 0.4.3 - 2026-12-22
 
 - **主动只读进度查询、滞留诊断与 `--progress --wait` 轮询（合入 #58）**：

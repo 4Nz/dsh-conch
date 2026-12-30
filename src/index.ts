@@ -9,15 +9,22 @@ import { resolveDshHome } from "@deepseek-ai/dsh-home-paths";
 import { openRelayStore } from "./storage/index.js";
 import { registerTools } from "./tools.js";
 import { startHistoryCleanup } from "./services/cleanup.js";
+import { createCleanupSettingsStore } from "./services/cleanup-settings.js";
 
 import { createAdapterRegistry } from "./adapters/registry.js";
 import { createClaudeAdapter, createClaudeSessionWatcher } from "./adapters/claude/index.js";
 import { createCodexAdapter } from "./adapters/codex/index.js";
 import { createAgyAdapter } from "./adapters/agy/index.js";
-import { createDoubaoAdapter } from "./adapters/doubao/index.js";
+import {
+  createDoubaoAdapter,
+  createDoubaoModeStore,
+  resolveDoubaoCliCommand,
+} from "./adapters/doubao/index.js";
 import { resolveAgyCommand } from "./adapters/agy/paths.js";
 import { createHermesAdapter } from "./adapters/hermes/index.js";
 import { resolveHermesCommand } from "./adapters/hermes/paths.js";
+import { createGrokAdapter } from "./adapters/grok/index.js";
+import { resolveGrokCommand } from "./adapters/grok/paths.js";
 import { createAgyBridgeService } from "./services/agy-bridge.js";
 import { createAgyBridgeRoutes } from "./services/agy-bridge-http.js";
 import { createDshScheduler } from "./services/scheduler.js";
@@ -236,6 +243,18 @@ function startFullRuntime(
 ): { relay: RelayService; stop: () => Promise<void> } {
   const relayDir = join(dataDir, "conversations");
   const agentAliases = createAgentAliasStore(join(dataDir, "agent-aliases.json"));
+  const cleanupSettings = createCleanupSettingsStore(
+    join(dataDir, "cleanup-settings.json"),
+    {
+      onWarn: (message, error) =>
+        ctx.logger.warn("[agent-relay] %s%s", message, error ? `: ${error}` : ""),
+    },
+  );
+  try {
+    cleanupSettings.ensure();
+  } catch (error) {
+    ctx.logger.warn("[agent-relay] cleanup settings init failed: %s", error);
+  }
   try {
     agentAliases.ensure();
     const initialAliases = agentAliases.read();
@@ -281,6 +300,17 @@ function startFullRuntime(
     const resolved = resolveHermesCommand({ cliArgs: args });
     return { command: resolved.command, args: resolved.args };
   });
+  const grokRunner = createResolvedRunner((args) => {
+    const resolved = resolveGrokCommand({ cliArgs: args });
+    return { command: resolved.command, args: resolved.args };
+  });
+  const doubaoCliRunner = createResolvedRunner((args) => {
+    const resolved = resolveDoubaoCliCommand({ cliArgs: args });
+    return { command: resolved.command, args: resolved.args };
+  });
+  const doubaoModeStore = createDoubaoModeStore(
+    join(dataDir, "doubao-mode.json"),
+  );
   const listClaudeAgents = createClaudeAgentList(claudeRunner);
   let claudeAdapter!: ReturnType<typeof createClaudeAdapter>;
   const channel = createClaudeChannelService({
@@ -300,18 +330,22 @@ function startFullRuntime(
   claudeAdapter = createClaudeAdapter({ channel, listAgents: listClaudeAgents });
   const agy = createAgyAdapter({ bridge: agyBridge, runner: agyRunner });
   const hermes = createHermesAdapter({ runner: hermesRunner });
+  const grok = createGrokAdapter({ runner: grokRunner });
   let teamBootstrap!: ReturnType<typeof createTeamRelayBootstrap>;
   const doubaoAdapter = createDoubaoAdapter({
     sessions: store.doubaoSessions,
     transport: {
       chat: (input) => teamBootstrap.doubaoTransport.chat(input),
     },
+    modeStore: doubaoModeStore,
+    cliRunner: doubaoCliRunner,
   });
   const adapters = createAdapterRegistry([
     claudeAdapter,
     codex,
     agy,
     hermes,
+    grok,
     doubaoAdapter,
   ]);
   teamBootstrap = createTeamRelayBootstrap({
@@ -320,6 +354,8 @@ function startFullRuntime(
     adapters,
     codex,
     claudeRunner,
+    doubaoModeStore,
+    doubaoCliRunner,
   });
   const { teamRelay, dispatcher: teamDispatcher } = teamBootstrap;
   ctx.provide("teamRelayRuntime", { config: teamRelay, dispatcher: teamDispatcher });
@@ -350,6 +386,9 @@ function startFullRuntime(
     },
     agyRunner,
     hermesRunner,
+    grokRunner,
+    doubaoCliRunner,
+    doubaoModeStore,
     agyBridge,
     agyBridgeCredentials,
     pushServerStatus: () => getPushStatus(),
@@ -416,6 +455,9 @@ function startFullRuntime(
     injectSystemNotice: (id, text) => dshDelivery.injectNotice(id, text),
     onQueued: () => channel.tick(),
     setup,
+    cleanupSettings,
+    doubaoMode: () => doubaoModeStore.mode(),
+    dataDir,
   });
   const operations = new Set<Promise<unknown>>();
   bridge.recover();
@@ -537,6 +579,14 @@ function startFullRuntime(
     stopCleanup = startHistoryCleanup({
       store,
       dataDir,
+      settings: () => cleanupSettings.read(),
+      onStaleExpired: (summary) =>
+        ctx.logger.warn(
+          "[agent-relay] reclaimed stale non-terminal relay records: jobs=%d messages=%d notices=%d",
+          summary.jobs,
+          summary.messages,
+          summary.notices,
+        ),
       onError: (error) =>
         ctx.logger.warn("[agent-relay] history cleanup failed: %s", error),
     });

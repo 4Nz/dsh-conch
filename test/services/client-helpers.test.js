@@ -22,6 +22,7 @@ test("hasCapability、canSendToTarget 与 sendDisabledReason 按能力与快照�
     { agent: "claude", capabilities: { sendMessage: true, snapshot: true } },
     { agent: "codex", capabilities: { sendMessage: true, snapshot: true } },
     { agent: "agy", capabilities: { sendMessage: true, snapshot: true } },
+    { agent: "grok", capabilities: { sendMessage: true, snapshot: true } },
     { agent: "readonly", capabilities: { sendMessage: false, snapshot: true } },
   ];
 
@@ -80,6 +81,19 @@ test("hasCapability、canSendToTarget 与 sendDisabledReason 按能力与快照�
   assert.equal(
     canSendToTarget(capabilities, allowedSnapshot, { agent: "agy", external_session_id: "a2" }),
     false,
+  );
+  // Grok 同样要求核对当前会话快照 send_allowed=true（活跃 TUI 持有时禁止发送）。
+  assert.equal(
+    canSendToTarget(capabilities, null, { agent: "grok", external_session_id: "g1" }),
+    false,
+  );
+  assert.equal(
+    canSendToTarget(
+      capabilities,
+      { agent: "grok", external_session_id: "g1", value: { send_allowed: true } },
+      { agent: "grok", external_session_id: "g1" },
+    ),
+    true,
   );
 });
 
