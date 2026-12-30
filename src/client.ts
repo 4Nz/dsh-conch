@@ -329,17 +329,27 @@ export function AgentRelayPanel({ rpc, openSession }: PanelProps) {
     return () => { relayRevision.current++; };
   }, [tab, refreshVersion, relayFilter, relayPageSize]);
 
+  const relayHasRunning = (relayCounts?.running ?? 0) > 0;
   useEffect(() => {
-    if (tab !== "relay" || relayLoading || relayPage !== 1 || typeof document === "undefined") return;
+    if (
+      tab !== "relay" ||
+      relayLoading ||
+      relayPage !== 1 ||
+      drawer !== "" ||
+      typeof document === "undefined"
+    ) {
+      return;
+    }
     let pending = false;
+    const intervalMs = relayHasRunning ? 5_000 : 15_000;
     const timer = setInterval(async () => {
       if (pending || document.visibilityState !== "visible") return;
       pending = true;
       await refreshRelayRecords(1, true);
       pending = false;
-    }, 5_000);
+    }, intervalMs);
     return () => clearInterval(timer);
-  }, [tab, relayLoading, relayPage, relayPageSize, relayFilter]);
+  }, [tab, relayLoading, relayPage, relayPageSize, relayFilter, relayHasRunning, drawer]);
 
   useEffect(() => {
     void call<AgentCapabilityItem[]>("agents")
@@ -710,7 +720,7 @@ export function AgentRelayPanel({ rpc, openSession }: PanelProps) {
             hasSetupAttention &&
               h("span", {
                 className: "status-dot dot-warn",
-                title: "前置接入有待处理项",
+                title: "配置有待处理项",
               }),
           ),
         ),

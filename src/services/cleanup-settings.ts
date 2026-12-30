@@ -30,11 +30,20 @@ export interface CleanupSettingsStore {
   save(raw: unknown): CleanupSettingsSnapshot;
 }
 
+export interface CleanupSettingsStoreOptions {
+  onWarn?: (message: string, error?: unknown) => void;
+}
+
 export const DEFAULT_CLEANUP_SETTINGS: CleanupSettings = {
   format: 1,
   auto_cleanup: true,
   relay_retention_days: 30,
   subscription_retention_days: 7,
+};
+
+export const FAIL_CLOSED_CLEANUP_SETTINGS: CleanupSettings = {
+  ...DEFAULT_CLEANUP_SETTINGS,
+  auto_cleanup: false,
 };
 
 function isRetentionDays(value: unknown): value is CleanupRetentionDays {
@@ -45,11 +54,29 @@ function isRetentionDays(value: unknown): value is CleanupRetentionDays {
   );
 }
 
-function parseSettings(raw: unknown): CleanupSettings {
+function parseSettingsStrict(raw: unknown): CleanupSettings {
   if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
-    return { ...DEFAULT_CLEANUP_SETTINGS };
+    throw new TypeError("清理设置根节点必须是对象");
   }
   const value = raw as Record<string, unknown>;
+  if (
+    value.auto_cleanup !== undefined &&
+    typeof value.auto_cleanup !== "boolean"
+  ) {
+    throw new TypeError("auto_cleanup 字段无效");
+  }
+  if (
+    value.relay_retention_days !== undefined &&
+    !isRetentionDays(value.relay_retention_days)
+  ) {
+    throw new TypeError("relay_retention_days 字段无效");
+  }
+  if (
+    value.subscription_retention_days !== undefined &&
+    !isRetentionDays(value.subscription_retention_days)
+  ) {
+    throw new TypeError("subscription_retention_days 字段无效");
+  }
   return {
     format: 1,
     auto_cleanup:
@@ -82,7 +109,10 @@ function assertSettings(raw: unknown): asserts raw is Partial<CleanupSettings> {
   }
 }
 
-export function createCleanupSettingsStore(file: string): CleanupSettingsStore {
+export function createCleanupSettingsStore(
+  file: string,
+  options?: CleanupSettingsStoreOptions,
+): CleanupSettingsStore {
   function writeAtomically(settings: CleanupSettings): void {
     mkdirSync(dirname(file), { recursive: true, mode: 0o700 });
     const temporary = `${file}.${randomUUID()}.tmp`;
@@ -98,10 +128,27 @@ export function createCleanupSettingsStore(file: string): CleanupSettingsStore {
   }
 
   function load(): CleanupSettings {
+    let rawText: string;
     try {
-      return parseSettings(JSON.parse(readFileSync(file, "utf8")));
-    } catch {
-      return { ...DEFAULT_CLEANUP_SETTINGS };
+      rawText = readFileSync(file, "utf8");
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException)?.code === "ENOENT") {
+        return { ...DEFAULT_CLEANUP_SETTINGS };
+      }
+      options?.onWarn?.(
+        `cleanup-settings read failed (fail-closed auto_cleanup=false): ${file}`,
+        error,
+      );
+      return { ...FAIL_CLOSED_CLEANUP_SETTINGS };
+    }
+    try {
+      return parseSettingsStrict(JSON.parse(rawText));
+    } catch (error) {
+      options?.onWarn?.(
+        `cleanup-settings invalid or corrupted (fail-closed auto_cleanup=false): ${file}`,
+        error,
+      );
+      return { ...FAIL_CLOSED_CLEANUP_SETTINGS };
     }
   }
 
@@ -112,6 +159,7 @@ export function createCleanupSettingsStore(file: string): CleanupSettingsStore {
         writeAtomically(DEFAULT_CLEANUP_SETTINGS);
         return { created: true, file };
       }
+      load();
       return { created: false, file };
     },
     read() {

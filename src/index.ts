@@ -241,8 +241,16 @@ function startFullRuntime(
   const agentAliases = createAgentAliasStore(join(dataDir, "agent-aliases.json"));
   const cleanupSettings = createCleanupSettingsStore(
     join(dataDir, "cleanup-settings.json"),
+    {
+      onWarn: (message, error) =>
+        ctx.logger.warn("[agent-relay] %s%s", message, error ? `: ${error}` : ""),
+    },
   );
-  cleanupSettings.ensure();
+  try {
+    cleanupSettings.ensure();
+  } catch (error) {
+    ctx.logger.warn("[agent-relay] cleanup settings init failed: %s", error);
+  }
   try {
     agentAliases.ensure();
     const initialAliases = agentAliases.read();
@@ -568,6 +576,13 @@ function startFullRuntime(
       store,
       dataDir,
       settings: () => cleanupSettings.read(),
+      onStaleExpired: (summary) =>
+        ctx.logger.warn(
+          "[agent-relay] reclaimed stale non-terminal relay records: jobs=%d messages=%d notices=%d",
+          summary.jobs,
+          summary.messages,
+          summary.notices,
+        ),
       onError: (error) =>
         ctx.logger.warn("[agent-relay] history cleanup failed: %s", error),
     });

@@ -1,6 +1,6 @@
 import type { RelayStore } from "../storage/index.js";
 import { readBackgroundJobs, removeExpiredJobs } from "../background-jobs.js";
-import { planRelayCleanup } from "../storage/relay-retention.js";
+import { planRelayCleanup, type StaleExpiredSummary } from "../storage/relay-retention.js";
 import type { CleanupSettings } from "./cleanup-settings.js";
 
 export interface CleanupOptions {
@@ -11,12 +11,13 @@ export interface CleanupOptions {
   retentionDays?: number;
   settings?: () => Pick<CleanupSettings, "auto_cleanup" | "relay_retention_days">;
   onResult?: (result: ReturnType<RelayStore["cleanupHistory"]>) => void;
+  onStaleExpired?: (summary: StaleExpiredSummary) => void;
   onError?: (error: unknown) => void;
 }
 
 export function cleanupBackgroundRecords(dataDir: string, cutoff: number): number {
-  const { expiredJobs } = planRelayCleanup(cutoff, readBackgroundJobs(dataDir, true));
-  return removeExpiredJobs(dataDir, cutoff, expiredJobs);
+  const { expiredJobs, staleCutoff } = planRelayCleanup(cutoff, readBackgroundJobs(dataDir, true));
+  return removeExpiredJobs(dataDir, cutoff, expiredJobs, staleCutoff);
 }
 
 // 启动时清理一次，之后每天一次。清理是幂等的，进程内定时器即可，重启后重新开始计时。
@@ -28,6 +29,7 @@ export function startHistoryCleanup({
   retentionDays = 30,
   settings,
   onResult,
+  onStaleExpired,
   onError,
 }: CleanupOptions): () => void {
   const run = () => {
@@ -38,6 +40,7 @@ export function startHistoryCleanup({
       const current = now();
       const result = store.cleanupHistory({
         now: current, retention_days: configuredRetentionDays,
+        ...(onStaleExpired && { onStaleExpired }),
         ...(dataDir && {
           onExpiredJobs(jobs) {
             try {

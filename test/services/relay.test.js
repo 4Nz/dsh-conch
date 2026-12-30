@@ -809,3 +809,222 @@ test("可见转发经 Relay 入口发送时强制刷新 Claude 快照，刚启�
   assert.equal(res.ok, true);
   assert.equal(res.value.message.status, "queued");
 });
+
+test("messaging-handlers 服务端来源与 trace 校验覆盖全部接受与拒绝分支", async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), "relay-msg-trace-"));
+  const store = openRelayStore({ dataDir: dir });
+  t.after(() => {
+    store.close();
+    rmSync(dir, { recursive: true, force: true });
+  });
+  const mkAdapter = (agentName) => ({
+    agent: agentName,
+    capabilities: () => ({
+      listSessions: false,
+      snapshot: true,
+      sendMessage: true,
+      createSession: false,
+      push: false,
+      startVisibleSession: agentName === "codex" || agentName === "doubao",
+    }),
+    snapshot: async () => ({ closed: false, held: true, runtime: "idle" }),
+    sendMessage: async () => ({ status: "sent", external_ref: "direct:1" }),
+    ...(agentName === "codex" || agentName === "doubao"
+      ? {
+          startVisibleSession: async () => ({
+            status: "started",
+            session_id: agentName === "doubao" ? "38459609482613250" : "11111111-1111-4111-8111-111111111111",
+            external_ref: "start:1",
+          }),
+        }
+      : {}),
+  });
+  const adapters = createAdapterRegistry([mkAdapter("claude"), mkAdapter("codex"), mkAdapter("doubao")]);
+  const relay = createRelayService({
+    store,
+    adapters,
+    subscriptions: { touch() {}, closeSession: async () => {} },
+    checks: { check: async () => ({ outcome: "unchanged" }) },
+    notifications: { drain: async () => {} },
+    listDshSessions: async () => [],
+  });
+
+  // 1. 内部 DSH 会话不能覆盖来源
+  const overrideErr = await relay.call("send", {
+    agent: "claude",
+    external_session_id: "s1",
+    request_id: "r-override",
+    content: "测试",
+    source_agent: "codex",
+    source_session_id: "c1",
+  }, "dsh-cur");
+  assert.equal(overrideErr.ok, false);
+  assert.equal(overrideErr.error.code, "invalid_input");
+  assert.match(overrideErr.error.message, /内部 DSH 接力不能覆盖来源会话/);
+
+  // 2. 外部非法 source_agent 拒绝
+  const badSrc = await relay.call("send", {
+    agent: "claude",
+    external_session_id: "s1",
+    request_id: "r-bad-src",
+    content: "测试",
+    source_agent: "doubao",
+    source_session_id: "c1",
+  });
+  assert.equal(badSrc.ok, false);
+  assert.match(badSrc.error.message, /source_agent 必须为/);
+
+  // 3. 外部仅传 source_agent 缺 source_session_id 拒绝
+  const missingSrcId = await relay.call("send", {
+    agent: "claude",
+    external_session_id: "s1",
+    request_id: "r-missing-src-id",
+    content: "测试",
+    source_agent: "codex",
+  });
+  assert.equal(missingSrcId.ok, false);
+  assert.equal(missingSrcId.error.code, "invalid_input");
+
+  // 4. 外部合法 source_agent + source_session_id 接受并落库
+  const extOk = await relay.call("send", {
+    agent: "claude",
+    external_session_id: "s1",
+    request_id: "r-ext-ok",
+    content: "外部接力正文",
+    source_agent: "codex",
+    source_session_id: "codex-src-1",
+  });
+  assert.equal(extOk.ok, true);
+  assert.equal(extOk.value.message.source_agent, "codex");
+  assert.equal(extOk.value.message.source_session_id, "codex-src-1");
+  assert.equal(extOk.value.message.request_id, "r-ext-ok");
+
+  // 5. trace 缺少 currentSession 或 request_id 拒绝
+  const traceNoSession = await relay.call("send", {
+    agent: "claude",
+    external_session_id: "s1",
+    request_id: "r-trace-no-sess",
+    trace_id: "t-1",
+    content: "测试",
+  });
+  assert.equal(traceNoSession.ok, false);
+  assert.match(traceNoSession.error.message, /当前 DSH 会话/);
+
+  const traceNoReq = await relay.call("send", {
+    agent: "claude",
+    external_session_id: "s1",
+    trace_id: "t-1",
+    content: "测试",
+  }, "dsh-cur");
+  assert.equal(traceNoReq.ok, false);
+  assert.match(traceNoReq.error.message, /稳定 request_id/);
+
+  // 6. 豆包拒绝 trace
+  const traceDoubao = await relay.call("send", {
+    agent: "doubao",
+    external_session_id: "38459609482613250",
+    request_id: "r-trace-db",
+    trace_id: "t-1",
+    content: "测试",
+  }, "dsh-cur");
+  assert.equal(traceDoubao.ok, false);
+  assert.match(traceDoubao.error.message, /不支持豆包单向投递/);
+
+  // 7. 仅有 trace_title 缺 trace_id 拒绝
+  const titleNoTrace = await relay.call("send", {
+    agent: "claude",
+    external_session_id: "s1",
+    request_id: "r-title-no-trace",
+    trace_title: "并发评审",
+    content: "测试",
+  }, "dsh-cur");
+  assert.equal(titleNoTrace.ok, false);
+  assert.match(titleNoTrace.error.message, /任务分组需要提供 trace_id/);
+
+  // 8. 仅有 parent_request_id 缺 trace_id 返回明确报错（P2-9 原不可达分支）
+  const parentNoTrace = await relay.call("send", {
+    agent: "claude",
+    external_session_id: "s1",
+    request_id: "r-parent-no-trace",
+    parent_request_id: "r-root",
+    content: "测试",
+  }, "dsh-cur");
+  assert.equal(parentNoTrace.ok, false);
+  assert.match(parentNoTrace.error.message, /parent_request_id 必须配合 trace_id 使用/);
+
+  // 9. parent_request_id 自引用拒绝
+  const selfParent = await relay.call("send", {
+    agent: "claude",
+    external_session_id: "s1",
+    request_id: "r-self",
+    trace_id: "t-1",
+    parent_request_id: "r-self",
+    content: "测试",
+  }, "dsh-cur");
+  assert.equal(selfParent.ok, false);
+  assert.match(selfParent.error.message, /父请求不能是本次请求/);
+
+  // 10. 合法 DSH trace 请求成功并持久化全部字段
+  const traceOk = await relay.call("send", {
+    agent: "claude",
+    external_session_id: "s1",
+    request_id: "r-trace-ok",
+    trace_id: "t-1",
+    trace_title: "并行检查",
+    parent_request_id: "r-root",
+    content: "请检查前端",
+  }, "dsh-cur");
+  assert.equal(traceOk.ok, true);
+  const savedTrace = store.messages.get(traceOk.value.message.id);
+  assert.equal(savedTrace.request_id, "r-trace-ok");
+  assert.equal(savedTrace.trace_id, "t-1");
+  assert.equal(savedTrace.trace_title, "并行检查");
+  assert.equal(savedTrace.parent_request_id, "r-root");
+  assert.equal(savedTrace.source_agent, "dsh");
+  assert.equal(savedTrace.source_session_id, "dsh-cur");
+
+  // 11. start_visible_session 的内部/外部 source 传递与校验
+  const startInternalOverride = await relay.call("start_visible_session", {
+    agent: "codex",
+    cwd: dir,
+    request_id: "r-start-override",
+    content: "新建",
+    source_agent: "claude",
+    source_session_id: "c1",
+  }, "dsh-cur");
+  assert.equal(startInternalOverride.ok, false);
+  assert.match(startInternalOverride.error.message, /内部 DSH 接力不能覆盖来源会话/);
+
+  const startInternal = await relay.call("start_visible_session", {
+    agent: "codex",
+    cwd: dir,
+    request_id: "r-start-dsh",
+    content: "DSH 发起新建",
+  }, "dsh-cur");
+  assert.equal(startInternal.ok, true);
+  assert.equal(startInternal.value.message.source_agent, "dsh");
+  assert.equal(startInternal.value.message.source_session_id, "dsh-cur");
+
+  const startExternal = await relay.call("start_visible_session", {
+    agent: "codex",
+    cwd: dir,
+    request_id: "r-start-ext",
+    content: "外部发起新建",
+    source_agent: "agy",
+    source_session_id: "agy-conv-1",
+  });
+  assert.equal(startExternal.ok, true);
+  assert.equal(startExternal.value.message.source_agent, "agy");
+  assert.equal(startExternal.value.message.source_session_id, "agy-conv-1");
+
+  const startBadSource = await relay.call("start_visible_session", {
+    agent: "codex",
+    cwd: dir,
+    request_id: "r-start-bad",
+    content: "非法来源",
+    source_agent: "invalid-agent",
+    source_session_id: "x",
+  });
+  assert.equal(startBadSource.ok, false);
+  assert.match(startBadSource.error.message, /source_agent 必须为/);
+});

@@ -276,6 +276,6 @@ test("DoubaoAdapter：未登录豆包时明确拒绝并引导去 TeamRelay 设�
     messageId: "msg-unauth",
   });
   assert.equal(res.status, "rejected");
-  assert.match(res.reason, /前置安装接入/);
+  assert.match(res.reason, /Conch 海螺 → 配置/);
   assert.match(res.reason, /TeamRelay/);
 });

@@ -242,6 +242,55 @@ test("doubao-notify 端到端：start 新建、send 多轮续聊、--deep-think 
     { env },
   );
   assert.equal(badConv.status, "rejected");
+
+  // 6. 多来源环境变量冲突时（未显式传 --source-*），豆包 start/send 降级为不记录来源并输出告警，不中断调用。
+  const conflictEnv = {
+    DSH_AGENT_RELAY_CONFIG: configFile,
+    CODEX_THREAD_ID: "11111111-1111-4111-8111-111111111111",
+    CLAUDE_CODE_SESSION_ID: "22222222-2222-4222-8222-222222222222",
+  };
+  const warnLines = [];
+  const origWarn = console.warn;
+  console.warn = (...args) => warnLines.push(args.map(String).join(" "));
+  try {
+    const startConflict = await startDoubaoSession(
+      { request_id: "req-doubao-conflict-start", title: "冲突降级新建", content: "冲突测试" },
+      { env: conflictEnv },
+    );
+    assert.equal(startConflict.ok, true);
+    assert.equal(startConflict.source, null);
+    assert.match(startConflict.source_warning, /环境变量冲突/);
+
+    const sendConflict = await sendDoubaoMessage(
+      { external_session_id: "38459609482613250", request_id: "req-doubao-conflict-send", content: "冲突续聊" },
+      { env: conflictEnv },
+    );
+    assert.equal(sendConflict.status, "sent");
+    assert.equal(sendConflict.source, null);
+    assert.match(sendConflict.source_warning, /环境变量冲突/);
+    assert.equal(warnLines.length, 2);
+
+    // 显式 --omit-source 静默跳过且不产生警告
+    const sendOmit = await sendDoubaoMessage(
+      { external_session_id: "38459609482613250", request_id: "req-doubao-omit-send", content: "省略来源", omit_source: true },
+      { env: conflictEnv },
+    );
+    assert.equal(sendOmit.status, "sent");
+    assert.equal(sendOmit.source, null);
+    assert.equal(sendOmit.source_warning, undefined);
+    assert.equal(warnLines.length, 2);
+
+    // 显式传入非法 --source-agent 仍严格拒绝
+    await assert.rejects(
+      startDoubaoSession(
+        { request_id: "req-doubao-bad-explicit", content: "非法显式来源", source_agent: "claude", source_session_id: "not-a-uuid" },
+        { env: conflictEnv },
+      ),
+      /来源/,
+    );
+  } finally {
+    console.warn = origWarn;
+  }
 });
 
 test("前置安装自动发现 doubao-notify 选装 Skill 且就绪可安装", () => {

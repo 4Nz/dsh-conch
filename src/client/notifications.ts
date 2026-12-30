@@ -220,7 +220,7 @@ export function AgentRelayIcon({
     setupBadge === "conflict"
       ? "Conch 海螺（检测到另一个 DSH 实例正在运行，请先关闭后重试）"
       : setupBadge === "attention"
-        ? "Conch 海螺（前置接入有待处理或冲突项）"
+        ? "Conch 海螺（配置有待处理或冲突项）"
         : setupBadge === "info"
           ? "Conch 海螺（有版本更新或接入引导）"
           : "Conch 海螺";

@@ -1,8 +1,14 @@
-import { readBackgroundJobs } from "../../background-jobs.js";
+import {
+  readBackgroundJobs,
+  resolveJobStatus,
+  updateDesktopJobState,
+  type BackgroundJob,
+} from "../../background-jobs.js";
 import { relaySource } from "../../storage/relay-source.js";
 import { field, relayBody } from "../../relay-source.js";
 export { parseRelayMessageContent } from "../../relay-source.js";
 import type { RelayStore, Subscription } from "../../storage/index.js";
+import type { AdapterRegistry } from "../../adapters/registry.js";
 
 import type { Page, PageOptions, Message } from "../../storage/index.js";
 import { compareGroups, replySent, type RelayPage, type RelayCursor, groupRelayRecords, relayCounts, matchesFilter, type RelayRecord, type RelayFilterState } from "../../relay-history.js";
@@ -10,23 +16,125 @@ import { externalMessageId } from "./validators.js";
 
 export type { RelayRecord } from "../../relay-history.js";
 
+const DESKTOP_REFRESH_COOLDOWN_MS = 15_000;
+const DESKTOP_REFRESH_BATCH_LIMIT = 5;
+const MAX_REFRESH_TRACKED = 500;
+const desktopRefreshSeen = new Map<string, number>();
+
+export function clearDesktopRefreshThrottle(): void {
+  desktopRefreshSeen.clear();
+}
+
 function clip(text: string | null | undefined, max = 360): string {
   if (!text) return "";
   const cleaned = text.replace(/\s+/g, " ").trim();
   return cleaned.length > max ? `${cleaned.slice(0, max - 1)}…` : cleaned;
 }
 
-function launchRecords(dataDir: string): RelayRecord[] {
+export async function refreshDesktopJobs({
+  dataDir,
+  store,
+  adapters,
+  now = Date.now(),
+}: {
+  dataDir?: string;
+  store: RelayStore;
+  adapters?: Pick<AdapterRegistry, "has" | "get">;
+  now?: number;
+}): Promise<number> {
+  if (!dataDir || !adapters) return 0;
+  const jobs = readBackgroundJobs(dataDir);
+  const candidates: BackgroundJob[] = [];
+  for (const job of jobs) {
+    if (!job.readable || job.terminal) continue;
+    const isDesktop =
+      job.state.mode === "desktop" || job.state.visibility === "desktop";
+    if (!isDesktop) continue;
+    const rawStatus = field(job.state.status);
+    if (rawStatus !== "running" && rawStatus !== "starting") continue;
+    const lastChecked = desktopRefreshSeen.get(job.directory);
+    if (lastChecked !== undefined && now - lastChecked < DESKTOP_REFRESH_COOLDOWN_MS) {
+      continue;
+    }
+    candidates.push(job);
+  }
+  candidates.sort((a, b) => (b.activityAt ?? 0) - (a.activityAt ?? 0));
+  let updated = 0;
+  for (const job of candidates.slice(0, DESKTOP_REFRESH_BATCH_LIMIT)) {
+    desktopRefreshSeen.delete(job.directory);
+    desktopRefreshSeen.set(job.directory, now);
+    while (desktopRefreshSeen.size > MAX_REFRESH_TRACKED) {
+      const oldest = desktopRefreshSeen.keys().next().value;
+      if (oldest === undefined) break;
+      desktopRefreshSeen.delete(oldest);
+    }
+    const dbMessage = job.requestId
+      ? store.messages.get(externalMessageId(job.requestId))
+      : null;
+    const sessionId =
+      field(job.state.session_id) ??
+      (dbMessage && !dbMessage.external_session_id.startsWith("pending:")
+        ? dbMessage.external_session_id
+        : null);
+    if (dbMessage && (dbMessage.status === "failed" || dbMessage.status === "rejected")) {
+      if (
+        updateDesktopJobState(job, {
+          status: "failed",
+          session_id: sessionId,
+          error: dbMessage.error ?? "桌面任务投递失败",
+          now,
+        })
+      ) {
+        updated++;
+      }
+      continue;
+    }
+    if (!sessionId || !adapters.has(job.agent)) continue;
+    const adapter = adapters.get(job.agent);
+    if (!adapter?.messageProgress) continue;
+    try {
+      const createdAt =
+        dbMessage?.created_at ??
+        (typeof job.state.created_at === "number" && Number.isFinite(job.state.created_at)
+          ? job.state.created_at
+          : job.activityAt ?? now);
+      const progress = await adapter.messageProgress(sessionId, {
+        message_id: dbMessage?.id ?? job.requestId ?? job.name,
+        content: dbMessage?.content ?? field(job.state.title, 16000) ?? "",
+        external_ref: dbMessage?.external_ref ?? null,
+        created_at: createdAt,
+      });
+      if (progress.status === "completed" || progress.status === "failed") {
+        if (
+          updateDesktopJobState(job, {
+            status: progress.status,
+            session_id: sessionId,
+            result: progress.reply,
+            result_truncated: progress.truncated,
+            error: progress.status === "failed" ? (progress.note ?? null) : null,
+            now,
+          })
+        ) {
+          updated++;
+        }
+      }
+    } catch {
+      /* 只读刷新失败不影响列表返回，由陈旧判定兜底 */
+    }
+  }
+  return updated;
+}
+
+function launchRecords(dataDir: string, now: number): RelayRecord[] {
   const items: RelayRecord[] = [];
   for (const job of readBackgroundJobs(dataDir)) {
     if (!job.readable) continue;
     const raw = job.state;
     const source = raw.source as Record<string, unknown> | undefined;
     const created = typeof raw.created_at === "number" && Number.isFinite(raw.created_at) ? raw.created_at : 0;
-    const status = field(raw.status) ?? "unknown";
+    const resolved = resolveJobStatus(job, now);
     const title = field(raw.title, 16000);
     const summary = clip(typeof raw.result === "string" ? raw.result : null);
-    const error = typeof raw.error === "string" && raw.error.trim() ? raw.error.trim() : null;
     items.push({
       id: `job:${job.agent}:${job.name}`, kind: "launch",
       request_id: job.requestId, trace_id: job.traceId, trace_title: field(source?.trace_title, 120),
@@ -35,8 +143,8 @@ function launchRecords(dataDir: string): RelayRecord[] {
       source_title: null, target_agent: job.agent, target_session_id: field(raw.session_id),
       target_title: title, cwd: field(raw.cwd, 16000),
       mode: field(raw.visibility) ?? field(raw.mode), cli_command: field(raw.cli_command, 16000),
-      status, execution_status: status, summary: clip(title) || summary || clip(error),
-      execution_summary: summary || null, reply_summary: null, error,
+      status: resolved.status, execution_status: resolved.status, summary: clip(title) || summary || clip(resolved.error),
+      execution_summary: summary || null, reply_summary: null, error: resolved.error,
       created_at: created, updated_at: Math.max(created, job.lastActivity ?? 0),
     });
   }
@@ -52,7 +160,12 @@ function* history<T>(list: (page: PageOptions) => Page<T>) {
   } while (cursor);
 }
 
-function messageRecord(m: Message, sub: Subscription | undefined): RelayRecord {
+type SubscriptionMeta = Pick<
+  Subscription,
+  "id" | "agent" | "external_session_id" | "dsh_session_id" | "external_session_title" | "external_cwd"
+>;
+
+function messageRecord(m: Message, sub: SubscriptionMeta | undefined): RelayRecord {
   // 允许只读查看未升级的历史库。升级后的 NULL 表示没有可靠来源。
   const route = m.request_id === undefined ? { ...m, ...relaySource(m) } : m;
   const body = route.request_id && route.source_session_id && route.source_agent
@@ -99,7 +212,7 @@ function attachReply(task: RelayRecord, status: string, at: number, summary: str
 }
 
 export function listRelayRecords({
-  store, dataDir, limit = 50, filter = "all", cursor, includePageCursors = false,
+  store, dataDir, limit = 50, filter = "all", cursor, includePageCursors = false, now = Date.now(),
 }: {
   store: RelayStore;
   dataDir?: string;
@@ -107,19 +220,24 @@ export function listRelayRecords({
   filter?: RelayFilterState;
   cursor?: RelayCursor;
   includePageCursors?: boolean;
+  now?: number;
 }): RelayPage {
-  const subs = new Map<string, Subscription>();
+  const snapshot = typeof store.relaySnapshot === "function" ? store.relaySnapshot() : null;
+  const subs = new Map<string, SubscriptionMeta>();
   const meta = new Map<string, { title: string | null; cwd: string | null }>();
   function remember(agent: string, session: string, title: string | null, cwd: string | null) {
     const key = JSON.stringify([agent, session]);
     const known = meta.get(key);
     meta.set(key, { title: known?.title || title, cwd: known?.cwd || cwd });
   }
-  for (const sub of history(store.subscriptions.list)) {
+  const allSubs: Iterable<SubscriptionMeta> = snapshot
+    ? snapshot.subscriptions
+    : history(store.subscriptions.list);
+  for (const sub of allSubs) {
     subs.set(sub.id, sub);
     remember(sub.agent, sub.external_session_id, sub.external_session_title, sub.external_cwd);
   }
-  const tasks = dataDir ? launchRecords(dataDir) : [];
+  const tasks = dataDir ? launchRecords(dataDir, now) : [];
   const launches = new Map<string, RelayRecord | null>();
   const legacyKeys = new Map<string, string>();
   for (const job of tasks) {
@@ -131,7 +249,10 @@ export function listRelayRecords({
     }
   }
   const replies: RelayRecord[] = [];
-  for (const m of history(store.messages.list)) {
+  const allMessages: Iterable<Message> = snapshot
+    ? snapshot.messages
+    : history(store.messages.list);
+  for (const m of allMessages) {
     const message = messageRecord(m, m.subscription_id ? subs.get(m.subscription_id) : undefined);
     // 仅折叠同一次派发的数据库与文件记录。相同正文不是重试证据。
     const key = message.request_id ? JSON.stringify([m.agent, message.request_id]) : legacyKeys.get(m.id);
@@ -172,7 +293,10 @@ export function listRelayRecords({
   for (const [id, candidates] of byRequest) {
     const task = candidates[0];
     if (candidates.length === 1 && task.source_agent === "dsh" && task.source_session_id) {
-      const notice = store.targetedNotifications?.get(id + ":result");
+      const resultId = id + ":result";
+      const notice = snapshot
+        ? snapshot.resultNotices.get(resultId) ?? null
+        : store.targetedNotifications?.get(resultId);
       if (notice && notice.dsh_session_id === task.source_session_id && notice.agent === task.target_agent &&
           notice.external_session_id === task.target_session_id) {
         attachReply(task, notice.state, notice.created_at, notice.summary, notice.error);

@@ -8,7 +8,7 @@
 
 喊个昵称就能摇人，发句话就能接力。一个干不完就多叫几个，进度随时订阅，结果原路送回。从此告别人肉传话筒。
 
-Ps：已支持 Claude Code、Codex、Antigravity、Hermes、Grok、豆包和 WorkBuddy
+Ps：已支持 Claude Code、Codex、Antigravity、Hermes、Grok 和豆包
 
 手机连到同一台 DSH 主机后也能跟进，主机需要保持唤醒，相关服务需要在线。
 

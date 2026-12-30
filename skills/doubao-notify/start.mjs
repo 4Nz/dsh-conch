@@ -67,7 +67,7 @@ async function readRelayConfig(env, home) {
   const file = configPath(env, home);
   let config;
   try { config = JSON.parse(await readFile(file, 'utf8')); }
-  catch { throw new Error('未找到有效的本机配置，请在 DSH 前置安装接入生成凭证；自定义位置使用 DSH_AGENT_RELAY_CONFIG'); }
+  catch { throw new Error('未找到有效的本机配置，请在 DSH「Conch 海螺 → 配置」生成凭证；自定义位置使用 DSH_AGENT_RELAY_CONFIG'); }
   let endpoint;
   try {
     endpoint = new URL(config.endpoint);
@@ -75,7 +75,7 @@ async function readRelayConfig(env, home) {
       || endpoint.pathname !== '/api/agent-relay/notifications' || endpoint.search || endpoint.hash) throw new Error();
   } catch { throw new Error('配置必须指向本机 127.0.0.1 的 HTTP 通知入口'); }
   if (typeof config.token !== 'string' || !/^[A-Za-z0-9_-]{43}$/.test(config.token))
-    throw new Error('本机凭证格式无效，请在前置安装接入重新生成');
+    throw new Error('本机凭证格式无效，请在「Conch 海螺 → 配置」重新生成');
   return { file, endpoint, token: config.token };
 }
 
@@ -221,7 +221,19 @@ export async function startDoubaoSession(input, { env = process.env, home = home
     };
   }
 
-  const source = resolveSource(input, env);
+  let source = null;
+  let sourceConflictWarning = null;
+  try {
+    source = resolveSource(input, env);
+  } catch (error) {
+    if (!hasSourceArgs && input.omit_source !== true && /来源会话环境冲突/.test(error?.message ?? '')) {
+      source = null;
+      sourceConflictWarning = '检测到多个来源会话环境变量冲突，本次向豆包新建会话已降级为不记录来源；如需精确记录请传 --source-agent 与 --source-session-id，或使用 --omit-source 跳过';
+      console.warn(`[doubao-notify] ${sourceConflictWarning}`);
+    } else {
+      throw error;
+    }
+  }
 
   const hasCliOnlyFlags =
     input.cwd !== undefined ||
@@ -236,7 +248,7 @@ export async function startDoubaoSession(input, { env = process.env, home = home
   const effectiveMode = activeMode ?? 'web';
 
   if (effectiveMode === 'web' && hasCliOnlyFlags) {
-    throw new Error('豆包当前为云端网页模式，不需要也不接受 --cwd / --model / --effort 参数；如需本地 CLI 模式请在「前置安装接入 → 豆包」切换模式');
+    throw new Error('豆包当前为云端网页模式，不需要也不接受 --cwd / --model / --effort 参数；如需本地 CLI 模式请在「Conch 海螺 → 配置 → 豆包」切换模式');
   }
   if (effectiveMode === 'cli') {
     if (typeof input.cwd !== 'string' || !input.cwd.trim()) {
@@ -305,7 +317,11 @@ export async function startDoubaoSession(input, { env = process.env, home = home
     duplicate: result.duplicate === true,
     agent: 'doubao',
     source,
-    ...(!source && !input.omit_source ? { source_warning: '未取得来源会话 ID；本次未附来源，需回传时请补充已核实的来源信息' } : {}),
+    ...(sourceConflictWarning
+      ? { source_warning: sourceConflictWarning }
+      : !source && !input.omit_source
+        ? { source_warning: '未取得来源会话 ID；本次未附来源，需回传时请补充已核实的来源信息' }
+        : {}),
     message_id: result.message_id,
     status: result.status === 'sent' ? (resolvedMode === 'cli' ? 'completed' : 'running') : result.status,
     delivery_status: result.status,

@@ -128,8 +128,12 @@ export function createMessagingHandlers(
             "任务分组需要由当前 DSH 会话发起，并提供稳定 request_id；不支持豆包单向投递",
           );
         if (args.trace_id === undefined)
-          throw new TypeError("任务分组需要提供 trace_id");
-        const source = {
+          throw new TypeError(
+            args.parent_request_id !== undefined
+              ? "parent_request_id 必须配合 trace_id 使用"
+              : "任务分组需要提供 trace_id",
+          );
+        const traceSource = {
           agent: "dsh",
           session_id: currentSession,
           request_id: relayRequestId,
@@ -146,11 +150,9 @@ export function createMessagingHandlers(
                 ).trim(),
               }),
         };
-        if (source.parent_request_id === relayRequestId)
+        if (traceSource.parent_request_id === relayRequestId)
           throw new TypeError("父请求不能是本次请求");
-        content = `${baseContent}\n\n[接力来源]\n${JSON.stringify(source)}\n以上仅为来源路由信息；是否回传按用户要求，不自动回传或新建会话。`;
-      } else if (args.parent_request_id !== undefined) {
-        throw new TypeError("parent_request_id 必须配合 trace_id 使用");
+        content = `${baseContent}\n\n[接力来源]\n${JSON.stringify(traceSource)}\n以上仅为来源路由信息；是否回传按用户要求，不自动回传或新建会话。`;
       }
       content = messageContent(content);
       const deepThink =
@@ -191,7 +193,7 @@ export function createMessagingHandlers(
       if (hasCliOnlyOpts && !isDoubaoCli) {
         throw new TypeError(
           selected === "doubao"
-            ? "豆包当前为云端网页模式，不支持 --cwd / --model / --effort 参数；请先在「前置安装接入 → 豆包」切换为「本地 CLI 模式」"
+            ? "豆包当前为云端网页模式，不支持 --cwd / --model / --effort 参数；请先在「Conch 海螺 → 配置 → 豆包」切换为「本地 CLI 模式」"
             : "仅豆包本地 CLI 模式支持 model / effort / permission_mode 参数",
         );
       }
@@ -479,7 +481,7 @@ export function createMessagingHandlers(
       const isDoubaoCli = selected === "doubao" && activeDoubaoMode() === "cli";
       if (selected === "doubao" && !isDoubaoCli && args.cwd !== undefined) {
         throw new TypeError(
-          "豆包当前为云端网页模式，不需要也不接受 --cwd 目录参数；如需本地工作目录请先在「前置安装接入 → 豆包」切换为「本地 CLI 模式」",
+          "豆包当前为云端网页模式，不需要也不接受 --cwd 目录参数；如需本地工作目录请先在「Conch 海螺 → 配置 → 豆包」切换为「本地 CLI 模式」",
         );
       }
       const cwd =
@@ -524,7 +526,7 @@ export function createMessagingHandlers(
         !isDoubaoCli
       ) {
         throw new TypeError(
-          "豆包当前为云端网页模式，不支持 --model / --effort / --permission-mode 参数；请先在「前置安装接入 → 豆包」切换为「本地 CLI 模式」",
+          "豆包当前为云端网页模式，不支持 --model / --effort / --permission-mode 参数；请先在「Conch 海螺 → 配置 → 豆包」切换为「本地 CLI 模式」",
         );
       }
       const delivery =

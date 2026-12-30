@@ -1,13 +1,14 @@
 import type { DatabaseSync } from "node:sqlite";
 import { transaction } from "./database.js";
 import { integer, text } from "./records.js";
-import { planRelayCleanup } from "./relay-retention.js";
+import { planRelayCleanup, type StaleExpiredSummary } from "./relay-retention.js";
 import type { BackgroundJob } from "../background-jobs.js";
 
 export interface HistoryCleanup {
   now: number;
   retention_days?: number;
   onExpiredJobs?: (jobs: BackgroundJob[]) => void;
+  onStaleExpired?: (summary: StaleExpiredSummary) => void;
 }
 
 // 仅在确认旧执行实例退出后的启动阶段调用，不在普通连接打开时隐式恢复。
@@ -32,7 +33,7 @@ export function recoverInterrupted(db: DatabaseSync, { now }: { now: number }) {
 }
 export function cleanupHistory(
   db: DatabaseSync,
-  { now, retention_days = 30, onExpiredJobs }: HistoryCleanup,
+  { now, retention_days = 30, onExpiredJobs, onStaleExpired }: HistoryCleanup,
   jobs: BackgroundJob[],
 ) {
   integer(now, "now");
@@ -40,7 +41,7 @@ export function cleanupHistory(
   const duration = retention_days * 86400000;
   if (!Number.isSafeInteger(duration)) throw new TypeError("保留期过大");
   const cutoff = now - duration;
-  const { expiredJobs, ...result } = transaction(db, () => {
+  const { expiredJobs, staleExpired, ...result } = transaction(db, () => {
     const plan = planRelayCleanup(cutoff, jobs, db);
     const removeMessage = db.prepare("DELETE FROM relay_message WHERE id=?");
     for (const id of plan.expiredMessages) removeMessage.run(id);
@@ -79,10 +80,18 @@ export function cleanupHistory(
         WHERE c.dsh_session_id=relay_receipt.dsh_session_id AND relay_receipt.sequence<c.sequence
       )`,
     ).run();
-    return { messages_deleted, notifications_deleted, expiredJobs: plan.expiredJobs };
+    return {
+      messages_deleted,
+      notifications_deleted,
+      expiredJobs: plan.expiredJobs,
+      staleExpired: plan.staleExpired,
+    };
   });
   // 文件清理只在数据库事务提交成功后进行。
   onExpiredJobs?.(expiredJobs);
+  if (staleExpired.jobs > 0 || staleExpired.messages > 0 || staleExpired.notices > 0) {
+    onStaleExpired?.(staleExpired);
+  }
   return result;
 }
 // 订阅只拥有普通消息。保留历史接力的原始投递事实，并解除对旧订阅的引用。

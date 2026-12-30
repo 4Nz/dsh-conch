@@ -153,7 +153,7 @@ export function useSetupDrawer({
       const summary = value?.needs_attention
         ? `已处理 ${updated} 项，仍有冲突或未就绪项，请逐项查看详情。`
         : updated > 0
-          ? `已一键同步 ${updated} 项前置接入配置。`
+          ? `已一键同步 ${updated} 项配置。`
           : "所有已接入 Agent 的前置配置均已是最新。";
       setNotice(summary);
       if (isOpen) {
@@ -638,7 +638,7 @@ export function renderSetupBanner(
       ? `v${setupOverview.previous_version} → v${setupOverview.plugin_version}`
       : `v${setupOverview.plugin_version}`;
   const title = setupOverview.needs_attention
-    ? `前置接入需要更新或核对（${versionLabel}）`
+    ? `Conch 海螺配置需要更新或核对（${versionLabel}）`
     : setupOverview.first_time
       ? `欢迎使用海螺 ${versionLabel}`
       : setupOverview.auto_synced_count > 0
@@ -661,7 +661,7 @@ export function renderSetupBanner(
       ? h(
           "p",
           { className: "muted small" },
-          "尚未检测到已接入的外部 Agent。如需订阅进度、接收主动通知或跨 Agent 接力，请点击下方按钮按需安装 Claude、Codex、Antigravity、Hermes、Grok 或豆包前置接入。",
+          "尚未检测到已接入的外部 Agent。如需订阅进度、接收主动通知或跨 Agent 接力，请前往「Conch 海螺 → 配置」按需安装 Claude、Codex、Antigravity、Hermes、Grok 或豆包。",
         )
       : h(
           "ul",
@@ -712,7 +712,7 @@ export function renderSetupBanner(
           disabled: actions.setupSyncBusy || actions.busy,
           onClick: actions.onOpenInstall,
         },
-        setupOverview.first_time ? "立即配置前置接入" : "打开前置安装接入",
+        setupOverview.first_time ? "立即前往配置" : "打开 Conch 海螺 → 配置",
       ),
       !setupOverview.first_time &&
         h(

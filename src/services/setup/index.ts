@@ -855,7 +855,7 @@ export function createSetupService({
           grok: "Grok",
         } as Record<string, string>)[agent] ?? agent;
       throw new TypeError(
-        `${name} 前置安装未完成，请先在「前置安装接入」页完成安装：${missing}`,
+        `${name} 前置安装未完成，请先在「Conch 海螺 → 配置」完成安装：${missing}`,
       );
     }
   }

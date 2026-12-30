@@ -137,7 +137,7 @@ node "<当前 Skill 绝对目录>/send.mjs" --progress --request-id "<原发送�
 2. `DSH_HOME/agent-relay/notification-client.json`；
 3. 当前用户主目录下的 `.dsh/agent-relay/notification-client.json`。
 
-macOS 默认 `~/.dsh/agent-relay/notification-client.json`；Windows 默认 `%USERPROFILE%\.dsh\agent-relay\notification-client.json`。自定义 DSH_HOME 未继承时设置上述路径变量。配置由 DSH「前置安装接入」生成，缺失时提示完成安装，不搜索其他凭证。脚本只访问本机回环 HTTP，不跟随重定向；不要把 token 打印或写入消息。
+macOS 默认 `~/.dsh/agent-relay/notification-client.json`；Windows 默认 `%USERPROFILE%\.dsh\agent-relay\notification-client.json`。自定义 DSH_HOME 未继承时设置上述路径变量。配置由 DSH「Conch 海螺 → 配置」生成，缺失时提示完成安装，不搜索其他凭证。脚本只访问本机回环 HTTP，不跟随重定向；不要把 token 打印或写入消息。
 
 Codex 已有桌面 / CLI 会话由本机 daemon 官方队列投递；独立历史回退连接只读。本 Skill 拒绝向 Relay 登记的后台专用会话发送；不要自行恢复或接管目标会话。
 

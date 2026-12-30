@@ -8,7 +8,7 @@
 
 Call an agent by nickname and pass the baton with a single message. Need backup? Bring in a few more. Subscribe to progress updates and get results back in the chat where you asked. No more playing messenger.
 
-P.S. Supports Claude Code, Codex, Antigravity, Hermes, Grok, Doubao and WorkBuddy.
+P.S. Supports Claude Code, Codex, Antigravity, Hermes, Grok and Doubao.
 
 ## One request, two agents
 

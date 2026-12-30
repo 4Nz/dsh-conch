@@ -95,3 +95,19 @@ test("package.json 声明同时兼容 DSH 0.2.x、0.3.x 与 0.4.x（含 0.4.0-rc
   }
   assert.ok(!(manifest.dsh?.client?.inject ?? []).includes("@deepseek-ai/dsh-client-ui-settings"));
 });
+test("对外简介与双语 README 不虚假宣称已支持 WorkBuddy", () => {
+  const pkgJson = JSON.parse(readFileSync(new URL("../../package.json", import.meta.url), "utf8"));
+  const zh = JSON.parse(readFileSync(new URL("../../locale/zh.json", import.meta.url), "utf8"));
+  const en = JSON.parse(readFileSync(new URL("../../locale/en.json", import.meta.url), "utf8"));
+  const readmeZh = readFileSync(new URL("../../README.md", import.meta.url), "utf8");
+  const readmeEn = readFileSync(new URL("../../README.en.md", import.meta.url), "utf8");
+  for (const [name, content] of [
+    ["package.json", pkgJson.description],
+    ["locale/zh.json", zh.meta?.description],
+    ["locale/en.json", en.meta?.description],
+    ["README.md", readmeZh],
+    ["README.en.md", readmeEn],
+  ]) {
+    assert.equal(/workbuddy/i.test(String(content ?? "")), false, `${name} 不应宣称已支持 WorkBuddy`);
+  }
+});

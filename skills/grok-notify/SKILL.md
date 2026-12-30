@@ -123,4 +123,4 @@ node "<当前 Skill 绝对目录>/send.mjs" --progress --request-id "<原发送�
 2. `DSH_HOME/agent-relay/notification-client.json`；
 3. 当前用户主目录下的 `.dsh/agent-relay/notification-client.json`。
 
-配置由 DSH「前置安装接入」生成。若执行环境受沙箱限制返回 `EPERM` / `EACCES`，按当前工具流程申请本机回环访问权限后复用原 `request_id` 重试。
+配置由 DSH「Conch 海螺 → 配置」生成。若执行环境受沙箱限制返回 `EPERM` / `EACCES`，按当前工具流程申请本机回环访问权限后复用原 `request_id` 重试。

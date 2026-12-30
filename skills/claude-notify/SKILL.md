@@ -136,7 +136,7 @@ node "<当前 Skill 绝对目录>/send.mjs" --progress --request-id "<原发送�
 2. `DSH_HOME/agent-relay/notification-client.json`；
 3. 当前用户主目录下的 `.dsh/agent-relay/notification-client.json`。
 
-macOS 默认 `~/.dsh/agent-relay/notification-client.json`；Windows 默认 `%USERPROFILE%\.dsh\agent-relay\notification-client.json`。自定义 DSH_HOME 未继承时设置上述路径变量。配置由 DSH「前置安装接入」生成，缺失时提示完成安装，不搜索其他凭证。脚本只访问本机回环 HTTP，不跟随重定向；不要把 token 打印或写入消息。
+macOS 默认 `~/.dsh/agent-relay/notification-client.json`；Windows 默认 `%USERPROFILE%\.dsh\agent-relay\notification-client.json`。自定义 DSH_HOME 未继承时设置上述路径变量。配置由 DSH「Conch 海螺 → 配置」生成，缺失时提示完成安装，不搜索其他凭证。脚本只访问本机回环 HTTP，不跟随重定向；不要把 token 打印或写入消息。
 
 Claude 被终端持有时，目标必须已启用 Agent Relay channel；忙时排队，空闲后投递并等待 ack。未启用时拒绝，应提示用户按前置安装说明重新进入目标会话。本 Skill 的发送入口在终端退出时拒绝发送，不回退到后台 `claude -p --resume`；请让用户在可见终端打开原会话并启用 channel 后再核对重试。
 

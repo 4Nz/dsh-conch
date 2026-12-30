@@ -128,9 +128,17 @@ function groupStatus(group: RelayGroup) {
   const { roots, records } = group;
   const replied = roots.filter(item => replySent(item.reply_status) && recordStatus(item).bucket === "done").length;
   const done = roots.filter(item => recordStatus(item).bucket === "done").length;
+  const running = records.some(item => recordStatus(item).bucket === "running");
   const warning = records.some(item => recordStatus(item).bucket === "warn");
-  const progress = replied === done ? `${replied}/${roots.length} 已回传` : `${done}/${roots.length} 有结果`;
-  return { dot: warning ? "warn" : done === roots.length ? "ok" : "run",
+  const progress =
+    done === 0
+      ? running
+        ? "进行中"
+        : `0/${roots.length} 有结果`
+      : replied === done
+        ? `${replied}/${roots.length} 已回传`
+        : `${done}/${roots.length} 有结果`;
+  return { dot: warning ? "warn" : done === roots.length ? "ok" : running ? "run" : "sent",
     label: warning ? "需关注" : progress, progress };
 }
 

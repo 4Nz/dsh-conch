@@ -35,7 +35,7 @@ export function createSetupAndTeamHandlers(
   }
 
   function requireSetup() {
-    if (!setup) throw new Error("前置安装接入未就绪");
+    if (!setup) throw new Error("Conch 海螺配置服务未就绪");
     return setup;
   }
 

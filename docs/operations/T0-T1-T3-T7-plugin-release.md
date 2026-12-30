@@ -45,7 +45,15 @@ Codex 正常 unknown 的说明移至 runtime_note，runtime_error 为 null；新
 
 追加 SQLite v11 迁移，扩展订阅、消息与定向通知表的 `agent` 约束以支持 `agy`（Google Antigravity），迁移在事务内保留全部历史数据、外键与索引；升级前仍须按下文离线备份，旧版插件不能读取 v11 数据库。
 
-前置安装接入新增 Antigravity（`agy`）选项，兼容 macOS 与 Windows：直接向全局 `.gemini/config/skills/`（Windows 为 `%USERPROFILE%\.gemini\config\skills\`）安装 `dsh-notify`、`create-agent-notify` 及勾选的 `claude-notify`、`codex-notify`、`agy-notify`，并写入 `.gemini/config/sidecars/dsh-agent-relay/sidecar.json` 与桥接凭证（不自动修改用户 `config.json`）。安装后需在 Antigravity `Settings -> Customizations -> Sidecars` 启用 `DSH Agent Relay Bridge` 以支持向桌面/IDE 活跃会话发送消息；`agy-notify` 支持向已有在线会话发送、查原请求进度，以及确认真实目录后通过 `agy` CLI 后台新建会话。架构与实测记录见 `docs/research/T1-T2-T3-T5-T6-T7-antigravity-adapter-relay.md`。
+「Conch 海螺 → 配置」新增 Antigravity（`agy`）选项，兼容 macOS 与 Windows：直接向全局 `.gemini/config/skills/`（Windows 为 `%USERPROFILE%\.gemini\config\skills\`）安装 `dsh-notify`、`create-agent-notify` 及勾选的 `claude-notify`、`codex-notify`、`agy-notify`，并写入 `.gemini/config/sidecars/dsh-agent-relay/sidecar.json` 与桥接凭证（不自动修改用户 `config.json`）。安装后需在 Antigravity `Settings -> Customizations -> Sidecars` 启用 `DSH Agent Relay Bridge` 以支持向桌面/IDE 活跃会话发送消息；`agy-notify` 支持向已有在线会话发送、查原请求进度，以及确认真实目录后通过 `agy` CLI 后台新建会话。架构与实测记录见 `docs/research/T1-T2-T3-T5-T6-T7-antigravity-adapter-relay.md`。
+
+## T1-T3.4-T6-T7.6 海螺接力历史与 SQLite v14 迁移升级注意
+
+本阶段将侧栏入口更名为「Conch 海螺」，并在 SQLite v14 迁移中为 `relay_message` 表追加 `request_id`、`source_agent`、`source_session_id`、`trace_id`、`trace_title`、`parent_request_id` 字段及索引。迁移在单个事务内幂等执行，仅对带有可核实 `[接力来源]` 且主键匹配的历史记录回填结构化字段，原消息正文、订阅与队列数据完整保留；无法核实的旧记录保持 `NULL`。
+
+- **升级前备份**：按本文「升级、备份与回滚」步骤，先完全退出使用该数据目录的 DSH 实例，离线备份整个 `$DSH_HOME/agent-relay` 目录（包含 SQLite 主库、可能残留的 WAL/SHM、凭证、`background-jobs`、`conversations` 及 `cleanup-settings.json`）以及对应 DSH 宿主状态与旧版 `.tgz` 包。
+- **回退要求（不可逆 Schema 升级）**：升级后数据库 `PRAGMA user_version` 升至 `14`，旧版插件会拒绝打开更高版本的数据库。如需回退至 v13 及以下版本，**不能仅降级插件包**，必须先停止宿主、另存升级后的数据目录，再配套恢复旧版插件及同一时点的 v13 离线快照（快照不包含备份之后产生的新记录，恢复后须人工核对已投递通知与外部请求，切勿盲目重放）。
+- **历史保留与清理配置**：清理开关与保留期（默认接力 30 天、已结束订阅 7 天）保存在 `$DSH_HOME/agent-relay/cleanup-settings.json`，可在「Conch 海螺 → 配置 → 昵称与维护」调整；若配置文件损坏或读取异常，系统按失败关闭策略自动停用定时清理并记录警告日志，避免误删历史。未决/未知/损坏的后台任务或消息在保留期之外享有 7 天陈旧宽限期，超期后连同其关联链路一起按策略回收并记入告警日志。
 
 ## 交付方式与兼容性
 
@@ -53,7 +61,7 @@ Codex 正常 unknown 的说明移至 runtime_note，runtime_error 为 null；新
 
 包声明 DSH 范围 `>=0.2.0 <0.5.0`，Cordis `^4.0.4`（兼容 `4.2.0` / `4.3.0`）；`@deepseek-ai/dsh-tools` 与 `@deepseek-ai/dsh-home-paths` 统一声明在 `peerDependencies`（`>=0.2.0 <0.5.0 || ^0.2.0-rc.1 || ^0.2.1-rc.1 || ^0.2.2-rc.1 || ^0.2.3-rc.1 || ^0.3.0-rc.1 || ^0.4.0-rc.1`），不再放入 `dependencies`，以兼容 DSH Web（`0.2.1-rc.2` / `0.3.0-rc.2` / `0.4.x`）与 DSH Desktop（`0.2.2-rc.5+` / `0.3.0-rc.4` / `0.4.0-rc.1` / `0.4.x`）及其插件市场（官方插件管理与 `dshmarket`）的兼容性校验，避免 pnpm 额外安装旧版宿主包造成遮蔽。包内随附 256 KiB 以内的 `assets/plugin-icon.png` 图标以及 `locale/en.json`、`locale/zh.json` 多语言元数据，供桌面版内置插件管理与发现页展示。Claude、Codex、Antigravity 的可执行文件、socket 和用户授权由本机提供，不随包分发。
 
-在 DSH 桌面版（Electron `ELECTRON_RUN_AS_NODE=1`）运行时，前置安装接入与外部 CLI 命令解析会自动优先定位桌面版内置独立 Node（`$DSH_PRIMARY_RUNTIME/dependencies/node/...`）或 PATH 中的真实 `node`（跳过依赖宿主变量的 `runtime/bin/node` 包装脚本），不会把 Electron 主程序路径写入 Claude MCP 或 Antigravity Sidecar 配置，并在拉起外部 CLI / 浏览器子进程时剥离 `ELECTRON_RUN_AS_NODE` 标记。
+在 DSH 桌面版（Electron `ELECTRON_RUN_AS_NODE=1`）运行时，「Conch 海螺 → 配置」安装检查与外部 CLI 命令解析会自动优先定位桌面版内置独立 Node（`$DSH_PRIMARY_RUNTIME/dependencies/node/...`）或 PATH 中的真实 `node`（跳过依赖宿主变量的 `runtime/bin/node` 包装脚本），不会把 Electron 主程序路径写入 Claude MCP 或 Antigravity Sidecar 配置，并在拉起外部 CLI / 浏览器子进程时剥离 `ELECTRON_RUN_AS_NODE` 标记。
 
 ## 开发迭代与发布准备
 
@@ -205,7 +213,7 @@ rtk proxy node node_modules/@nz_in_dva/dsh-conch/scripts/install-skills.mjs /绝
 
 旧脚本没有安装记录：仍指向当前包的链接可以直接重新安装补记；来源不同的旧链接需要人工核对后仅移除符号链接，再重新安装，不递归删除同名目录。项目中的安装记录包含本机路径，通常应加入该项目的本地忽略规则，不提交到公共仓库。
 
-## Claude 前置安装接入（T6.6）
+## Claude 配置接入（T6.6）
 
 在「Conch 海螺 → 配置」选择 Claude Code，点击「安装 / 修复」。插件直接写入：用户级 MCP server `agent-relay`（`claude mcp add-json -s user`）、`~/.claude/agent-relay.md` 规则与 `~/.claude/CLAUDE.md` 中的 `@agent-relay.md`、`~/.zshrc` 或 `~/.bashrc` 中带标记的 `claude` 函数、`~/.claude/agent-relay/channel-token`（0600）。修改前在原文件旁生成 `.agent-relay-<时间>.bak` 备份；重复安装只修复不正常的项。插件升级后 channel server 路径变化，自检显示 MCP「需更新」，再次安装即可。
 

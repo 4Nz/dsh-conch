@@ -77,7 +77,7 @@ export function startChannelServer({
   }
   async function relay(path: string, body: unknown, signal?: AbortSignal) {
     const secret = token();
-    if (!secret) throw new Error("未找到 channel 凭证，请在 DSH 中重新执行前置安装接入");
+    if (!secret) throw new Error("未找到 channel 凭证，请在 DSH「Conch 海螺 → 配置 → Claude Code」重新执行安装");
     const response = await fetchImpl(`${base}/${path}`, {
       method: "POST",
       headers: { "content-type": "application/json", authorization: `Bearer ${secret}` },

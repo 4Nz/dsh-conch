@@ -327,7 +327,7 @@ test('前置安装按服务端登记渲染新 Skill，待接入禁选，切换 A
 });
 
 function clientHarness(rpc, extra = {}) {
- let plugin, cursor = 0; const states = [], effects = [], timers = [], opened = [];
+ let plugin, cursor = 0; const states = [], effects = [], timers = [], timerIntervals = [], opened = [];
  const react = {
   createElement: (type, props, ...children) => ({ type, props: props ?? {}, children: children.flat(Infinity).filter(x => x !== null && x !== false && x !== undefined) }),
   useState(initial) { const i = cursor++; if (!(i in states)) states[i] = initial; return [states[i], v => { states[i] = typeof v === 'function' ? v(states[i]) : v; }]; },
@@ -336,12 +336,12 @@ function clientHarness(rpc, extra = {}) {
  };
  runInNewContext(readFileSync(new URL('../../lib/client.js', import.meta.url), 'utf8'), {
   window: { confirm: extra.confirm, __ModuleLoader__: { load(e) { plugin = e.factory(() => react); } } },
-  setInterval(run) { timers.push(run); return timers.length; }, clearInterval() {}, ...extra,
+  setInterval(run, ms) { timers.push(run); timerIntervals.push(ms); return timers.length; }, clearInterval() {}, ...extra,
  });
  const nodes = tree => [tree, ...tree.children.filter(x => typeof x === 'object').flatMap(nodes)];
  const render = () => { cursor = 0; return plugin.AgentRelayPanel({ rpc, openSession(id) { opened.push(id); } }); };
  const flush = async () => { for (const run of effects.splice(0)) run(); await new Promise(r => setImmediate(r)); };
- return { nodes, render, flush, timers, opened, mountSettings() {
+ return { nodes, render, flush, timers, timerIntervals, opened, mountSettings() {
   let settings;
   plugin.apply({
    slots: {
@@ -1540,4 +1540,60 @@ test('Grok 前置安装页：展示专属详情文案、未登录不误报安装
   assert.equal(ui.nodes(tree).some(n => n.props?.role === 'alert'), false);
   const statusNode3 = ui.nodes(tree).find(n => n.props?.role === 'status');
   assert.ok(statusNode3 && statusNode3.children.join('').includes('无需改动，所有项已就绪'));
+});
+
+test("接力分组进行中不显示 0/N 已回传，且轮询按运行态退避并在打开抽屉时暂停", async () => {
+  const base = {
+    kind: "launch", trace_id: "trace-run", trace_title: "并行运行中任务", source_agent: "dsh",
+    source_session_id: "S0", created_at: 1000, updated_at: 2000,
+  };
+  let runningMode = true;
+  const ui = clientHarness({ async call(_, method) {
+    if (!method.endsWith("/relay_records")) return { ok: true, value: method.endsWith("/agents") ? [] : { items: [] } };
+    const items = runningMode
+      ? [
+          { ...base, id: "r1", request_id: "req-1", target_agent: "codex", target_session_id: "C1", status: "running", execution_status: "running", summary: "分支一" },
+          { ...base, id: "r2", request_id: "req-2", target_agent: "claude", target_session_id: "C2", status: "running", execution_status: "running", summary: "分支二" },
+        ]
+      : [
+          { ...base, id: "r1", request_id: "req-1", target_agent: "codex", target_session_id: "C1", status: "sent", delivery_status: "sent", summary: "分支一" },
+          { ...base, id: "r2", request_id: "req-2", target_agent: "claude", target_session_id: "C2", status: "sent", delivery_status: "sent", summary: "分支二" },
+        ];
+    return {
+      ok: true,
+      value: {
+        items,
+        counts: runningMode
+          ? { all: 1, running: 1, sent: 0, done: 0, warn: 0 }
+          : { all: 1, running: 0, sent: 1, done: 0, warn: 0 },
+        next_cursor: null,
+      },
+    };
+  } }, { document: { visibilityState: "visible" } });
+
+  let tree = ui.render(); await ui.flush(); tree = ui.render();
+  ui.nodes(tree).find(n => n.props["data-tab"] === "relay").props.onClick();
+  tree = ui.render(); await ui.flush(); tree = ui.render(); await ui.flush(); tree = ui.render();
+  const parentRow = ui.nodes(tree).find(n => n.props["data-dsh-part"] === "relay-parent");
+  const parentText = ui.nodes(parentRow).flatMap(n => n.children.filter(c => typeof c === "string")).join("");
+  assert.ok(parentText.includes("进行中"), `应显示进行中，实际: ${parentText}`);
+  assert.equal(parentText.includes("已回传"), false, "无结果时不得显示 0/2 已回传");
+  assert.equal(ui.timerIntervals.at(-1), 5_000, "存在进行中任务时按 5 秒轮询");
+
+  // 打开接力详情抽屉后不再新增后台轮询定时器
+  const countBeforeDrawer = ui.timers.length;
+  parentRow.props.onClick();
+  tree = ui.render(); await ui.flush(); tree = ui.render();
+  assert.equal(ui.timers.length, countBeforeDrawer, "打开详情抽屉时应暂停自动轮询");
+  // 关闭抽屉并切换到无进行中任务的列表，验证文案与 15 秒退避
+  runningMode = false;
+  ui.nodes(tree).find(n => n.type === "button" && n.children.includes("关闭")).props.onClick();
+  tree = ui.render(); await ui.flush(); tree = ui.render();
+  ui.nodes(tree).find(n => n.type === "button" && n.children.includes("刷新")).props.onClick();
+  tree = ui.render(); await ui.flush(); tree = ui.render(); await ui.flush(); tree = ui.render(); await ui.flush(); tree = ui.render();
+  const sentRow = ui.nodes(tree).find(n => n.props["data-dsh-part"] === "relay-parent");
+  const sentText = ui.nodes(sentRow).flatMap(n => n.children.filter(c => typeof c === "string")).join("");
+  assert.ok(sentText.includes("0/2 有结果"), `已送达但无结果应显示 0/2 有结果，实际: ${sentText}`);
+  assert.equal(sentText.includes("已回传"), false);
+  assert.equal(ui.timerIntervals.at(-1), 15_000, "空闲无进行中任务时退避至 15 秒");
 });

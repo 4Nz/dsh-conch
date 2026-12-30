@@ -1680,7 +1680,7 @@ export function renderInstallDrawer(ctx: InstallDrawerContext) {
   return h(
     Drawer,
     {
-      title: "前置安装接入",
+      title: "Conch 海螺 → 配置",
       className: "drawer drawer-wide",
       headerExtra,
       onClose,

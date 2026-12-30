@@ -7,7 +7,7 @@ description: 向豆包（小豆包/豆宝/豆子/豆姐/豆糕/包子/doubao）�
 
 使用同目录的 `start.mjs` 和 `send.mjs`，通过本机 DSH（大肥鱼）Agent Relay 向豆包（`doubao`，别名小豆包/豆宝/豆子/豆姐/豆糕/包子）创建新会话或继续多轮对话。Node.js >=24，DSH 插件必须运行。
 
-豆包接入在 DSH「前置安装接入 → 豆包」中采用**二选一模式控制**（默认**云端网页模式**，可切换为**本地 CLI 模式**，切换模式不删除另一套凭据）：
+豆包接入在 DSH「Conch 海螺 → 配置 → 豆包」中采用**二选一模式控制**（默认**云端网页模式**，可切换为**本地 CLI 模式**，切换模式不删除另一套凭据）：
 
 ## 模式差异与参数边界
 
@@ -24,7 +24,7 @@ description: 向豆包（小豆包/豆宝/豆子/豆姐/豆糕/包子/doubao）�
 - **复用同一会话 ID**：首次针对某个话题提问用 `start.mjs` 新建会话；拿到 `session_id` 后，**同一话题的后续追问必须复用该 `session_id` 调用 `send.mjs`**，避免一问一会话。
 - **多会话防串话确认**：当当前会话中已创建过 **2 个及以上豆包会话**且用户未明确指出继续追问哪一个话题（或是否新开会话）时，**严禁猜一个 `session_id` 直接发送**；必须先按「编号 + 标题/话题 + 短 ID（前 8 位）」列出已有豆包会话（并注明可新建会话），等用户确认后再发送。
 - **同会话串行**：同一豆包会话上一轮仍在执行时请等待完成再发下一条。
-- **来源记录**：从 Codex、Claude、Antigravity、Hermes 或 Grok 调用本 Skill 时，`send.mjs` / `start.mjs` 会把当前来源会话作为独立元数据写入 DSH 接力记录，不把路由尾注拼进豆包正文。
+- **来源记录**：从 Codex、Claude、Antigravity、Hermes 或 Grok 调用本 Skill 时，`send.mjs` / `start.mjs` 会把当前来源会话作为独立元数据写入 DSH 接力记录，不把路由尾注拼进豆包正文。若多来源环境变量冲突且未显式传入 `--source-agent`/`--source-session-id`，会自动降级为省略来源并输出警告，也可用 `--omit-source` 显式跳过。
 - **仅发送授权内容**：不要发送凭证、内部密钥或无关整段历史。为每次逻辑消息生成唯一 `request_id`（例如随机 UUID），同一请求重试或查询保持 ID 不变。
 
 ## 新建豆包会话（首轮）
@@ -65,7 +65,7 @@ node "<当前 Skill 绝对目录>/start.mjs" --status --request-id "<原任务 I
 
 - `status: "running"`：豆包仍在生成回复，请间隔几秒再次 `--status`。
 - `status: "completed"`：本轮完成，`reply` 字段为豆包完整回答。
-- `status: "failed"` / `"rejected"`：若提示未登录，网页模式引导用户在 DSH「前置安装接入 → 豆包」点击「登录豆包」；CLI 模式引导用户在终端运行 `doubao login` 完成扫码登录。
+- `status: "failed"` / `"rejected"`：若提示未登录，网页模式引导用户在 DSH「Conch 海螺 → 配置 → 豆包」点击「登录豆包」；CLI 模式引导用户在终端运行 `doubao login` 完成扫码登录。
 - `status: "unknown"`：结果未知，不要换 ID 重发，请提示用户核对原会话。
 
 ## 在同一豆包会话中持续多轮对话
@@ -102,4 +102,4 @@ node "<当前 Skill 绝对目录>/send.mjs" --resolve --session-name "<完整会
 
 ## 凭证与接入
 
-共用 `dsh-notify` 的本机通知配置（`DSH_AGENT_RELAY_CONFIG` 优先，其次 `$DSH_HOME/agent-relay/notification-client.json`，默认 `~/.dsh/agent-relay/notification-client.json`），以及 DSH「前置安装接入 → 豆包」中选择的激活模式与对应登录态。
+共用 `dsh-notify` 的本机通知配置（`DSH_AGENT_RELAY_CONFIG` 优先，其次 `$DSH_HOME/agent-relay/notification-client.json`，默认 `~/.dsh/agent-relay/notification-client.json`），以及 DSH「Conch 海螺 → 配置 → 豆包」中选择的激活模式与对应登录态。

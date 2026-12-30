@@ -4,7 +4,7 @@ import {
   formatAgentAliasSummary,
 } from "../agent-aliases.js";
 import { DEFAULT_CLEANUP_SETTINGS } from "../cleanup-settings.js";
-import { listRelayRecords } from "./relay-records.js";
+import { listRelayRecords, refreshDesktopJobs } from "./relay-records.js";
 import { fail, type EndpointHandler, type RelayContext } from "./types.js";
 import { relayFilters, type RelayFilterState } from "../../relay-history.js";
 import { integer, text, object } from "./validators.js";
@@ -95,7 +95,7 @@ export function createSessionHandlers(
           : {}),
       });
     },
-    relay_records(args) {
+    async relay_records(args) {
       const limit =
         args.limit === undefined ? 50 : integer(args.limit, "limit", 1, 100);
       const filter = (args.filter ?? "all") as RelayFilterState;
@@ -105,6 +105,7 @@ export function createSessionHandlers(
         key: text(raw.key, "cursor.key", 4096),
         updated_at: integer(raw.updated_at, "cursor.updated_at", 0, Number.MAX_SAFE_INTEGER),
       } : undefined;
+      await refreshDesktopJobs({ dataDir, store, adapters });
       return listRelayRecords({
         store, dataDir, limit, filter, cursor,
         includePageCursors: args.include_page_cursors === true,
