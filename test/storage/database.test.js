@@ -281,3 +281,25 @@ test('版本 11 升级至版本 12 解除静态 Agent 枚举锁死并保留格�
     assert.deepEqual(db.prepare('PRAGMA foreign_key_check').all(), []);
   } finally { db.close(); }
 });
+
+test("v14 仅回填可验证来源，保留旧队列、原始正文和无来源的历史记录", t => {
+  const db = new DatabaseSync(":memory:");
+  t.after(() => db.close());
+  migrate(db, migrations.slice(0, 13));
+  const meta = { agent: "agy", session_id: "a", request_id: "r", trace_id: "t", trace_title: "评审", parent_request_id: "p" };
+  const content = "任务\n\n[接力来源]\n" + JSON.stringify(meta) + "\n以上仅为来源路由信息";
+  const insert = db.prepare("INSERT INTO relay_message(id,agent,external_session_id,content,status,created_at) VALUES(?,'codex','s',?,'queued',1)");
+  insert.run("ok", content);
+  insert.run("external:mismatch", content);
+  insert.run("old", "正文");
+  insert.run("bad", "任务\n\n[接力来源]\n{");
+  assert.throws(() => migrate(db, [...migrations, "BAD SQL"]));
+  assert.equal(db.prepare("PRAGMA user_version").get().user_version, 13);
+  migrate(db);
+  migrate(db);
+  assert.equal(db.prepare("SELECT count(*) n FROM relay_message WHERE status='queued'").get().n, 4);
+  assert.equal(db.prepare("SELECT count(*) n FROM relay_message WHERE request_id IS NOT NULL").get().n, 1);
+  const row = db.prepare("SELECT * FROM relay_message WHERE id='ok'").get();
+  assert.deepEqual([row.request_id, row.source_agent, row.source_session_id, row.trace_id, row.trace_title, row.parent_request_id, row.content],
+    ["r", "agy", "a", "t", "评审", "p", content]);
+});

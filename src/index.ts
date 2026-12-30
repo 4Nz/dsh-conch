@@ -8,6 +8,7 @@ import { resolveDshHome } from "@deepseek-ai/dsh-home-paths";
 import { openRelayStore } from "./storage/index.js";
 import { registerTools } from "./tools.js";
 import { startHistoryCleanup } from "./services/cleanup.js";
+import { createCleanupSettingsStore } from "./services/cleanup-settings.js";
 
 import { createAdapterRegistry } from "./adapters/registry.js";
 import { createClaudeAdapter, createClaudeSessionWatcher } from "./adapters/claude/index.js";
@@ -238,6 +239,18 @@ function startFullRuntime(
 ): { relay: RelayService; stop: () => Promise<void> } {
   const relayDir = join(dataDir, "conversations");
   const agentAliases = createAgentAliasStore(join(dataDir, "agent-aliases.json"));
+  const cleanupSettings = createCleanupSettingsStore(
+    join(dataDir, "cleanup-settings.json"),
+    {
+      onWarn: (message, error) =>
+        ctx.logger.warn("[agent-relay] %s%s", message, error ? `: ${error}` : ""),
+    },
+  );
+  try {
+    cleanupSettings.ensure();
+  } catch (error) {
+    ctx.logger.warn("[agent-relay] cleanup settings init failed: %s", error);
+  }
   try {
     agentAliases.ensure();
     const initialAliases = agentAliases.read();
@@ -438,7 +451,9 @@ function startFullRuntime(
     injectSystemNotice: (id, text) => dshDelivery.injectNotice(id, text),
     onQueued: () => channel.tick(),
     setup,
+    cleanupSettings,
     doubaoMode: () => doubaoModeStore.mode(),
+    dataDir,
   });
   const operations = new Set<Promise<unknown>>();
   bridge.recover();
@@ -560,6 +575,14 @@ function startFullRuntime(
     stopCleanup = startHistoryCleanup({
       store,
       dataDir,
+      settings: () => cleanupSettings.read(),
+      onStaleExpired: (summary) =>
+        ctx.logger.warn(
+          "[agent-relay] reclaimed stale non-terminal relay records: jobs=%d messages=%d notices=%d",
+          summary.jobs,
+          summary.messages,
+          summary.notices,
+        ),
       onError: (error) =>
         ctx.logger.warn("[agent-relay] history cleanup failed: %s", error),
     });

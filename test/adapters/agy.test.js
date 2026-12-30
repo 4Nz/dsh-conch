@@ -664,3 +664,14 @@ test("AgyAdapter：本地索引表结构变更时抛出 schema_incompatible 错�
     (error) => error?.code === "schema_incompatible" && /表结构已变更/.test(error?.message ?? ""),
   );
 });
+
+test("桌面桥接以 system 发送时只识别完整接力来源，仍按原正文与步号匹配", () => {
+  const content = "评审\n\n[接力来源]\n" + JSON.stringify({agent:"codex",session_id:SESSION_A,request_id:"r1"});
+  const injected = (step_index, body) => ({step_index, source:"SYSTEM", type:"SYSTEM_MESSAGE", status:"DONE",
+    content: "<SYSTEM_MESSAGE>\n[Message] timestamp=2026-12-11T06:21:38Z sender=system priority=MESSAGE_PRIORITY_HIGH content=" + body + "\n</SYSTEM_MESSAGE>"});
+  const parsed = parseAgyTranscript([injected(1, "系统通知"), injected(2, content), injected(3, "无效\n\n[接力来源]\n{}"),
+    {step_index:4,source:"MODEL",type:"PLANNER_RESPONSE",status:"DONE",content:"意见已整理"}].map(x=>JSON.stringify(x)).join("\n"));
+  assert.equal(parsed.entries.length, 2);
+  const progress = agyMessageProgress(parsed, {message_id:"m",content,external_ref:"agy-after:1",created_at:0});
+  assert.equal(progress.reply, "意见已整理");
+});

@@ -53,7 +53,7 @@ export type AcceptResult =
   | { status: "rejected"; reason: string };
 
 export const NOT_ENABLED =
-  "该会话未启用 Agent Relay channel，请退出后用 claude 重新进入（需先完成前置安装接入）";
+  "该会话未启用 Agent Relay channel，请退出后用 claude 重新进入（需先在「Conch 海螺 → 配置 → Claude Code」完成安装）";
 const NO_CHANNEL_FLAG_HINT =
   "请退出该 Claude 终端，新开终端（或先执行 source 加载 shell 配置）后，再用 claude --resume <会话 ID> 重新进入";
 

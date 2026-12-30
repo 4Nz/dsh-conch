@@ -4,11 +4,11 @@
 
 如果你只是安装和使用插件，按下面顺序即可：
 
-1. 确认 Node.js 24 或更高版本、DSH `>=0.2.0 <0.5.0`，并确认要接入的 Claude 或 Codex 已在本机安装并登录。
-2. 下载同一版本的 `.tgz` 和 `SHA256SUMS`，校验安装包后，通过 DSH 插件管理入口安装、启用并重启宿主。
-3. 在「任务跟踪 → 前置安装接入」选择 Claude 或 Codex，点击「安装 / 修复」。Claude 需要重新打开启用 channel 的会话；Codex 需要保持本机 daemon 可用。
-4. 如果要接收外部 Agent 主动通知，把随包 Skill 安装到 Agent 能扫描的项目目录。凭证由前置安装接入生成，只保存在本机私有目录。
-5. 在「任务跟踪 → 新建订阅」选择外部会话，填写可选主题和失败阈值，等待页面显示实际规划频率。
+1. 确认 Node.js 24 或更高版本、DSH `>=0.2.0 <0.5.0`，并安装、登录你准备接入的 Agent。
+2. 在 DSH 插件市场安装并启用 `@nz_in_dva/dsh-conch`，然后重启宿主。离线安装时下载同一版本的 `.tgz` 和 `SHA256SUMS`，校验后通过插件管理入口安装。
+3. 打开侧栏「Conch 海螺 → 配置」，选中左侧的 Agent，点击「检查安装状态」，按提示安装或修复。给 Claude 终端会话发消息需要启用 channel，给 Codex 桌面或 CLI 会话发消息需要本机 daemon 在线。
+4. 要在 DSH 对话中管理订阅，请将随包的 `dsh-agent-relay` Skill 安装到 DSH 使用的项目。外部 Agent 的 `dsh-notify` 和本机通知凭证由上一步的接入流程配置。
+5. 在「Conch 海螺 → 订阅 → 新建订阅」选择外部会话和接收会话，按需填写关注主题和失败阈值。点击创建后的订阅行查看实际规划频率。
 
 创建订阅后，关注期从创建起最多 24 小时；没有变化时不会发送提醒，单轮完成也不会自动结束。结束关注、暂停关注和屏蔽 push 是不同操作，遇到 `unknown_attention` 应先核对原会话和事件详情，不要直接重发。
 
@@ -35,7 +35,7 @@ Codex 正常 unknown 的说明移至 runtime_note，runtime_error 为 null；新
 
 ## T1-T2-T3-T7 定向消息升级注意（2026-11-23）
 
-追加 SQLite v9 的独立定向消息队列。按既有步骤离线备份；旧插件不能读取升级后的数据库，回滚须恢复同一时点配套数据。插件和 `dsh-notify` Skill 需要一起更新，升级后在前置安装接入执行安装/修复。新脚本定向发送使用 `/api/agent-relay/notifications/targeted`，旧插件 404 时明确拒绝，不向默认会话回退。
+追加 SQLite v9 的独立定向消息队列。按既有步骤离线备份；旧插件不能读取升级后的数据库，回滚须恢复同一时点配套数据。插件和 `dsh-notify` Skill 需要一起更新，升级后在「Conch 海螺 → 配置」安装或修复。新脚本定向发送使用 `/api/agent-relay/notifications/targeted`，旧插件 404 时明确拒绝，不向默认会话回退。
 
 新增 `--dsh-session-name` 与 `--dsh-session-id`；仅影响本次，默认通知路由和订阅不变。目标名称重名返回候选，先确认再使用真实 ID。202 仅表示接收；定向回执额外给出 `delivery_status`，delivered 不等于 DSH 处理完成。定向消息目前不进入订阅看板/桥梁事件弹窗，送达后使用已有侧栏未读机制；投递状态可用相同来源、目标、内容与 request_id 重试请求核对，重复请求不会重新投递。
 
@@ -45,7 +45,15 @@ Codex 正常 unknown 的说明移至 runtime_note，runtime_error 为 null；新
 
 追加 SQLite v11 迁移，扩展订阅、消息与定向通知表的 `agent` 约束以支持 `agy`（Google Antigravity），迁移在事务内保留全部历史数据、外键与索引；升级前仍须按下文离线备份，旧版插件不能读取 v11 数据库。
 
-前置安装接入新增 Antigravity（`agy`）选项，兼容 macOS 与 Windows：直接向全局 `.gemini/config/skills/`（Windows 为 `%USERPROFILE%\.gemini\config\skills\`）安装 `dsh-notify`、`create-agent-notify` 及勾选的 `claude-notify`、`codex-notify`、`agy-notify`，并写入 `.gemini/config/sidecars/dsh-agent-relay/sidecar.json` 与桥接凭证（不自动修改用户 `config.json`）。安装后需在 Antigravity `Settings -> Customizations -> Sidecars` 启用 `DSH Agent Relay Bridge` 以支持向桌面/IDE 活跃会话发送消息；`agy-notify` 支持向已有在线会话发送、查原请求进度，以及确认真实目录后通过 `agy` CLI 后台新建会话。架构与实测记录见 `docs/research/T1-T2-T3-T5-T6-T7-antigravity-adapter-relay.md`。
+「Conch 海螺 → 配置」新增 Antigravity（`agy`）选项，兼容 macOS 与 Windows：直接向全局 `.gemini/config/skills/`（Windows 为 `%USERPROFILE%\.gemini\config\skills\`）安装 `dsh-notify`、`create-agent-notify` 及勾选的 `claude-notify`、`codex-notify`、`agy-notify`，并写入 `.gemini/config/sidecars/dsh-agent-relay/sidecar.json` 与桥接凭证（不自动修改用户 `config.json`）。安装后需在 Antigravity `Settings -> Customizations -> Sidecars` 启用 `DSH Agent Relay Bridge` 以支持向桌面/IDE 活跃会话发送消息；`agy-notify` 支持向已有在线会话发送、查原请求进度，以及确认真实目录后通过 `agy` CLI 后台新建会话。架构与实测记录见 `docs/research/T1-T2-T3-T5-T6-T7-antigravity-adapter-relay.md`。
+
+## T1-T3.4-T6-T7.6 海螺接力历史与 SQLite v14 迁移升级注意
+
+本阶段将侧栏入口更名为「Conch 海螺」，并在 SQLite v14 迁移中为 `relay_message` 表追加 `request_id`、`source_agent`、`source_session_id`、`trace_id`、`trace_title`、`parent_request_id` 字段及索引。迁移在单个事务内幂等执行，仅对带有可核实 `[接力来源]` 且主键匹配的历史记录回填结构化字段，原消息正文、订阅与队列数据完整保留；无法核实的旧记录保持 `NULL`。
+
+- **升级前备份**：按本文「升级、备份与回滚」步骤，先完全退出使用该数据目录的 DSH 实例，离线备份整个 `$DSH_HOME/agent-relay` 目录（包含 SQLite 主库、可能残留的 WAL/SHM、凭证、`background-jobs`、`conversations` 及 `cleanup-settings.json`）以及对应 DSH 宿主状态与旧版 `.tgz` 包。
+- **回退要求（不可逆 Schema 升级）**：升级后数据库 `PRAGMA user_version` 升至 `14`，旧版插件会拒绝打开更高版本的数据库。如需回退至 v13 及以下版本，**不能仅降级插件包**，必须先停止宿主、另存升级后的数据目录，再配套恢复旧版插件及同一时点的 v13 离线快照（快照不包含备份之后产生的新记录，恢复后须人工核对已投递通知与外部请求，切勿盲目重放）。
+- **历史保留与清理配置**：清理开关与保留期（默认接力 30 天、已结束订阅 7 天）保存在 `$DSH_HOME/agent-relay/cleanup-settings.json`，可在「Conch 海螺 → 配置 → 昵称与维护」调整；若配置文件损坏或读取异常，系统按失败关闭策略自动停用定时清理并记录警告日志，避免误删历史。未决/未知/损坏的后台任务或消息在保留期之外享有 7 天陈旧宽限期，超期后连同其关联链路一起按策略回收并记入告警日志。
 
 ## 交付方式与兼容性
 
@@ -53,7 +61,7 @@ Codex 正常 unknown 的说明移至 runtime_note，runtime_error 为 null；新
 
 包声明 DSH 范围 `>=0.2.0 <0.5.0`，Cordis `^4.0.4`（兼容 `4.2.0` / `4.3.0`）；`@deepseek-ai/dsh-tools` 与 `@deepseek-ai/dsh-home-paths` 统一声明在 `peerDependencies`（`>=0.2.0 <0.5.0 || ^0.2.0-rc.1 || ^0.2.1-rc.1 || ^0.2.2-rc.1 || ^0.2.3-rc.1 || ^0.3.0-rc.1 || ^0.4.0-rc.1`），不再放入 `dependencies`，以兼容 DSH Web（`0.2.1-rc.2` / `0.3.0-rc.2` / `0.4.x`）与 DSH Desktop（`0.2.2-rc.5+` / `0.3.0-rc.4` / `0.4.0-rc.1` / `0.4.x`）及其插件市场（官方插件管理与 `dshmarket`）的兼容性校验，避免 pnpm 额外安装旧版宿主包造成遮蔽。包内随附 256 KiB 以内的 `assets/plugin-icon.png` 图标以及 `locale/en.json`、`locale/zh.json` 多语言元数据，供桌面版内置插件管理与发现页展示。Claude、Codex、Antigravity 的可执行文件、socket 和用户授权由本机提供，不随包分发。
 
-在 DSH 桌面版（Electron `ELECTRON_RUN_AS_NODE=1`）运行时，前置安装接入与外部 CLI 命令解析会自动优先定位桌面版内置独立 Node（`$DSH_PRIMARY_RUNTIME/dependencies/node/...`）或 PATH 中的真实 `node`（跳过依赖宿主变量的 `runtime/bin/node` 包装脚本），不会把 Electron 主程序路径写入 Claude MCP 或 Antigravity Sidecar 配置，并在拉起外部 CLI / 浏览器子进程时剥离 `ELECTRON_RUN_AS_NODE` 标记。
+在 DSH 桌面版（Electron `ELECTRON_RUN_AS_NODE=1`）运行时，「Conch 海螺 → 配置」安装检查与外部 CLI 命令解析会自动优先定位桌面版内置独立 Node（`$DSH_PRIMARY_RUNTIME/dependencies/node/...`）或 PATH 中的真实 `node`（跳过依赖宿主变量的 `runtime/bin/node` 包装脚本），不会把 Electron 主程序路径写入 Claude MCP 或 Antigravity Sidecar 配置，并在拉起外部 CLI / 浏览器子进程时剥离 `ELECTRON_RUN_AS_NODE` 标记。
 
 ## 开发迭代与发布准备
 
@@ -66,9 +74,17 @@ rtk npm run release:prepare
 
 产物位于 `dist/<版本>/`：安装包、`SHA256SUMS` 和 `release.json`。验证包括类型检查、全量单元测试、清空 lib 后构建、exports/Skill/文件白名单、真实 tarball 临时安装（禁用安装脚本）、服务端导入、前端 loader 注册、包版本和临时数据库重开。临时安装依赖 registry 网络或本机缓存。
 
-安装包包含中英文 README 和 `docs/images/showcase/` 中明确列入白名单的 7 张展示图。npm 会自动收录 `README.en.md`，因此发布检查也必须显式允许并校验该文件；新增展示图时需同步更新打包配置、发布白名单和回归测试。
-
 这些检查不启动真实 DSH，不调用外部 Agent、不产生模型费用，不能替代 T7。发布前另行记录 T7.1～T7.5 的版本、日期、步骤、结果和未验证项；原生设置页、真实 push 投递、重启对账、未知结果防重及忙碌会话转发均需实际验收。
+
+### 市场卡片、截图与插件详情
+
+- **卡片简介**来自社区目录的 [Conch 条目](https://github.com/awesome-dsh-plugin/awesome-dsh-plugin/blob/main/data/plugins/4Nz__dsh-conch.yml)。修改简介时同步更新该条目的 `description.zh`、`description.en` 和插件内 `locale/zh.json`、`locale/en.json` 的 `meta.description`。npm 简介取自 `package.json` 的 `description`。
+- **卡片缩略图**来自社区目录的 `plugins.json`。市场定时读取插件默认分支根目录的 [`screenshots.json`](https://github.com/4Nz/dsh-conch/blob/main/screenshots.json)。按[市场规范](https://github.com/awesome-dsh-plugin/awesome-dsh-plugin/blob/main/contributing.md#L240-L269)填写 1 至 8 条仓库相对路径，图片与清单一起合入 `main` 即可，单独换图无需向市场提 PR 或发布 npm 包。
+- **展示顺序**按 `dshmarket` 1.89.1 核对。普通列表卡片最多展示前 3 张可用图，依次为 Logo、昵称分工、接力树。详情图集最多 6 张，另有订阅、配置和回传结果。没有声明截图时，普通卡片不显示缩略图，打开详情才会尝试从 README 提取图片。
+- **市场首图**单独使用 `docs/images/market-cover.png`，按卡片缩略图的 3∶2 比例排版。它和 `screenshots.json` 都由市场从 GitHub 读取，无需打进 npm 包。README 保留横幅版 Logo。
+- **插件说明**由 `locale/*.json` 的 `meta.detail` 指向 `README.md` 和 `README.en.md`。两份说明另保留旧版 Claude 收发消息合图。图片统一使用 `https://raw.githubusercontent.com/4Nz/dsh-conch/main/docs/images/showcase/` 下的 PNG 绝对链接。新增、删除或改名时，同步核对 `screenshots.json`、`scripts/release.mjs` 和 `test/scripts/release.test.js` 的文件清单。
+
+新截图统一使用浅色主题和演示数据。会话里用昵称说明分工，隐藏工具调用细节，避免展示私人会话、本机真实路径或凭证。市场构建后可在 [plugins.json](https://awesome-dsh-plugin.com/plugins.json) 中查找 `4Nz/dsh-conch`，核对简介和 `screenshots`，再刷新市场列表查看卡片。
 
 ## 安装
 
@@ -101,7 +117,7 @@ DSH 桌面版使用独立的 `desktop` profile（默认 `~/.dsh/profiles/desktop
    - macOS：`"/Applications/DeepSeek Harness.app/Contents/Resources/runtime/cli/bin/dsh" plugin --profile desktop add --save-exact @nz_in_dva/dsh-conch`（或传入本地 `.tgz` 绝对路径）。
    - 注意：npm 全局安装的普通 `dsh` CLI 不能直接管理保留的 `desktop` profile，须使用桌面应用自带的插件管理界面或桌面版内置 CLI。
 
-安装后重启桌面应用。插件启动后会自动校验已接入的 Agent（含此前安装过的可选接力 Skill），并在备份后自动更新插件自有的过期配置与脚本（例如将旧 Electron 路径刷新为独立 Node，绝不触碰未接入的 Agent 或用户手动改过的冲突文件；如需禁用自动更新可设 `DSH_AGENT_RELAY_DISABLE_AUTO_SETUP_SYNC=1`）。若有新增缺项、人工改动冲突或需重启 Claude 终端/启用 Antigravity Sidecar，侧栏图标与「任务跟踪」顶部引导横幅会给出明确提示与一键修复入口。
+安装后重启桌面应用。插件启动后会自动校验已接入的 Agent（含此前安装过的可选接力 Skill），并在备份后自动更新插件自有的过期配置与脚本（例如将旧 Electron 路径刷新为独立 Node，绝不触碰未接入的 Agent 或用户手动改过的冲突文件；如需禁用自动更新可设 `DSH_AGENT_RELAY_DISABLE_AUTO_SETUP_SYNC=1`）。若有新增缺项、人工改动冲突或需重启 Claude 终端/启用 Antigravity Sidecar，「Conch 海螺」的配置页签与顶部引导横幅会给出明确提示与一键修复入口。
 
 ### Windows 安装
 
@@ -128,39 +144,41 @@ Windows Skill 目录使用 junction，不要求管理员或开发者模式；其
 
 「新建订阅」可直接选择已有 Codex 桌面/CLI 会话，不要求先创建 Relay 后台会话。插件优先连接既有 daemon；已有会话的消息通过官方队列发送，daemon 暂时未加载时先入队，打开原聊天后由原实例消费。默认 daemon 不可用时，插件可以使用本机官方 `codex app-server --listen stdio://` 子进程读取历史；这个回退连接只允许列会话和读历史，不执行 resume、新轮次或排队发送，查询后回收自有进程。历史查询可用不代表原桌面会话的实时状态可知，`notLoaded` 仍不能视为空闲或完成。
 
-需要 DSH 启动环境能找到 Codex CLI。若本机仅安装了 Codex Desktop（无独立 CLI），在「前置安装接入」首次安装 Codex 时会默认执行 `npm install -g @openai/codex`；Windows 下若 PowerShell 执行策略拦截 npm 生成的 `%APPDATA%\npm\codex.ps1`（`PSSecurityException`），前置安装会自动备份并移除该标准 npm `.ps1` shim，使 PowerShell 直接解析到同目录 `codex.cmd`（不修改系统执行策略；后续通过 npm 升级重新生成 `.ps1` 时可再次点击「安装 / 修复」或显式运行 `codex.cmd`）。Windows 支持桌面自带 `codex.exe`；npm 安装的 `codex.cmd`/`codex.ps1` 解析到同目录官方包的 `node_modules/@openai/codex/bin/codex.js`，由 Node 启动，不执行 shell。macOS 沿用 PATH 及常见全局目录中的可执行入口。可选 `DSH_CODEX_BIN` 指定官方可执行文件或 JS 入口的绝对路径；不接受带参数的命令字符串。
+需要 DSH 启动环境能找到 Codex CLI。若本机仅安装了 Codex Desktop（无独立 CLI），在「Conch 海螺 → 配置 → Codex」首次安装时会默认执行 `npm install -g @openai/codex`；Windows 下若 PowerShell 执行策略拦截 npm 生成的 `%APPDATA%\npm\codex.ps1`（`PSSecurityException`），前置安装会自动备份并移除该标准 npm `.ps1` shim，使 PowerShell 直接解析到同目录 `codex.cmd`（不修改系统执行策略；后续通过 npm 升级重新生成 `.ps1` 时可再次点击「安装 / 修复」或显式运行 `codex.cmd`）。Windows 支持桌面自带 `codex.exe`；npm 安装的 `codex.cmd`/`codex.ps1` 解析到同目录官方包的 `node_modules/@openai/codex/bin/codex.js`，由 Node 启动，不执行 shell。macOS 沿用 PATH 及常见全局目录中的可执行入口。可选 `DSH_CODEX_BIN` 指定官方可执行文件或 JS 入口的绝对路径；不接受带参数的命令字符串。
 
 显式指定自定义 socket 时连接失败不自动切换，防止掩盖错误端点。消息发送和后台会话创建仍要求可用的原 daemon 写连接；历史查询连接不会接管桌面会话。平台与真实链路验收结果另见任务验收文档，CLI 帮助存在不等于真实订阅通过。
 
 ## Skill 安装与升级
 
-### T2-T3-T4-T6-T7 跨 Agent 接力（2026-11-20）
+### T2-T3-T4-T6-T7 跨 Agent 接力
 
-前置安装接入新增两个独立的可选项，默认不勾选：`claude-notify` 向 Claude 发送，`codex-notify` 向 Codex 发送。选择上方 Agent 表示把 Skill 安装到哪个 Agent 的用户目录。例如在 Codex 页勾选 `claude-notify`，即可在 Codex 内要求“把方案交给 Claude 会话 UUID 审查”。两个选项都可安装到任一 Agent，尊重 `CODEX_HOME` / `CLAUDE_CONFIG_DIR`。取消勾选不卸载；再次勾选可检查并更新。基础接入自检不要求安装可选 Skill。
+在「Conch 海螺 → 配置」左侧选择发送方，右侧按接收方选择接力 Skill。页面根据本机检测结果预选可用目标。例如在 Codex 页勾选 `claude-notify`，即可在 Codex 内要求“把方案交给 Claude 会话 UUID 审查”。安装遵循 `CODEX_HOME` / `CLAUDE_CONFIG_DIR` 等用户目录设置。取消勾选不会卸载已安装的 Skill。
 
-安装复制每个目录的 `SKILL.md`、`send.mjs`、`directory.mjs` 和 `start.mjs`，`claude-notify` 还包含 `open.mjs`；安装本身不会开模型会话。可选 Skill 的文件摘要保存在同目录 `.agent-relay-skill.json`，升级前分别备份说明和全部脚本，旧版自有安装可补上目录查找/启动脚本；发现不同来源或用户修改时返回冲突，不覆盖。项目链接安装脚本仍只处理原 `dsh` / `external` / `all` 范围；需要可选接力 Skill 时使用前置安装页面。
+接力 Skill 包含 `SKILL.md`、`send.mjs` 和 `start.mjs`，本地 Agent 另有 `directory.mjs`，`claude-notify` 还包含 `open.mjs`。安装时不会开启模型会话。文件摘要保存在同目录的 `.agent-relay-skill.json` 中。升级前会备份说明和脚本，发现来源不同或用户修改时会报告冲突并保留原文件。项目链接安装脚本只处理 `dsh` / `external` / `all` 范围，可选接力 Skill 在「Conch 海螺 → 配置」中安装。
 
-两者共用 `dsh-notify` 的 `notification-client.json` 和 Bearer token，不增加凭证配置；现有共享 token 也因此具备向本机外部会话发送消息的能力。脚本每次读取配置，只访问 127.0.0.1，不跟随重定向。DSH 插件须保持运行，消息经本机 HTTP 薄入口复用 Adapter，不经 DSH 模型、不自动创建关注或接收会话。Claude 终端持有会话依赖 channel，终端退出时此入口拒绝发送，不回退到后台 resume；Codex 使用 daemon 官方队列，此入口拒绝 Relay 专用后台绑定。原 DSH 的发送行为保持原规则。
+接力 Skill 与 `dsh-notify` 共用 `notification-client.json` 和 Bearer token。脚本每次读取本机配置，只访问 `127.0.0.1`，不跟随重定向。请保持 DSH 插件运行。直连接力通过本机 HTTP 接口调用 Adapter，无需 DSH 模型转述，也不会自动创建订阅或接收会话。此入口向 Claude 终端会话发送时依赖 channel，终端退出后拒绝发送。向 Codex 会话发送时使用 daemon 官方队列，不接管 Relay 专用后台会话。
 
-发送路径是 `POST /api/agent-relay/messages`，字段为目标 `agent`、真实 `external_session_id`、稳定 `request_id` 和不超过 16000 字符的 `content`。查询路径是 `POST /api/agent-relay/messages/status`，仅传 `request_id`。发送 HTTP 202 只表示消息记录已接收，必须读取返回的 `status`（sending、queued、sent、rejected、failed、unknown）；sent 不等于任务完成。另有 `POST /api/agent-relay/sessions/resolve` 接受 `agent`、`session_name`，只返回同名候选的 ID、标题、目录和活动时间；达到 1000 条查找上限返回 incomplete，不声明唯一。另有 `POST /api/agent-relay/messages/progress`，按原 request_id 只读核对对应消息的进度和回复，最多返回 16000 字符并标记截断；不调用模型、不发送消息、不触碰订阅。所有入口均要求同一 Bearer token，发送回执不原样回显正文。
+向已有会话发送使用 `POST /api/agent-relay/messages`。传入目标 `agent`、真实 `external_session_id`、稳定的 `request_id` 和 `content`。HTTP 202 仅表示接收了请求，仍需读取返回的 `status`。所有接口均要求同一 Bearer token，发送回执不会原样回显正文。
 
-同一 request_id 不得换目标、正文或来源；并发重试、重启后的重试只返回已有消息状态。记录沿用 30 天历史清理，清理后不保证防重；超时或 unknown 先用原 ID 查询，404 也不能证明未发送。发送与后台新建默认从当前运行环境附加来源 Agent、会话 ID 和请求 ID，也支持成对的 `--source-agent` / `--source-session-id`；来源仅用于路由，只有用户明确要求才附加回传任务，不自动无限接力。没有可靠来源时返回提示，不猜测。升级前未带来源的旧发送请求需以 `--omit-source` 保持原文，补充来源使用新 request_id；后台旧记录不改写、不重跑。来源后缀计入正文 16000 字符上限。
+`POST /api/agent-relay/messages/status` 只需原 `request_id`。`POST /api/agent-relay/messages/progress` 按原 ID 只读核对进度与回复，最多返回 16000 字符并标记截断，不调用模型、不发送消息、不改变订阅。超时或 `unknown` 时先查原请求，404 也不能证明从未发送。并发和重启后重试必须保持目标、来源、正文与请求 ID 一致。接力记录默认保留 30 天，可在「配置 → 昵称与维护」调整，记录清理后不保证防重。
 
-有有效会话 ID 时直接发送；完整会话名先精确查询，重名由用户选择。没有目标会话时，先验证用户给出的目录，或按项目名用 `directory.mjs` 查找：macOS Spotlight 查已索引目录，递归补查用户主目录，可用 `--root` 补查其他磁盘。未指定、无结果、歧义或搜索不完整时继续询问，确定真实可访问的绝对目录后才创建，不自动用当前目录/新目录替代。
+发送与新建默认附加来源 Agent、会话 ID 和请求 ID，也支持成对指定 `--source-agent` 与 `--source-session-id`。旧请求未附来源时，重试须以 `--omit-source` 保持原文。来源后缀计入正文上限，转发为 2000 个 UTF-16 码元，新建为 16000 个。用户明确授权同一任务分给多个目标时，各分支使用同一 `--trace-id` 和 `--trace-title`，每次派发使用独立的 `--request-id`。已获授权的下游接力沿用链路 ID，并用 `--parent-request-id` 指向直接上游。关联信息仅用于展示，不授予转发或回传权限。
 
-默认新建采用官方 CLI 后台执行：`start.mjs --cwd <绝对目录> --request-id <唯一ID> --content-file <正文文件>`，不打开终端。`start.mjs --status --request-id <原ID>` 只读查询本次执行状态、真实会话 ID 和结果。两端都保留独立会话及私有记录；启动与执行锁保证同一请求不重复执行，异常或失去心跳标记 unknown，不自动恢复任务。记录位于 `$DSH_HOME/agent-relay/background-jobs/<agent>/`；完整结果保存在 result.txt，返回正文截断时可按 result_file 读取。CLI 权限配置仍生效，后台模式无法交互审批时可能拒绝工具。
+有明确会话 ID 时直接发送。按标题检索时，`POST /api/agent-relay/sessions/resolve` 接收 `agent` 和 `session_name`，只返回同名候选的 ID、标题、目录和活动时间。重名或达到 1000 条查找上限且结果不完整时，先请用户确认。新建本地会话前需要确认真实目录，可以用 `directory.mjs` 按项目名查找。macOS 可先用 Spotlight 查已索引目录，其他磁盘可指定 `--root`。不得自动用当前目录替代。豆包云端网页模式无需工作目录。
+
+新建本地任务使用 `start.mjs --cwd <绝对目录> --request-id <唯一ID> --content-file <正文文件>`。Claude、Hermes 和 Grok 默认在后台执行。Codex 和 Antigravity 优先尝试桌面端，桌面不可用时可回退到 CLI。已派发且结果未知的任务不会自动重跑。`start.mjs --status --request-id <原ID>` 只读查询执行状态、真实会话 ID 和结果。后台记录位于 `$DSH_HOME/agent-relay/background-jobs/<agent>/`，返回正文截断时可按 `result_file` 读取完整结果。CLI 权限配置仍生效，后台模式无法交互审批时可能拒绝工具。
 
 用户明确要求回传时，可以给 start.mjs 增加 `--reply-agent` 和 `--reply-session-id`。启动器只把用户授权的回传目标和固定结果 request_id 写入任务，执行 Agent 自己调用对应发送 Skill；启动器不自动发送，不承诺模型不会漏发。只要求发送时不默认回传或轮询。回到运行中的 Claude 仍需 channel，发起方提交后应结束当前轮。执行完成与结果发送成功分开判断。
 
 已有目标使用 `send.mjs --progress --request-id <发送ID>`：Claude 按 channel 消息 ID 定位；Codex 核对原正文和消息毫秒时间，同文多轮、缺少证据或分页上限时返回 unknown，不能拿旧回复冒充结果。`--status` 仍只表示投递状态。不同模式的请求记录不互换。
 
-用户明确要求可见会话时保留原路径：macOS Claude 使用 open.mjs；Codex 有桌面原生工具时按项目目录创建，否则 `codex app <目录>` 只打开界面，需人工提交首条消息。后台 CLI 不冒充桌面创建，也不伪造客户端身份。
+Codex 可选 `--desktop-queue` 排队模式。macOS 上的 Claude 可显式使用 `open.mjs` 打开可见终端。
 
 验证记录见 `docs/research/T3.4-T6.6-T7.6-visible-handoff-validation.md`。安装 Skill 后仍须部署相同构建的插件并重载宿主，使新增 HTTP 查询入口生效；刷新页面不会更新服务端代码。
 
 通知 Skill 已由 `external-agent-notification` 更名为 `dsh-notify`，使用时可说“完成后用 dsh-notify 通知我”。新安装使用短名称；旧项目链接通过 `--scope external --update` 迁移，安装器仅处理记录匹配的自有链接，用户修改过的内容不会被覆盖。迁移后旧路径不再可用，请同步更新自己保存的命令。
 
-Claude/Codex 用户目录内已复制安装的旧 Skill 不会被自动删除，其发送脚本仍可使用。请在前置安装接入页安装新版 `dsh-notify`，验证后自行移除旧 Skill 目录，避免两个名称同时出现。无安装记录的旧项目链接须人工核对后迁移。
+Claude/Codex 用户目录内已复制安装的旧 Skill 不会被自动删除，其发送脚本仍可使用。请在「Conch 海螺 → 配置」安装新版 `dsh-notify`，验证后自行移除旧 Skill 目录，避免两个名称同时出现。无安装记录的旧项目链接须人工核对后迁移。
 
 前置安装检查会核对随包 `dsh-notify/SKILL.md`、`send.mjs` 和用户目录中的对应文件。只有旧名称时，新名称仍判为未安装；点击「安装 / 修复」后写入新版文件。随包文件缺失时返回不可用，安装存在未就绪项时不会显示「所有项已就绪」或「安装完成」。检查本身只读，不自动修改用户文件。
 
@@ -169,11 +187,11 @@ Claude/Codex 用户目录内已复制安装的旧 Skill 不会被自动删除，
 
 从 0.1.1 起，外部通知 Skill 包含 `SKILL.md` 和 `send.mjs`，手动安装时必须同时复制两个文件；项目链接安装自动包含整个目录。发送脚本需要 Node.js >=24，在 macOS 与 Windows 使用相同 Node 实现。
 
-通知凭证在「任务跟踪 → 前置安装接入」安装时自动生成，写入 `$DSH_HOME/agent-relay/notification-client.json`，其中包含明文通知凭证和本机 HTTP 地址；外部 Agent 的发送脚本直接读取该文件，不再需要单独设置页或「复制凭证」。凭证为纯明文存储，仅保存在本人私有目录。
+通知凭证在「Conch 海螺 → 配置」安装时自动生成，写入 `$DSH_HOME/agent-relay/notification-client.json`，其中包含明文通知凭证和本机 HTTP 地址；外部 Agent 的发送脚本直接读取该文件，不再需要单独设置页或「复制凭证」。凭证为纯明文存储，仅保存在本人私有目录。
 
-发送器每次读取客户端配置，因此凭证变化后无需重启外部 Agent。不把 token 写入环境变量。配置路径优先使用 `DSH_AGENT_RELAY_CONFIG` 指定的绝对路径，否则使用 `DSH_HOME`，最后回退当前用户主目录的 `.dsh`。macOS 默认 `~/.dsh/agent-relay/notification-client.json`；Windows 默认 `%USERPROFILE%\.dsh\agent-relay\notification-client.json`。自定义 home 或端口的实例重新生成后会写入当前实际地址；外部 Agent 未继承自定义 home 时使用前置安装接入页显示的配置路径。
+发送器每次读取客户端配置，因此凭证变化后无需重启外部 Agent。不把 token 写入环境变量。配置路径优先使用 `DSH_AGENT_RELAY_CONFIG` 指定的绝对路径，否则使用 `DSH_HOME`，最后回退当前用户主目录的 `.dsh`。macOS 默认 `~/.dsh/agent-relay/notification-client.json`；Windows 默认 `%USERPROFILE%\.dsh\agent-relay\notification-client.json`。自定义 home 或端口的实例重新生成后会写入当前实际地址；外部 Agent 未继承自定义 home 时使用「Conch 海螺 → 配置」显示的配置路径。
 
-客户端配置含原文，应只保存在本人私有目录，不加入版本库、日志或备份共享目录。POSIX 文件权限为 0600；Windows 继承父目录权限，用户主目录之外的路径应另行确认 ACL。配置缺失或损坏时，在前置安装接入页重新执行安装即可修复。
+客户端配置含原文，应只保存在本人私有目录，不加入版本库、日志或备份共享目录。POSIX 文件权限为 0600；Windows 继承父目录权限，用户主目录之外的路径应另行确认 ACL。配置缺失或损坏时，在「Conch 海螺 → 配置」重新执行安装即可修复。
 
 在 profile 根目录执行安装包内脚本，例如：
 
@@ -195,9 +213,9 @@ rtk proxy node node_modules/@nz_in_dva/dsh-conch/scripts/install-skills.mjs /绝
 
 旧脚本没有安装记录：仍指向当前包的链接可以直接重新安装补记；来源不同的旧链接需要人工核对后仅移除符号链接，再重新安装，不递归删除同名目录。项目中的安装记录包含本机路径，通常应加入该项目的本地忽略规则，不提交到公共仓库。
 
-## Claude 前置安装接入（T6.6）
+## Claude 配置接入（T6.6）
 
-在订阅看板「前置安装接入」选择 Claude，点击「安装 / 修复」。插件直接写入：用户级 MCP server `agent-relay`（`claude mcp add-json -s user`）、`~/.claude/agent-relay.md` 规则与 `~/.claude/CLAUDE.md` 中的 `@agent-relay.md`、`~/.zshrc` 或 `~/.bashrc` 中带标记的 `claude` 函数、`~/.claude/agent-relay/channel-token`（0600）。修改前在原文件旁生成 `.agent-relay-<时间>.bak` 备份；重复安装只修复不正常的项。插件升级后 channel server 路径变化，自检显示 MCP「需更新」，再次安装即可。
+在「Conch 海螺 → 配置」选择 Claude Code，点击「安装 / 修复」。插件直接写入：用户级 MCP server `agent-relay`（`claude mcp add-json -s user`）、`~/.claude/agent-relay.md` 规则与 `~/.claude/CLAUDE.md` 中的 `@agent-relay.md`、`~/.zshrc` 或 `~/.bashrc` 中带标记的 `claude` 函数、`~/.claude/agent-relay/channel-token`（0600）。修改前在原文件旁生成 `.agent-relay-<时间>.bak` 备份；重复安装只修复不正常的项。插件升级后 channel server 路径变化，自检显示 MCP「需更新」，再次安装即可。
 
 安装后先新开终端，再运行 `claude` 或 `claude --resume <会话 ID>`，启动时在开发 channel 警告框按回车。包装函数会为这两种启动方式自动追加 `--dangerously-load-development-channels server:agent-relay`，管理命令和 `-p` 等非交互入口保持透传。
 
@@ -245,7 +263,7 @@ CI 在 main push 和 PR 上生成、验证并保存安装包 artifact。推送 `
 ### 市场自动同步与更新提醒边界
 
 - **自动同步时延**：`awesome-dsh-plugin` 每日定时全量巡检一次（UTC `02:23`，约北京时间 `10:23`），自动从默认分支 `package.json` 关联 npm 最新版本，并抓取 Latest GitHub Release 与近期提交更新 `index.json`、`plugins.json` 和 `updates.json`。
-- **用户端更新提示**：市场同步完成后，通过 DSH 原生插件发现页（Discover，默认缓存 10 分钟）或 `dsh-market` 等市场安装的用户会看到可更新提示与更新日志；离线下载 `.tgz` 手动安装且未配置市场源的用户不会收到自动提醒。升级插件并重启 DSH 后，若随包 Skill 或 MCP 有变化，用户还需在「任务跟踪 → 前置安装接入」执行一次「安装 / 修复」。
+- **用户端更新提示**：市场同步完成后，通过 DSH 原生插件发现页（Discover，默认缓存 10 分钟）或 `dsh-market` 等市场安装的用户会看到可更新提示与更新日志；离线下载 `.tgz` 手动安装且未配置市场源的用户不会收到自动提醒。升级插件并重启 DSH 后，若随包 Skill 或 MCP 有变化，用户还需在「Conch 海螺 → 配置」执行一次「安装 / 修复」。
 - **必须保持不变的关联约束**：
   - `package.json` 中的 `repository` 必须持续指向 `4Nz/dsh-conch`，否则市场探测脚本会断开与 npm 包 `@nz_in_dva/dsh-conch` 的绑定。
   - `.github/workflows/release.yml` 必须持续上传无版本号固定别名 `4nz-dsh-conch.tgz`，否则市场条目的 `tarball` 链接（`releases/latest/download/4nz-dsh-conch.tgz`）会失效。

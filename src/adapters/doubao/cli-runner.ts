@@ -294,7 +294,7 @@ export function classifyDoubaoCliError(
       : "";
     return {
       kind: "interaction_required",
-      message: `豆包 CLI 在无头模式下触发了权限审批而被拦截${suffix}；可在「前置安装接入 → 豆包 → 本地 CLI 模式」调整权限策略或在终端交互完成`,
+      message: `豆包 CLI 在无头模式下触发了权限审批而被拦截${suffix}；可在「Conch 海螺 → 配置 → 豆包 → 本地 CLI 模式」调整权限策略或在终端交互完成`,
     };
   }
   if (

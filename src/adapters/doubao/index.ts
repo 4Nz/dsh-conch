@@ -92,7 +92,7 @@ function normalizeError(error: unknown, fallback: string): {
     if (error.status === "failed" && error.message.includes("请先登录豆包")) {
       return {
         status: "rejected",
-        message: "尚未登录豆包；请先在「前置安装接入」（勾选 doubao-notify）或「设置 → TeamRelay」中完成豆包登录",
+        message: "尚未登录豆包；请先在「Conch 海螺 → 配置 → 豆包」或「设置 → TeamRelay」中完成豆包登录",
       };
     }
     return { status: error.status, message: error.message };

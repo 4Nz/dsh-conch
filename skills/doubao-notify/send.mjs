@@ -94,7 +94,30 @@ function unambiguousEnvSessionId(agent, env = process.env) {
   return raw && isValidSessionId(agent, raw) ? normalizeSessionId(agent, raw) : null;
 }
 
+function hasTrace(input) {
+  return input.trace_id !== undefined || input.trace_title !== undefined || input.parent_request_id !== undefined;
+}
+
 export function resolveSource(input = {}, env = process.env) {
+  const source = resolveSession(input, env);
+  if (!hasTrace(input)) return source;
+  if (!source) throw new Error('关联接力任务需要明确的来源会话');
+  const field = (key, max) => {
+    const value = input[key];
+    if (typeof value !== 'string' || !value.trim() || value.length > max || /[\r\n]/.test(value))
+      throw new Error(`${key} 必须是 1～${max} 字符的单行文本`);
+    return value.trim();
+  };
+  const metadata = { ...source, trace_id: field('trace_id', 128) };
+  if (input.trace_title !== undefined) metadata.trace_title = field('trace_title', 120);
+  if (input.parent_request_id !== undefined) {
+    metadata.parent_request_id = field('parent_request_id', 500);
+    if (metadata.parent_request_id === input.request_id) throw new Error('父请求不能是本次请求');
+  }
+  return metadata;
+}
+
+function resolveSession(input, env) {
   const explicit = input.source_agent !== undefined || input.source_session_id !== undefined;
   if (input.omit_source === true) {
     if (explicit) throw new Error('省略来源不能与显式来源同时使用');
@@ -184,6 +207,8 @@ export async function sendMessage(input, { env = process.env, home = homedir(), 
   const query = input.status === true || progress;
   const cfgFile = configPath(env, home);
   const doubaoMode = targetAgent === 'doubao' ? await readLocalDoubaoMode(cfgFile) : 'web';
+  if (hasTrace(input) && (query || resolving || targetAgent === 'doubao'))
+    throw new Error('查询和豆包单向投递不接受接力关联参数');
   if (input.wait !== undefined && !progress)
     throw new Error('--wait 仅支持与 --progress 一起使用');
   if (input.wait !== undefined && targetAgent === 'doubao' && doubaoMode !== 'cli')
@@ -220,13 +245,31 @@ export async function sendMessage(input, { env = process.env, home = homedir(), 
         : '必须提供真实目标会话 UUID 和 1～2000 字符的正文');
   if ((query || resolving) && (input.source_agent !== undefined || input.source_session_id !== undefined || input.omit_source !== undefined))
     throw new Error('查询不接受来源参数，不发送消息');
-  if (targetAgent === 'doubao' && (input.source_agent !== undefined || input.source_session_id !== undefined))
-    throw new Error('豆包为单向云端接收方，不支持回传路由，无需提供来源会话参数');
-  // 豆包为单向云端会话，不附加 [接力来源] 路由文本，避免干扰豆包回答。
-  const source = query || resolving || targetAgent === 'doubao' ? null : resolveSource(input, env);
+  // 豆包仍是单向接收方，不附加 [接力来源] 路由文本，但保留来源元数据供 DSH 记录链路。
+  // 未显式指定来源时，豆包遇到多来源环境变量冲突降级为不记录来源并告警，避免嵌套环境阻断原有调用。
+  let source = null;
+  let sourceConflictWarning = null;
+  if (!query && !resolving) {
+    const explicitSource = input.source_agent !== undefined || input.source_session_id !== undefined;
+    try {
+      source = resolveSource(input, env);
+    } catch (error) {
+      if (targetAgent === 'doubao' && !explicitSource && input.omit_source !== true && /来源会话环境冲突/.test(error?.message ?? '')) {
+        source = null;
+        sourceConflictWarning = '检测到多个来源会话环境变量冲突，本次向豆包发送已降级为不记录来源；如需精确记录请传 --source-agent 与 --source-session-id，或使用 --omit-source 跳过';
+        console.warn(`[doubao-notify] ${sourceConflictWarning}`);
+      } else {
+        throw error;
+      }
+    }
+  }
   if (!query && !resolving && source && source.agent === targetAgent && normalizeSessionId(targetAgent, input.external_session_id) === source.session_id)
     throw new Error('不能向当前正在运行的同一会话发送消息；跨本 Agent 协作请指定其他会话 ID 或使用 start.mjs 新建会话');
-  const content = query || resolving ? null : withSource(input.content, source, input.request_id);
+  const content = query || resolving
+    ? null
+    : targetAgent === 'doubao'
+      ? input.content
+      : withSource(input.content, source, input.request_id);
   if (content?.length > 2000) {
     const sourceLen = content.length - input.content.length;
     const maxBodyLen = Math.max(0, 2000 - sourceLen);
@@ -234,7 +277,7 @@ export async function sendMessage(input, { env = process.env, home = homedir(), 
   }
   let config;
   try { config = JSON.parse(await readFile(cfgFile, 'utf8')); }
-  catch { throw new Error('未找到有效的本机配置，请在 DSH 前置安装接入生成凭证；自定义位置使用 DSH_AGENT_RELAY_CONFIG'); }
+  catch { throw new Error('未找到有效的本机配置，请在 DSH「Conch 海螺 → 配置」生成凭证；自定义位置使用 DSH_AGENT_RELAY_CONFIG'); }
   let endpoint;
   try {
     endpoint = new URL(config.endpoint);
@@ -243,9 +286,10 @@ export async function sendMessage(input, { env = process.env, home = homedir(), 
     endpoint.pathname = resolving ? '/api/agent-relay/sessions/resolve' : progress ? '/api/agent-relay/messages/progress' : query ? '/api/agent-relay/messages/status' : '/api/agent-relay/messages';
   } catch { throw new Error('配置必须指向本机 127.0.0.1 的 HTTP 通知入口'); }
   if (typeof config.token !== 'string' || !/^[A-Za-z0-9_-]{43}$/.test(config.token))
-    throw new Error('本机凭证格式无效，请在前置安装接入重新生成');
+    throw new Error('本机凭证格式无效，请在「Conch 海螺 → 配置」重新生成');
   const body = resolving ? { agent: targetAgent, session_name: input.session_name } : query ? { request_id: input.request_id } : {
     agent: targetAgent, external_session_id: input.external_session_id, request_id: input.request_id, content,
+    ...(source ? { source_agent: source.agent, source_session_id: source.session_id } : {}),
     ...(input.deep_think === true ? { deep_think: true } : {}),
     ...(input.cwd ? { cwd: input.cwd } : {}),
     ...(input.model ? { model: input.model } : {}),
@@ -357,8 +401,15 @@ export async function sendMessage(input, { env = process.env, home = homedir(), 
     return {
       accepted: true, duplicate: result.duplicate === true, message_id: result.message_id, status: result.status,
       ...(recoveredFromTimeout ? { recovered_from_timeout: true } : {}),
-      ...(!query && targetAgent !== 'doubao' ? { source, ...(!source && !input.omit_source ? { source_warning: '未取得来源会话 ID；本次未附来源，需回传时请补充已核实的来源信息' } : {}) } : {}),
-      ...(!query && targetAgent === 'doubao' ? {
+      ...(!query ? {
+        source,
+        ...(sourceConflictWarning
+          ? { source_warning: sourceConflictWarning }
+          : !source && !input.omit_source
+            ? { source_warning: '未取得来源会话 ID；本次未附来源，需回传时请补充已核实的来源信息' }
+            : {}),
+      } : {}),
+      ...(targetAgent === 'doubao' ? {
         deep_think: input.deep_think === true,
         view_url: `https://www.doubao.com/chat/${input.external_session_id}`,
         view_hint: `已在豆包原会话继续发送消息，可在豆包网页或客户端查看：https://www.doubao.com/chat/${input.external_session_id}`,
@@ -397,6 +448,9 @@ if (process.argv[1] && (import.meta.url === pathToFileURL(resolve(process.argv[1
       'session-name',
       'source-agent',
       'source-session-id',
+      'trace-id',
+      'trace-title',
+      'parent-request-id',
       'wait',
       'cwd',
       'model',

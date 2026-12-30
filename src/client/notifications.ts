@@ -112,7 +112,7 @@ function useNotifyPolling(
             for (const item of items) {
               if (item.delivery_status !== "muted")
                 browserNotifyChannel.notify(
-                  "Agent Relay 通知",
+                  "海螺通知",
                   notifyText(item),
                   item.dsh_session_id && openSession
                     ? () => openSession(item.dsh_session_id)
@@ -154,6 +154,55 @@ export function NotifyWatcher({
   return null;
 }
 
+export function ConchGlyph({ size = 16 }: { size?: number }) {
+  return h(
+    "svg",
+    {
+      viewBox: "0 0 16 16",
+      width: String(size),
+      height: String(size),
+      fill: "none",
+      stroke: "currentColor",
+      strokeWidth: "1.4",
+      strokeLinecap: "round",
+      strokeLinejoin: "round",
+      xmlns: "http://www.w3.org/2000/svg",
+      "aria-hidden": "true",
+      focusable: "false",
+      style: {
+        display: "block",
+        overflow: "visible",
+        transform: "scale(1.08)",
+        transformOrigin: "center",
+      },
+    },
+    // 扇贝占据左侧主体区域，声波独立外移到右上方，保持清晰间距。
+    h(
+      "g",
+      null,
+      h(
+        "g",
+        { transform: "rotate(45 8 8)" },
+        h("path", {
+          d: "M3.05 11.8 1.35 10.15 C.95 9.25 1.2 7.85 2.4 7.55 C1.8 6.2 2.95 4.85 4.25 5.25 " +
+            "C4.55 4.3 5.6 4.15 6.2 5.15 C7.3 4.85 8.25 6 7.75 7.3 " +
+            "C8.85 7.55 9.2 8.9 8.35 9.9 L6 12 6.25 12.4 H2.8 Z",
+          fill: "currentColor",
+          fillOpacity: "0.2",
+        }),
+        h("path", { d: "M3.35 6.15 Q3.65 7.55 4.35 9.95" }),
+        h("path", { d: "M5.9 5.55 Q5.7 7.25 5.15 10.35" }),
+      ),
+      h(
+        "g",
+        { transform: "rotate(-45 8 8)" },
+        h("path", { d: "M14.05 6.4 a2.8 2.8 0 0 1 0 3.2" }),
+        h("path", { d: "M15.75 4.85 a5.25 5.25 0 0 1 0 6.3" }),
+      ),
+    ),
+  );
+}
+
 export function AgentRelayIcon({
   rpc,
   size,
@@ -164,16 +213,17 @@ export function AgentRelayIcon({
   openSession?: (id: string) => void;
 }) {
   const iconSize =
-    typeof size === "number" && Number.isFinite(size) && size > 0 ? size : 20;
+    typeof size === "number" && Number.isFinite(size) && size > 0 ? size : 16;
+  const slotSize = Math.max(iconSize, 20);
   const setupBadge = useSetupBadge(rpc);
   const title =
     setupBadge === "conflict"
-      ? "任务跟踪（检测到另一个 DSH 实例正在运行，请先关闭后重试）"
+      ? "Conch 海螺（检测到另一个 DSH 实例正在运行，请先关闭后重试）"
       : setupBadge === "attention"
-        ? "任务跟踪（前置接入有待处理或冲突项）"
+        ? "Conch 海螺（配置有待处理或冲突项）"
         : setupBadge === "info"
-          ? "任务跟踪（有版本更新或接入引导）"
-          : "任务跟踪";
+          ? "Conch 海螺（有版本更新或接入引导）"
+          : "Conch 海螺";
   return h(
     "span",
     {
@@ -184,10 +234,14 @@ export function AgentRelayIcon({
       style: {
         position: "relative",
         display: "inline-flex",
-        width: `${iconSize}px`,
-        height: `${iconSize}px`,
+        width: `${slotSize}px`,
+        height: `${slotSize}px`,
+        flexShrink: 0,
         alignItems: "center",
         justifyContent: "center",
+        alignSelf: "center",
+        lineHeight: "0",
+        verticalAlign: "middle",
       },
     },
     setupBadge !== "none" &&
@@ -195,44 +249,18 @@ export function AgentRelayIcon({
         "data-dsh-part": "setup-badge",
         style: {
           position: "absolute",
-          top: "-1px",
-          right: "-1px",
-          width: "7px",
-          height: "7px",
+          top: "-3px",
+          right: "-2px",
+          boxShadow: "0 0 0 1px var(--dsw-alias-bg-base,Canvas)",
+          width: "6px",
+          height: "6px",
           borderRadius: "50%",
           backgroundColor:
             setupBadge === "conflict" || setupBadge === "attention"
-              ? "#e8a838"
-              : "#3b82f6",
+              ? "var(--dsw-alias-state-warn-label,#e8a838)"
+              : "var(--dsw-alias-state-business-primary,#3b82f6)",
         },
       }),
-    h(
-      "svg",
-      {
-        viewBox: "0 0 24 24",
-        width: String(iconSize),
-        height: String(iconSize),
-        fill: "none",
-        xmlns: "http://www.w3.org/2000/svg",
-        "aria-hidden": "true",
-        focusable: "false",
-      },
-      h("path", {
-        d: "M5 7.5h3.5c2.1 0 3.5 1.2 3.5 3.2v2.6c0 2 1.4 3.2 3.5 3.2H19",
-        stroke: "currentColor",
-        strokeWidth: "1.8",
-        strokeLinecap: "round",
-      }),
-      h("path", {
-        d: "M5 16.5h3.5c2.1 0 3.5-1.2 3.5-3.2v-2.6c0-2-1.4-3.2-3.5-3.2H19",
-        stroke: "currentColor",
-        strokeWidth: "1.8",
-        strokeLinecap: "round",
-      }),
-      h("circle", { cx: "5", cy: "7.5", r: "2", fill: "currentColor" }),
-      h("circle", { cx: "5", cy: "16.5", r: "2", fill: "currentColor" }),
-      h("circle", { cx: "19", cy: "7.5", r: "2", fill: "currentColor" }),
-      h("circle", { cx: "19", cy: "16.5", r: "2", fill: "currentColor" }),
-    ),
+    ConchGlyph({ size: slotSize }),
   );
 }

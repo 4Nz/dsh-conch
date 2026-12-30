@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { existsSync, mkdtempSync, rmSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { apply } from "../../lib/index.js";
@@ -183,4 +183,34 @@ test("运行锁被另一实例占用时进入待机模式并提示关闭后重�
   await harness.disposeAll();
   const reacquired = acquireRuntimeLock(dataDir);
   reacquired();
+});
+
+test("cleanup-settings.json 路径异常时不阻断插件启动，记录 warn 并按失败关闭读取", async (t) => {
+  const home = mkdtempSync(join(tmpdir(), "relay-cleanup-init-fail-"));
+  const dataDir = join(home, "agent-relay");
+  mkdirSync(join(dataDir, "cleanup-settings.json"), { recursive: true });
+  const prevHome = process.env.DSH_HOME;
+  const prevPort = process.env.DSH_AGENT_RELAY_PORT;
+  const prevDisableSync = process.env.DSH_AGENT_RELAY_DISABLE_AUTO_SETUP_SYNC;
+  process.env.DSH_HOME = home;
+  process.env.DSH_AGENT_RELAY_PORT = "0";
+  process.env.DSH_AGENT_RELAY_DISABLE_AUTO_SETUP_SYNC = "1";
+  const harness = createFakeContext();
+  t.after(async () => {
+    await harness.disposeAll();
+    if (prevHome === undefined) delete process.env.DSH_HOME;
+    else process.env.DSH_HOME = prevHome;
+    if (prevPort === undefined) delete process.env.DSH_AGENT_RELAY_PORT;
+    else process.env.DSH_AGENT_RELAY_PORT = prevPort;
+    if (prevDisableSync === undefined) delete process.env.DSH_AGENT_RELAY_DISABLE_AUTO_SETUP_SYNC;
+    else process.env.DSH_AGENT_RELAY_DISABLE_AUTO_SETUP_SYNC = prevDisableSync;
+    rmSync(home, { recursive: true, force: true });
+  });
+
+  apply(harness.ctx);
+  assert.equal((await harness.rpc("agents")).ok, true, "插件应正常进入主运行时");
+  const settings = await harness.rpc("cleanup_settings");
+  assert.equal(settings.ok, true);
+  assert.equal(settings.value.auto_cleanup, false, "读取异常的清理设置应失败关闭");
+  assert.ok(harness.warnings.some((line) => line.includes("cleanup-settings")));
 });

@@ -96,12 +96,22 @@ export function registerTools(
         agent,
         external_session_id: { type: "string", required: true },
         content: { type: "string", required: true },
+        request_id: {
+          type: "string",
+          description: "稳定请求 ID。需要在接力页建立任务关联时必须提供",
+        },
         deep_think: {
           type: "boolean",
           description: "仅 doubao 支持；是否开启深度思考，默认关闭",
         },
         subscription_id: { type: "string" },
         subscribe_after_send: { type: "boolean" },
+        trace_id: { type: "string", description: "同一任务分发给多个目标时共用的唯一标识。传入时附加当前 DSH 会话的接力来源，豆包除外。" },
+        trace_title: { type: "string", description: "同一任务共用的简短标题，配合 trace_id 使用" },
+        parent_request_id: {
+          type: "string",
+          description: "当前下游任务的直接父请求 ID，配合 trace_id 使用",
+        },
         dsh_session_id: { type: "string" },
       },
     },

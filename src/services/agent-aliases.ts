@@ -11,23 +11,27 @@ import {
 import { basename, dirname } from "node:path";
 import { randomUUID } from "node:crypto";
 
-export const KNOWN_ALIAS_AGENTS = ["dsh", "agy", "claude", "codex", "hermes", "grok", "doubao"] as const;
-export type KnownAliasAgent = (typeof KNOWN_ALIAS_AGENTS)[number];
+import {
+  KNOWN_ALIAS_AGENTS,
+  MAX_ALIASES_PER_AGENT,
+  builtinAliasOwner,
+  cleanAlias,
+  findAgentAliasConflicts,
+  isUnsafeMarkdownAlias,
+  normalizeKey,
+  type AgentAliasConfig,
+  type AgentAliasConflict,
+  type KnownAliasAgent,
+} from "../agent-alias-rules.js";
 
-export interface AgentAliasEntry {
-  display_name: string;
-  aliases: string[];
-}
-
-export interface AgentAliasConfig {
-  format: 1;
-  agents: Record<KnownAliasAgent, AgentAliasEntry>;
-}
-
-export interface AgentAliasConflict {
-  alias: string;
-  agents: KnownAliasAgent[];
-}
+export {
+  KNOWN_ALIAS_AGENTS,
+  findAgentAliasConflicts,
+  type AgentAliasConfig,
+  type AgentAliasConflict,
+  type AgentAliasEntry,
+  type KnownAliasAgent,
+} from "../agent-alias-rules.js";
 
 export interface AgentAliasSnapshot extends AgentAliasConfig {
   file: string;
@@ -58,18 +62,6 @@ const CANONICAL_LABELS: Record<KnownAliasAgent, string> = {
   doubao: "豆包",
 };
 
-const BUILTIN_SYNONYMS: Record<string, KnownAliasAgent> = {
-  dsh: "dsh",
-  agy: "agy",
-  antigravity: "agy",
-  claude: "claude",
-  codex: "codex",
-  hermes: "hermes",
-  grok: "grok",
-  doubao: "doubao",
-  豆包: "doubao",
-};
-
 // 旧版首次落盘时的出厂默认展示名（未配置任何 aliases），用于升级时安全补齐新默认别名，绝不覆盖用户修改。
 const LEGACY_FACTORY_DISPLAY_NAMES: Record<KnownAliasAgent, string> = {
   dsh: "大肥鱼",
@@ -80,8 +72,6 @@ const LEGACY_FACTORY_DISPLAY_NAMES: Record<KnownAliasAgent, string> = {
   grok: "Grok",
   doubao: "豆包",
 };
-
-const MAX_ALIASES_PER_AGENT = 20;
 
 export function defaultAgentAliasConfig(): AgentAliasConfig {
   return {
@@ -160,64 +150,6 @@ export function defaultAgentAliasConfig(): AgentAliasConfig {
       },
     },
   };
-}
-
-function cleanAlias(raw: unknown): string | null {
-  if (typeof raw !== "string") return null;
-  const cleaned = raw.replace(/[\u0000-\u001f\u007f]/g, " ").replace(/\s+/g, " ").trim();
-  if (!cleaned || cleaned.length > 32) return null;
-  return cleaned;
-}
-
-function isUnsafeMarkdownAlias(value: string): boolean {
-  return value.startsWith("@") || value.includes("`");
-}
-
-function normalizeKey(value: string): string {
-  return value.replace(/\s+/g, " ").trim().toLowerCase();
-}
-
-export function findAgentAliasConflicts(config: AgentAliasConfig): AgentAliasConflict[] {
-  const owners = new Map<string, { display: string; agents: Set<KnownAliasAgent> }>();
-  const addOwner = (rawName: string, agent: KnownAliasAgent) => {
-    const cleaned = cleanAlias(rawName);
-    if (!cleaned) return;
-    const key = normalizeKey(cleaned);
-    let bucket = owners.get(key);
-    if (!bucket) {
-      bucket = { display: cleaned, agents: new Set() };
-      owners.set(key, bucket);
-    }
-    bucket.agents.add(agent);
-  };
-  for (const id of KNOWN_ALIAS_AGENTS) {
-    const entry = config.agents[id];
-    for (const rawName of [entry.display_name, ...entry.aliases]) {
-      const cleaned = cleanAlias(rawName);
-      if (!cleaned) continue;
-      const key = normalizeKey(cleaned);
-      if (Object.hasOwn(BUILTIN_SYNONYMS, key)) {
-        const builtinOwner = BUILTIN_SYNONYMS[key]!;
-        if (builtinOwner !== id) {
-          addOwner(cleaned, builtinOwner);
-        }
-      }
-      addOwner(cleaned, id);
-    }
-  }
-  const order = new Map<KnownAliasAgent, number>(
-    KNOWN_ALIAS_AGENTS.map((id, index) => [id, index]),
-  );
-  const conflicts: AgentAliasConflict[] = [];
-  for (const { display, agents } of owners.values()) {
-    if (agents.size > 1) {
-      conflicts.push({
-        alias: display,
-        agents: [...agents].sort((a, b) => (order.get(a) ?? 0) - (order.get(b) ?? 0)),
-      });
-    }
-  }
-  return conflicts;
 }
 
 export function formatAgentAliasConflicts(conflicts: AgentAliasConflict[]): string {
@@ -371,7 +303,8 @@ export function resolveAgentAlias(input: unknown, config: AgentAliasConfig): Kno
   const cleaned = cleanAlias(input);
   if (!cleaned) return null;
   const key = normalizeKey(cleaned);
-  if (Object.hasOwn(BUILTIN_SYNONYMS, key)) return BUILTIN_SYNONYMS[key]!;
+  const builtin = builtinAliasOwner(key);
+  if (builtin) return builtin;
   let matched: KnownAliasAgent | null = null;
   for (const id of KNOWN_ALIAS_AGENTS) {
     const entry = config.agents[id];

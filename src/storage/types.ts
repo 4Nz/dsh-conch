@@ -1,3 +1,4 @@
+import type { RelaySource } from "../relay-source.js";
 export type Agent = "claude" | "codex" | "agy" | "hermes" | "grok" | "doubao";
 export type SubscriptionType = "poll" | "push";
 export type SubscriptionStatus = "active" | "paused" | "ended";
@@ -85,7 +86,7 @@ export type SubscriptionPatch = Partial<
     | "notification_recorded_at"
   >
 >;
-export interface Message {
+export interface Message extends RelaySource {
   id: string;
   agent: Agent;
   external_session_id: string;
@@ -104,7 +105,7 @@ export type MessageInput = Pick<
   Message,
   "id" | "agent" | "external_session_id" | "content" | "created_at"
 > &
-  Partial<Pick<Message, "subscription_id">> & {
+  Partial<Pick<Message, "subscription_id" | "request_id" | "source_agent" | "source_session_id">> & {
     // 默认 sending；channel 投递先以 queued 入队，等会话空闲。
     status?: "sending" | "queued";
   };

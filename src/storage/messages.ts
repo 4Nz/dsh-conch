@@ -14,6 +14,7 @@ import type {
   FinishInput,
 } from "./types.js";
 import { text, validate, decode, insert, list, fields } from "./records.js";
+import { relaySource } from "./relay-source.js";
 export function createMessages(db: DatabaseSync) {
   const table = "relay_message",
     allowed = fields(db, table);
@@ -35,7 +36,7 @@ export function createMessages(db: DatabaseSync) {
       if ("status" in input && input.status !== "sending" && input.status !== "queued")
         throw new TypeError("新消息必须 sending 或 queued");
       text(input.content, "content");
-      insert(db, table, { status: "sending", ...input }, allowed);
+      insert(db, table, { status: "sending", ...relaySource(input), ...input }, allowed);
       return get(input.id)!;
     },
     // 只能从 sending 或 queued 结算一次；返回 false 表示状态已被其他路径改变。

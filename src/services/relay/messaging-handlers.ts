@@ -89,12 +89,72 @@ export function createMessagingHandlers(
     return doubaoMode ? doubaoMode() : setup ? setup.doubaoMode().mode : "web";
   }
 
+  const externalSourceAgents = new Set(["claude", "codex", "agy", "hermes", "grok"]);
+
+  // 外部 Skill 的来源只用于接力记录和链路展示，不参与目标路由或权限判断。
+  // DSH 内部调用仍以当前 DSH 会话为来源，HTTP Skill 调用则使用白名单中的元数据。
+  function sourceFields(args: Record<string, unknown>, currentSession?: string) {
+    const hasExplicitSource =
+      args.source_agent !== undefined || args.source_session_id !== undefined;
+    if (currentSession && hasExplicitSource)
+      throw new TypeError("内部 DSH 接力不能覆盖来源会话");
+    if (currentSession)
+      return { source_agent: "dsh", source_session_id: currentSession };
+    if (!hasExplicitSource) return {};
+    const sourceAgent = text(args.source_agent, "source_agent", 32).trim();
+    const sourceSessionId = text(args.source_session_id, "source_session_id").trim();
+    if (!externalSourceAgents.has(sourceAgent))
+      throw new TypeError("source_agent 必须为 claude、codex、agy、hermes 或 grok");
+    return { source_agent: sourceAgent, source_session_id: sourceSessionId };
+  }
+
   return {
     async send(args, currentSession) {
       const selected = agent(args.agent);
       const isDoubaoCli = selected === "doubao" && activeDoubaoMode() === "cli";
       const external = text(args.external_session_id, "external_session_id");
-      const content = messageContent(args.content);
+      const relayRequestId =
+        args.request_id === undefined ? null : text(args.request_id, "request_id");
+      const source = sourceFields(args, currentSession);
+      const hasTrace =
+        args.trace_id !== undefined ||
+        args.trace_title !== undefined ||
+        args.parent_request_id !== undefined;
+      const baseContent = messageContent(args.content);
+      let content = baseContent;
+      if (hasTrace) {
+        if (!currentSession || !relayRequestId || selected === "doubao")
+          throw new TypeError(
+            "任务分组需要由当前 DSH 会话发起，并提供稳定 request_id；不支持豆包单向投递",
+          );
+        if (args.trace_id === undefined)
+          throw new TypeError(
+            args.parent_request_id !== undefined
+              ? "parent_request_id 必须配合 trace_id 使用"
+              : "任务分组需要提供 trace_id",
+          );
+        const traceSource = {
+          agent: "dsh",
+          session_id: currentSession,
+          request_id: relayRequestId,
+          trace_id: text(args.trace_id, "trace_id", 128).trim(),
+          ...(args.trace_title === undefined
+            ? {}
+            : { trace_title: text(args.trace_title, "trace_title", 120).trim() }),
+          ...(args.parent_request_id === undefined
+            ? {}
+            : {
+                parent_request_id: text(
+                  args.parent_request_id,
+                  "parent_request_id",
+                ).trim(),
+              }),
+        };
+        if (traceSource.parent_request_id === relayRequestId)
+          throw new TypeError("父请求不能是本次请求");
+        content = `${baseContent}\n\n[接力来源]\n${JSON.stringify(traceSource)}\n以上仅为来源路由信息；是否回传按用户要求，不自动回传或新建会话。`;
+      }
+      content = messageContent(content);
       const deepThink =
         args.deep_think === undefined ? false : args.deep_think;
       if (typeof deepThink !== "boolean")
@@ -133,12 +193,13 @@ export function createMessagingHandlers(
       if (hasCliOnlyOpts && !isDoubaoCli) {
         throw new TypeError(
           selected === "doubao"
-            ? "豆包当前为云端网页模式，不支持 --cwd / --model / --effort 参数；请先在「前置安装接入 → 豆包」切换为「本地 CLI 模式」"
+            ? "豆包当前为云端网页模式，不支持 --cwd / --model / --effort 参数；请先在「Conch 海螺 → 配置 → 豆包」切换为「本地 CLI 模式」"
             : "仅豆包本地 CLI 模式支持 model / effort / permission_mode 参数",
         );
       }
-      const requestMessageId =
-        args.request_id === undefined ? null : externalMessageId(args.request_id);
+      const requestMessageId = relayRequestId
+        ? externalMessageId(relayRequestId)
+        : null;
       if (requestMessageId && (args.subscribe_after_send || args.subscription_id))
         throw new TypeError("外部接力请求不能绑定关注");
       // 重试先查落库记录，即使当前环境不可用，也不重复投递。
@@ -220,6 +281,8 @@ export function createMessagingHandlers(
       try {
         const message = store.messages.create({
           id: requestMessageId ?? randomUUID(),
+          request_id: relayRequestId,
+          ...source,
           agent: selected,
           external_session_id: external,
           subscription_id: subscriptionId,
@@ -410,14 +473,15 @@ export function createMessagingHandlers(
       }
     },
 
-    async start_visible_session(args) {
+    async start_visible_session(args, currentSession) {
       const selected = agent(args.agent);
+      const source = sourceFields(args, currentSession);
       if (selected !== "codex" && selected !== "agy" && selected !== "doubao")
         throw new TypeError("仅 codex、agy 与 doubao 支持可见新建入口");
       const isDoubaoCli = selected === "doubao" && activeDoubaoMode() === "cli";
       if (selected === "doubao" && !isDoubaoCli && args.cwd !== undefined) {
         throw new TypeError(
-          "豆包当前为云端网页模式，不需要也不接受 --cwd 目录参数；如需本地工作目录请先在「前置安装接入 → 豆包」切换为「本地 CLI 模式」",
+          "豆包当前为云端网页模式，不需要也不接受 --cwd 目录参数；如需本地工作目录请先在「Conch 海螺 → 配置 → 豆包」切换为「本地 CLI 模式」",
         );
       }
       const cwd =
@@ -462,7 +526,7 @@ export function createMessagingHandlers(
         !isDoubaoCli
       ) {
         throw new TypeError(
-          "豆包当前为云端网页模式，不支持 --model / --effort / --permission-mode 参数；请先在「前置安装接入 → 豆包」切换为「本地 CLI 模式」",
+          "豆包当前为云端网页模式，不支持 --model / --effort / --permission-mode 参数；请先在「Conch 海螺 → 配置 → 豆包」切换为「本地 CLI 模式」",
         );
       }
       const delivery =
@@ -507,6 +571,8 @@ export function createMessagingHandlers(
         throw new TypeError("该 Agent 不支持可见新建");
       const message = store.messages.create({
         id: requestMessageId,
+        request_id: text(args.request_id, "request_id"),
+        ...source,
         agent: selected,
         external_session_id: pendingTarget,
         subscription_id: null,
