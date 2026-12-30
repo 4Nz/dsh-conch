@@ -138,4 +138,3 @@ export function removeExpiredJobs(dataDir: string, cutoff: number, expired: Back
   }
   return removed;
 }
-

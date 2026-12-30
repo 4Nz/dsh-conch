@@ -506,9 +506,11 @@ test("relay_records 相同正文的不同请求均可关联自己的回传", asy
 
 test("relay_records 保留多目标任务、下游父子关系与未匹配回传", async (t) => {
   const dir = mkdtempSync(join(tmpdir(), "relay-history-tree-"));
-  t.after(() => rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 }));
   const storage = openRelayStore({ dataDir: dir });
-  t.after(() => storage.close());
+  t.after(() => {
+    storage.close();
+    rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
+  });
   const aliasStore = createAgentAliasStore(join(dir, "agent-aliases.json"));
   const relay = createRelayService({
     store: storage,
