@@ -291,5 +291,6 @@ export const SETUP_ITEM: Record<string, string> = {
   doubao_auth: "豆包登录态",
   doubao_cli: "豆包 CLI 命令",
   doubao_cli_auth: "豆包 CLI 扫码登录态",
-  workbuddy_auth: "WorkBuddy OAuth 授权",
+  workbuddy_skills_dir: "WorkBuddy 本地技能目录",
+  workbuddy_auth: "WorkBuddy 通道状态",
 };

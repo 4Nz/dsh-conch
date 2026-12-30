@@ -373,21 +373,31 @@ test("WorkBuddy 全链路集成：setup_workbuddy、agent-aliases、workbuddy-no
   assert.match(wbTeam.message, /单一共享会话/);
 });
 
-test("WorkBuddy 单向分发：Codex 与 Grok 安装 workbuddy-notify 不写入 ~/.workbuddy/skills", async (t) => {
+test("WorkBuddy 本地 Skill 目录双向安装、幂等性、缓存原地更新与来源回退", async (t) => {
   const { existsSync, mkdirSync } = await import("node:fs");
-  const dir = mkdtempSync(join(tmpdir(), "wb-oneway-"));
+  const { resolveSource } = await import("../../skills/codex-notify/send.mjs");
+  const { sendNotification } = await import("../../skills/dsh-notify/send.mjs");
+  const dir = mkdtempSync(join(tmpdir(), "wb-bidir-"));
   const homeDir = join(dir, "home");
   const dshHome = join(dir, "dsh-home");
   const dataDir = join(dshHome, "agent-relay");
   mkdirSync(homeDir, { recursive: true });
   t.after(() => rmSync(dir, { recursive: true, force: true }));
 
+  let discoverCount = 0;
+  let freshDiscoverCount = 0;
+  let claudeRuns = 0;
+  let codexRuns = 0;
+  let grokRuns = 0;
+
   const workbuddyAccess = createWorkBuddyAccess({
     directory: join(dataDir, "workbuddy"),
     feishuChannel: {
       kind: "feishu",
       label: "飞书",
-      async discover() {
+      async discover(opts) {
+        discoverCount += 1;
+        if (opts?.fresh) freshDiscoverCount += 1;
         return {
           channel: "feishu",
           channel_label: "飞书",
@@ -411,13 +421,24 @@ test("WorkBuddy 单向分发：Codex 与 Grok 安装 workbuddy-notify 不写入 
     file: join(dataDir, "notification-client.json"),
     endpoint: "http://127.0.0.1:37421/api/agent-relay/notifications",
   });
+  notificationCredentials.ensure();
   const channelCredentials = createChannelCredentialService({ dataDir });
-  const okCodexRunner = async () => ({ code: 0, stdout: "codex-cli 0.99.0\n", stderr: "", timedOut: false });
-  const okGrokRunner = async () => ({ code: 0, stdout: "grok 0.3.0\n", stderr: "", timedOut: false });
+  const okClaudeRunner = async () => {
+    claudeRuns += 1;
+    return { code: 0, stdout: "2.1.0 (Claude Code)\n", stderr: "", timedOut: false };
+  };
+  const okCodexRunner = async () => {
+    codexRuns += 1;
+    return { code: 0, stdout: "codex-cli 0.99.0\n", stderr: "", timedOut: false };
+  };
+  const okGrokRunner = async () => {
+    grokRuns += 1;
+    return { code: 0, stdout: "grok 0.3.0\n", stderr: "", timedOut: false };
+  };
   const noopRunner = async () => ({ code: 1, stdout: "", stderr: "", timedOut: false });
 
   const setup = createSetupService({
-    run: noopRunner,
+    run: okClaudeRunner,
     codexRunner: okCodexRunner,
     agyRunner: noopRunner,
     hermesRunner: noopRunner,
@@ -433,6 +454,35 @@ test("WorkBuddy 单向分发：Codex 与 Grok 安装 workbuddy-notify 不写入 
     stateFile: join(dataDir, "setup-state.json"),
   });
 
+  // 1) 首次预热 overview 缓存
+  const initialOverview = await setup.overview({ refresh: true });
+  assert.equal(initialOverview.workbuddy?.skills_dir, join(homeDir, ".workbuddy", "skills"));
+  assert.equal(initialOverview.workbuddy?.core_skills_installed, false);
+  assert.deepEqual(initialOverview.workbuddy?.installed_skills, []);
+  const freshDiscoverBeforeInstall = freshDiscoverCount;
+  const claudeBeforeInstall = claudeRuns;
+
+  // 2) setup.check / setup.install('workbuddy') 合法执行、真实落盘到 ~/.workbuddy/skills 且零报错
+  const wbCheck = await setup.check("workbuddy", ["codex-notify", "grok-notify"]);
+  assert.equal(wbCheck.agent, "workbuddy");
+  assert.equal(wbCheck.workbuddy_skills_dir, join(homeDir, ".workbuddy", "skills"));
+  assert.equal(wbCheck.overall, "needs_action");
+
+  const wbInstall = await setup.install("workbuddy", ["codex-notify", "grok-notify"]);
+  assert.equal(wbInstall.overall, "changed");
+  assert.equal(existsSync(join(homeDir, ".workbuddy", "skills", "dsh-notify", "SKILL.md")), true);
+  assert.equal(existsSync(join(homeDir, ".workbuddy", "skills", "dsh-notify", "send.mjs")), true);
+  assert.equal(existsSync(join(homeDir, ".workbuddy", "skills", "create-agent-notify", "SKILL.md")), true);
+  assert.equal(existsSync(join(homeDir, ".workbuddy", "skills", "codex-notify", "SKILL.md")), true);
+  assert.equal(existsSync(join(homeDir, ".workbuddy", "skills", "grok-notify", "SKILL.md")), true);
+  assert.deepEqual(wbInstall.installed_optional_skills?.sort(), ["codex-notify", "grok-notify"]);
+
+  // 重复安装 100% 幂等
+  const wbRepeat = await setup.install("workbuddy", ["codex-notify", "grok-notify"]);
+  assert.equal(wbRepeat.overall, "ok");
+  assert.ok(wbRepeat.items.every((item) => item.status === "ok" && item.action === "skipped"));
+
+  // 3) Grok 与 Codex 安装 workbuddy-notify 后，overview({ refresh: false }) 原地更新缓存且不重跑无关 CLI / lark-cli
   const codexReport = await setup.install("codex", ["workbuddy-notify"]);
   assert.equal(codexReport.overall, "changed");
   assert.equal(existsSync(join(homeDir, ".codex", "skills", "workbuddy-notify", "SKILL.md")), true);
@@ -441,8 +491,125 @@ test("WorkBuddy 单向分发：Codex 与 Grok 安装 workbuddy-notify 不写入 
   assert.equal(grokReport.overall, "changed");
   assert.equal(existsSync(join(homeDir, ".grok", "skills", "workbuddy-notify", "SKILL.md")), true);
 
-  // 单向分发保持不变：不触碰 ~/.workbuddy/skills，且 overview.workbuddy.installed_on 准确包含 codex 与 grok
-  assert.equal(existsSync(join(homeDir, ".workbuddy", "skills")), false);
-  const overview = await setup.overview({ refresh: true });
-  assert.deepEqual(overview.workbuddy?.installed_on, ["codex", "grok"]);
+  const discoverBeforeCachedOverview = discoverCount;
+  const codexBeforeCachedOverview = codexRuns;
+  const grokBeforeCachedOverview = grokRuns;
+  const cachedAfter = await setup.overview({ refresh: false });
+  assert.equal(cachedAfter.workbuddy?.core_skills_installed, true);
+  assert.deepEqual(cachedAfter.workbuddy?.installed_skills?.sort(), ["codex-notify", "grok-notify"]);
+  assert.deepEqual(cachedAfter.workbuddy?.installed_on, ["codex", "grok"]);
+  assert.ok(
+    cachedAfter.agents.find((a) => a.agent === "grok")?.installed_optional_skills.includes("workbuddy-notify"),
+  );
+  // 确认未触发全量 claude CLI、未重新触发任何慢速 fresh lark-cli 探测，且 overview({ refresh: false }) 命中原地更新缓存
+  assert.equal(claudeRuns, claudeBeforeInstall, "原地更新 overview 缓存不应重跑无关 Claude CLI 检测");
+  assert.equal(freshDiscoverCount, freshDiscoverBeforeInstall, "安装过程不应强制重跑慢速 lark-cli 探测");
+  assert.equal(discoverCount, discoverBeforeCachedOverview, "overview({ refresh: false }) 应直接命中原地更新缓存");
+  assert.equal(codexRuns, codexBeforeCachedOverview, "overview({ refresh: false }) 不应重跑 Codex CLI");
+  assert.equal(grokRuns, grokBeforeCachedOverview, "overview({ refresh: false }) 不应重跑 Grok CLI");
+
+  // 4) WorkBuddy 来源识别与降级策略：无环境变量不报错；显式 --source-agent workbuddy 自动补齐 local-assistant
+  assert.equal(resolveSource({}, {}), null);
+  assert.deepEqual(resolveSource({ source_agent: "workbuddy" }, {}), {
+    agent: "workbuddy",
+    session_id: "local-assistant",
+  });
+  assert.deepEqual(
+    resolveSource({ source_agent: "workbuddy", source_session_id: "local-assistant" }, {}),
+    { agent: "workbuddy", session_id: "local-assistant" },
+  );
+
+  // 5) WorkBuddy 反向调用 dsh-notify（省略 external_session_id 自动回退 local-assistant）走通 push 网关
+  const pushPort = await new Promise((resolve, reject) => {
+    const srv = createServer();
+    srv.once("error", reject);
+    srv.listen(0, "127.0.0.1", () => {
+      const addr = srv.address();
+      srv.close(() => resolve(addr.port));
+    });
+  });
+  const pushDshHome = join(dir, "push-dsh-home");
+  const pushCreds = createNotificationCredentialService({
+    file: join(pushDshHome, "agent-relay", "notification-client.json"),
+    endpoint: `http://127.0.0.1:${pushPort}/api/agent-relay/notifications`,
+  });
+  pushCreds.ensure();
+  const pushStore = openRelayStore({ dataDir: join(dataDir, "push-wb-store") });
+  t.after(() => pushStore.close());
+  const pushHandler = createPushHandler({
+    credentials: pushCreds,
+    store: pushStore,
+    createSubscription: async (sub) => {
+      const ts = Date.now();
+      const created = pushStore.subscriptions.create({
+        id: sub.id,
+        owner: "owner",
+        type: "push",
+        agent: sub.agent,
+        external_session_id: sub.external_session_id,
+        dsh_session_id: null,
+        check_interval_seconds: null,
+        idle_timeout_seconds: 3600,
+        max_lifetime_seconds: 86400,
+        max_consecutive_failures: 3,
+        created_at: ts,
+        updated_at: ts,
+      });
+      return { ok: true, subscription: created };
+    },
+    createSession: async () => "dsh-wb-push-1",
+    drain: async () => {},
+    requireReady: (a) => setup.requireReady(a),
+  });
+  const pushSrv = createPushServer({ host: "127.0.0.1", port: pushPort, handler: pushHandler });
+  await pushSrv.start();
+  t.after(() => pushSrv.stop().catch(() => {}));
+
+  const pushRes = await sendNotification(
+    { agent: "workbuddy", request_id: "wb-dsh-notify-1", summary: "WorkBuddy 本地助理已完成汇总" },
+    { env: { DSH_HOME: pushDshHome } },
+  );
+  assert.equal(pushRes.accepted, true);
+  assert.equal(pushRes.dsh_session_id, "dsh-wb-push-1");
+
+  // 6) WorkBuddy 作为来源 Agent 经 Relay 向 Codex 发送消息（source_agent=workbuddy 合法放行）
+  const codexAdapters = createAdapterRegistry([
+    {
+      agent: "codex",
+      capabilities: () => ({ listSessions: true, snapshot: true, delta: true, sendMessage: true, startVisibleSession: false, messageProgress: false }),
+      async listSessions() { return []; },
+      async snapshot(id) { return { agent: "codex", external_session_id: id, title: "Demo", runtime: "idle", closed: false, send_allowed: true, updated_at: Date.now() }; },
+      async delta() { return { events: [], cursor: null }; },
+      async sendMessage() { return { status: "sent", external_ref: "turn-wb-to-codex-1" }; },
+    },
+  ]);
+  const relayForWbSource = createRelayService({
+    store: pushStore,
+    adapters: codexAdapters,
+    subscriptions: {
+      subscribe: async () => ({ ok: false, code: "unavailable", message: "unused" }),
+      inspect: async () => { throw new Error("unused"); },
+      touch: () => {},
+      closeSession: async () => {},
+      update: async () => ({ ok: false, code: "unavailable", message: "unused" }),
+      pause: async () => ({ ok: false, code: "unavailable", message: "unused" }),
+      resume: async () => ({ ok: false, code: "unavailable", message: "unused" }),
+      stop: async () => ({ ok: false, code: "unavailable", message: "unused" }),
+      delete: async () => ({ ok: false, code: "unavailable", message: "unused" }),
+    },
+    checks: { check: async () => ({}) },
+    notifications: { listRecent: () => [], drain: async () => ({}), setMuted: () => {}, isMuted: () => false },
+    setup,
+  });
+  const wbToCodex = await relayForWbSource.call("send", {
+    agent: "codex",
+    external_session_id: "11111111-1111-4111-8111-111111111111",
+    request_id: "wb-to-codex-1",
+    source_agent: "workbuddy",
+    source_session_id: "local-assistant",
+    content: "请 Codex 协助核对本机构建日志",
+  });
+  assert.equal(wbToCodex.ok, true, JSON.stringify(wbToCodex));
+  assert.equal(wbToCodex.value.message.source_agent, "workbuddy");
+  assert.equal(wbToCodex.value.message.source_session_id, "local-assistant");
 });

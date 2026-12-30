@@ -89,7 +89,7 @@ export function createMessagingHandlers(
     return doubaoMode ? doubaoMode() : setup ? setup.doubaoMode().mode : "web";
   }
 
-  const externalSourceAgents = new Set(["claude", "codex", "agy", "hermes", "grok"]);
+  const externalSourceAgents = new Set(["claude", "codex", "agy", "hermes", "grok", "workbuddy"]);
 
   // 外部 Skill 的来源只用于接力记录和链路展示，不参与目标路由或权限判断。
   // DSH 内部调用仍以当前 DSH 会话为来源，HTTP Skill 调用则使用白名单中的元数据。
@@ -104,7 +104,7 @@ export function createMessagingHandlers(
     const sourceAgent = text(args.source_agent, "source_agent", 32).trim();
     const sourceSessionId = text(args.source_session_id, "source_session_id").trim();
     if (!externalSourceAgents.has(sourceAgent))
-      throw new TypeError("source_agent 必须为 claude、codex、agy、hermes 或 grok");
+      throw new TypeError("source_agent 必须为 claude、codex、agy、hermes、grok 或 workbuddy");
     return { source_agent: sourceAgent, source_session_id: sourceSessionId };
   }
 

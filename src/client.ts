@@ -365,11 +365,7 @@ export function AgentRelayPanel({ rpc, openSession }: PanelProps) {
         if (isLockConflictError(e)) setLockConflict(true);
         setError((e as Error).message);
       });
-    void call<SetupOverview>("setup_overview", {})
-      .then((value) => {
-        if (value && Array.isArray(value.agents)) setup.setSetupOverview(value);
-      })
-      .catch(() => {});
+    void setup.refreshSetupOverview(false);
   }, []);
 
   async function retryRuntime() {
@@ -994,6 +990,7 @@ export function AgentRelayPanel({ rpc, openSession }: PanelProps) {
           installBusy: setup.installBusy,
           setupSyncBusy: setup.setupSyncBusy,
           setupOverview: setup.setupOverview,
+          recentInstalledSkills: setup.recentInstalledSkills,
           setupReport: setup.setupReport,
           probe: setup.probe,
           doubaoAuth: setup.doubaoAuth,
@@ -1155,6 +1152,7 @@ export function AgentRelayPanel({ rpc, openSession }: PanelProps) {
         installBusy: setup.installBusy,
         setupSyncBusy: setup.setupSyncBusy,
         setupOverview: setup.setupOverview,
+        recentInstalledSkills: setup.recentInstalledSkills,
         setupReport: setup.setupReport,
         probe: setup.probe,
         doubaoAuth: setup.doubaoAuth,

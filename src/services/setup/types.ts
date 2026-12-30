@@ -110,6 +110,7 @@ export interface SetupReport {
   doubao_auth?: DoubaoAccessView;
   doubao_cli?: SetupDoubaoCliStatus;
   workbuddy_auth?: WorkBuddyStatusView;
+  workbuddy_skills_dir?: string;
   optional_skills?: NotifySkillEntry[];
   installed_optional_skills?: string[];
   sessions?: { online: number; need_restart: string[] };
@@ -149,6 +150,9 @@ export interface SetupWorkBuddyOverview {
   message: string;
   online: boolean | null;
   installed_on: Agent[];
+  skills_dir?: string;
+  core_skills_installed?: boolean;
+  installed_skills?: string[];
 }
 
 export interface DetectedAgentStatus {

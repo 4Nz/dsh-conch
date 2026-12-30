@@ -193,6 +193,7 @@ export interface InstallDrawerContext {
   enableAgySandbox: boolean;
   onToggleSandbox: (enabled: boolean) => void;
   setupOverview?: SetupOverview | null;
+  recentInstalledSkills?: Record<string, string[]>;
   setupReport: SetupReport | null;
   probe: ProbeState | null;
   doubaoAuth?: DoubaoAccessView | null;
@@ -263,6 +264,7 @@ export function renderInstallDrawer(ctx: InstallDrawerContext) {
     enableAgySandbox,
     onToggleSandbox,
     setupOverview = null,
+    recentInstalledSkills = {},
     setupReport,
     probe,
     doubaoAuth,
@@ -494,13 +496,20 @@ export function renderInstallDrawer(ctx: InstallDrawerContext) {
             (a) => a.agent === entry.id,
           );
           const hasSkill =
-            row?.installed_optional_skills?.includes("doubao-notify") ??
-            false;
+            (row?.installed_optional_skills?.includes("doubao-notify") ??
+              false) ||
+            (recentInstalledSkills[entry.id]?.includes("doubao-notify") ??
+              false);
           const detected = row ? Boolean(row.detected || row.configured) : true;
           const isBusyThis = doubaoDistributing === entry.id;
           return h(
             "div",
-            { key: entry.id, className: "setup-dist-row" },
+            {
+              key: entry.id,
+              className: "setup-dist-row",
+              "data-dsh-part": "doubao-dist-row",
+              "data-target-agent": entry.id,
+            },
             h(
               "div",
               { className: "row" },
@@ -520,6 +529,8 @@ export function renderInstallDrawer(ctx: InstallDrawerContext) {
                     "button",
                     {
                       type: "button",
+                      "data-dsh-part": "doubao-dist-btn",
+                      "data-target-agent": entry.id,
                       disabled:
                         busy ||
                         installBusy ||
@@ -527,7 +538,7 @@ export function renderInstallDrawer(ctx: InstallDrawerContext) {
                         Boolean(doubaoDistributing),
                       onClick: () => onInstallDoubaoToAgent(entry.id),
                     },
-                isBusyThis ? "安装中…" : "补装",
+                    isBusyThis ? "安装中…" : "补装",
                   ),
           );
         }),
@@ -1184,6 +1195,148 @@ export function renderInstallDrawer(ctx: InstallDrawerContext) {
     );
   }
 
+  function renderWorkBuddySkillSection() {
+    const skillsPath =
+      setupReport?.workbuddy_skills_dir ??
+      setupOverview?.workbuddy?.skills_dir ??
+      "~/.workbuddy/skills";
+    const installedSet = new Set(
+      setupReport?.installed_optional_skills ??
+        setupOverview?.workbuddy?.installed_skills ??
+        [],
+    );
+    const wbCatalog = notifyCatalog.filter(
+      (entry) => entry.name !== "workbuddy-notify",
+    );
+    const pendingItems = (setupReport?.items ?? []).filter(
+      (i) => i.status !== "ok" && i.key !== "workbuddy_auth",
+    );
+    return [
+      wbCatalog.length > 0 &&
+        h(
+          "div",
+          {
+            key: "wb-skill-grid",
+            className: "setup-section",
+            "data-dsh-part": "setup-skill-grid",
+          },
+          h(
+            "div",
+            { className: "setup-section-head" },
+            h(
+              "span",
+              { className: "setup-section-title" },
+              `WorkBuddy 技能安装（写入 ${skillsPath}）`,
+            ),
+            h(
+              "span",
+              { className: "muted small" },
+              "默认必装 dsh-notify 与 create-agent-notify",
+            ),
+          ),
+          h(
+            "div",
+            { className: "setup-skill-grid" },
+            ...wbCatalog.map((entry) => {
+              const { name, label, available, reason, target_agent } = entry;
+              const checked = optionalSkills.includes(name);
+              const alreadyInstalled = installedSet.has(name);
+              const detected = isTargetDetected(setupOverview, target_agent);
+              const badge = alreadyInstalled
+                ? { tone: "ok", text: "已安装" }
+                : !available
+                  ? { tone: "idle", text: reason ?? "暂不可用" }
+                  : setupOverview
+                    ? detected
+                      ? {
+                          tone: "ok",
+                          text:
+                            target_agent === "doubao"
+                              ? "豆包已登录"
+                              : "本机已检测到",
+                        }
+                      : {
+                          tone: "idle",
+                          text:
+                            target_agent === "doubao"
+                              ? "豆包未登录"
+                              : "本机未检测到",
+                        }
+                    : null;
+              return h(
+                "div",
+                {
+                  key: name,
+                  className: `setup-skill-card${checked ? " checked" : ""}${!available ? " disabled" : ""}`,
+                },
+                h(
+                  "label",
+                  { className: "setup-skill-check" },
+                  h("input", {
+                    type: "checkbox",
+                    disabled: installBusy || workbuddyBusy || !available,
+                    checked,
+                    onChange: (e: any) =>
+                      onToggleOptionalSkill(name, e.target.checked),
+                  }),
+                  h(
+                    "span",
+                    { className: "setup-skill-meta" },
+                    h("span", { className: "setup-skill-name" }, name),
+                    h(
+                      "span",
+                      { className: "setup-skill-desc" },
+                      `${label}${available ? "" : `（${reason}）`}`,
+                    ),
+                  ),
+                ),
+                badge &&
+                  h(
+                    "div",
+                    { className: "setup-skill-tags" },
+                    h("span", { className: `setup-pill ${badge.tone}` }, badge.text),
+                  ),
+              );
+            }),
+          ),
+        ),
+      pendingItems.length > 0 &&
+        h(
+          "div",
+          {
+            key: "wb-pending-items",
+            className: "setup-card",
+            "data-dsh-part": "setup-pending-items",
+          },
+          h(
+            "strong",
+            { className: "setup-card-title" },
+            `待处理项（${pendingItems.length}）`,
+          ),
+          ...pendingItems.map((item) =>
+            h(
+              "div",
+              { key: item.key, className: "setup-check-row" },
+              h("span", {
+                className: `setup-dot ${item.status === "conflict" || item.status === "unavailable" ? "bad" : "warn"}`,
+                style: { marginTop: "6px" },
+              }),
+              h(
+                "div",
+                null,
+                h(
+                  "strong",
+                  null,
+                  `${SETUP_ITEM[item.key] ?? notifyCatalog.find((entry) => entry.name === item.key)?.label ?? item.key}：${itemStatusText(item)}`,
+                ),
+                h("div", { className: "muted" }, item.message),
+              ),
+            ),
+          ),
+        ),
+    ];
+  }
+
   function renderWorkBuddyDistributionSection() {
     return h(
       "div",
@@ -1210,8 +1363,10 @@ export function renderInstallDrawer(ctx: InstallDrawerContext) {
             (a) => a.agent === entry.id,
           );
           const hasSkill =
-            row?.installed_optional_skills?.includes("workbuddy-notify") ??
-            false;
+            (row?.installed_optional_skills?.includes("workbuddy-notify") ??
+              false) ||
+            (recentInstalledSkills[entry.id]?.includes("workbuddy-notify") ??
+              false);
           const detected = row ? Boolean(row.detected || row.configured) : true;
           const isBusyThis = workbuddyDistributing === entry.id;
           return h(
@@ -1483,6 +1638,7 @@ export function renderInstallDrawer(ctx: InstallDrawerContext) {
           workbuddyError &&
             h("p", { className: "error small", role: "alert" }, workbuddyError),
         ),
+        ...renderWorkBuddySkillSection(),
         renderWorkBuddyDistributionSection(),
         setupMessage &&
           h("p", { role: "status", className: "good small" }, setupMessage),
@@ -1498,7 +1654,7 @@ export function renderInstallDrawer(ctx: InstallDrawerContext) {
           h(
             "span",
             { className: "muted small" },
-            "免填凭据 · 仅限单聊 · 单飞串行保护",
+            "安装技能前会自动备份已有文件。",
           ),
         ),
         h(
@@ -1519,7 +1675,6 @@ export function renderInstallDrawer(ctx: InstallDrawerContext) {
               "button",
               {
                 type: "button",
-                className: "primary",
                 disabled:
                   installBusy ||
                   workbuddyBusy ||
@@ -1529,6 +1684,22 @@ export function renderInstallDrawer(ctx: InstallDrawerContext) {
               },
               workbuddyTesting ? "测试中…" : "连通测试",
             ),
+          h(
+            "button",
+            {
+              type: "button",
+              className: "primary",
+              "data-dsh-part": "workbuddy-install-btn",
+              disabled:
+                busy ||
+                installBusy ||
+                workbuddyBusy ||
+                workbuddyTesting ||
+                Boolean(workbuddyDistributing),
+              onClick: () => onRunSetup("setup_install"),
+            },
+            installBusy ? "安装中…" : "安装 / 修复",
+          ),
         ),
       ),
     );
@@ -1847,6 +2018,7 @@ export function renderInstallDrawer(ctx: InstallDrawerContext) {
           workbuddyError &&
             h("p", { className: "error small", role: "alert" }, workbuddyError),
         ),
+        ...renderWorkBuddySkillSection(),
         renderWorkBuddyDistributionSection(),
         setupMessage &&
           h("p", { role: "status", className: "good small" }, setupMessage),
@@ -1896,7 +2068,6 @@ export function renderInstallDrawer(ctx: InstallDrawerContext) {
               "button",
               {
                 type: "button",
-                className: "primary",
                 disabled: installBusy || workbuddyBusy || !canAuthorize,
                 onClick: () => onWorkBuddyAction("auth_start"),
               },
@@ -1906,6 +2077,21 @@ export function renderInstallDrawer(ctx: InstallDrawerContext) {
                   ? "重新发起 OAuth 授权"
                   : "发起 OAuth 授权",
             ),
+          h(
+            "button",
+            {
+              type: "button",
+              className: "primary",
+              "data-dsh-part": "workbuddy-install-btn",
+              disabled:
+                busy ||
+                installBusy ||
+                workbuddyBusy ||
+                Boolean(workbuddyDistributing),
+              onClick: () => onRunSetup("setup_install"),
+            },
+            installBusy ? "安装中…" : "安装 / 修复",
+          ),
         ),
       ),
     );

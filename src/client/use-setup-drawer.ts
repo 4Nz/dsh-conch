@@ -43,6 +43,120 @@ function sameSkillSet(a: readonly string[], b: readonly string[]): boolean {
   return b.every((item) => set.has(item));
 }
 
+function mergeSetupReportIntoOverview(
+  prev: SetupOverview | null,
+  targetAgent: string,
+  report: SetupReport,
+  ensuredSkill?: string,
+): SetupOverview | null {
+  if (!prev) return null;
+  if (targetAgent === "workbuddy") {
+    const wbInstalled = (
+      Array.isArray(report.installed_optional_skills)
+        ? report.installed_optional_skills
+        : (prev.workbuddy?.installed_skills ?? [])
+    ).filter((name) => name !== "workbuddy-notify");
+    const skillItem = report.items?.find((i) => i.key === "skill");
+    const creatorItem = report.items?.find((i) => i.key === "create-agent-notify");
+    const coreOk =
+      skillItem || creatorItem
+        ? (skillItem ? skillItem.status === "ok" : true) &&
+          (creatorItem ? creatorItem.status === "ok" : true)
+        : report.overall !== "unavailable";
+    if (!prev.workbuddy) return prev;
+    return {
+      ...prev,
+      checked_at: Date.now(),
+      workbuddy: {
+        ...prev.workbuddy,
+        skills_dir: report.workbuddy_skills_dir ?? prev.workbuddy.skills_dir,
+        core_skills_installed: coreOk,
+        installed_skills: wbInstalled,
+      },
+    };
+  }
+  if (targetAgent === "doubao") {
+    const hasWbOnDoubao = Array.isArray(report.installed_optional_skills)
+      ? report.installed_optional_skills.includes("workbuddy-notify")
+      : (prev.workbuddy?.installed_on?.includes("doubao") ?? false);
+    if (!prev.workbuddy) return prev;
+    return {
+      ...prev,
+      checked_at: Date.now(),
+      workbuddy: {
+        ...prev.workbuddy,
+        installed_on: [
+          ...prev.workbuddy.installed_on.filter((a) => a !== "doubao"),
+          ...(hasWbOnDoubao ? (["doubao"] as SetupOverview["agents"][number]["agent"][]) : []),
+        ],
+      },
+    };
+  }
+  const existingRow = prev.agents.find((a) => a.agent === targetAgent);
+  const existingSkills = existingRow?.installed_optional_skills ?? [];
+  const resolvedSkills = Array.isArray(report.installed_optional_skills)
+    ? report.installed_optional_skills
+    : ensuredSkill && report.overall !== "unavailable"
+      ? existingSkills.includes(ensuredSkill)
+        ? existingSkills
+        : [...existingSkills, ensuredSkill]
+      : existingSkills;
+  const items = Array.isArray(report.items) ? report.items : [];
+  const nextRow = {
+    agent: targetAgent as SetupOverview["agents"][number]["agent"],
+    configured:
+      existingRow?.configured ||
+      report.overall !== "unavailable" ||
+      resolvedSkills.length > 0,
+    detected: existingRow?.detected ?? report.overall !== "unavailable",
+    detected_reason: existingRow?.detected_reason,
+    overall: report.overall ?? existingRow?.overall ?? "ok",
+    version: report.version ?? existingRow?.version ?? null,
+    installed_optional_skills: resolvedSkills,
+    outdated: items.filter((i) => i.status === "outdated"),
+    missing: items.filter((i) => i.status === "missing"),
+    conflict: items.filter((i) => i.status === "conflict"),
+    updated_items: existingRow?.updated_items ?? [],
+    next_steps: Array.isArray(report.next_steps)
+      ? report.next_steps
+      : (existingRow?.next_steps ?? []),
+  };
+  const agents = existingRow
+    ? prev.agents.map((a) => (a.agent === targetAgent ? nextRow : a))
+    : [...prev.agents, nextRow];
+  const doubao = prev.doubao
+    ? {
+        ...prev.doubao,
+        installed_on: agents
+          .filter((a) => a.installed_optional_skills.includes("doubao-notify"))
+          .map((a) => a.agent),
+      }
+    : undefined;
+  const keepDoubaoOnWb = prev.workbuddy?.installed_on?.includes("doubao") ?? false;
+  const workbuddy = prev.workbuddy
+    ? {
+        ...prev.workbuddy,
+        installed_on: [
+          ...agents
+            .filter((a) =>
+              a.installed_optional_skills.includes("workbuddy-notify"),
+            )
+            .map((a) => a.agent),
+          ...(keepDoubaoOnWb
+            ? (["doubao"] as SetupOverview["agents"][number]["agent"][])
+            : []),
+        ],
+      }
+    : undefined;
+  return {
+    ...prev,
+    checked_at: Date.now(),
+    agents,
+    ...(doubao ? { doubao } : {}),
+    ...(workbuddy ? { workbuddy } : {}),
+  };
+}
+
 export function useSetupDrawer({
   call,
   active,
@@ -70,6 +184,10 @@ export function useSetupDrawer({
   const [installBusy, setInstallBusy] = useState(false);
   const [setupReport, setSetupReport] = useState<SetupReport | null>(null);
   const [setupOverview, setSetupOverview] = useState<SetupOverview | null>(null);
+  const [recentInstalledSkills, setRecentInstalledSkills] = useState<
+    Record<string, string[]>
+  >({});
+  const overviewSeq = useRef(0);
   const [setupSyncBusy, setSetupSyncBusy] = useState(false);
   const [probe, setProbe] = useState<ProbeState | null>(null);
   const [doubaoAuth, setDoubaoAuth] = useState<DoubaoAccessView | null>(null);
@@ -127,10 +245,13 @@ export function useSetupDrawer({
   }
 
   async function refreshSetupOverview(refresh = false) {
+    const seq = ++overviewSeq.current;
     try {
       const value = await call<SetupOverview>("setup_overview", { refresh });
+      if (seq !== overviewSeq.current) return;
       if (value && Array.isArray(value.agents)) {
         setSetupOverview(value);
+        setRecentInstalledSkills({});
         syncDoubaoModeFromOverview(value);
         if (value.doubao?.auth) {
           setDoubaoAuth((prev) => prev ?? value.doubao!.auth);
@@ -140,6 +261,25 @@ export function useSetupDrawer({
     } catch {
       /* 不阻塞主面板操作 */
     }
+  }
+
+  function recordLocalSkillInstall(
+    targetAgent: string,
+    report: SetupReport,
+    ensuredSkill?: string,
+  ) {
+    overviewSeq.current += 1;
+    setSetupOverview((prev) =>
+      mergeSetupReportIntoOverview(prev, targetAgent, report, ensuredSkill),
+    );
+    if (ensuredSkill && report.overall !== "unavailable") {
+      setRecentInstalledSkills((prev) => {
+        const list = prev[targetAgent] ?? [];
+        if (list.includes(ensuredSkill)) return prev;
+        return { ...prev, [targetAgent]: [...list, ensuredSkill] };
+      });
+    }
+    emitSetupUpdated();
   }
 
   function openInstallDrawer(preferredAgent?: string) {
@@ -173,7 +313,9 @@ export function useSetupDrawer({
     try {
       const value = await call<SetupOverview>("setup_sync", {});
       if (value && Array.isArray(value.agents)) {
+        overviewSeq.current += 1;
         setSetupOverview(value);
+        setRecentInstalledSkills({});
         if (value.doubao?.auth) setDoubaoAuth(value.doubao.auth);
         emitSetupUpdated();
       }
@@ -191,7 +333,6 @@ export function useSetupDrawer({
         setSetupMessage(summary);
         if (
           installAgent !== "doubao" &&
-          installAgent !== "workbuddy" &&
           installAgent !== "general"
         ) {
           void call<SetupReport>("setup_check", {
@@ -219,6 +360,7 @@ export function useSetupDrawer({
     try {
       const value = await call<SetupOverview>("setup_dismiss_notice", {});
       if (value && Array.isArray(value.agents)) {
+        overviewSeq.current += 1;
         setSetupOverview(value);
         emitSetupUpdated();
       }
@@ -272,6 +414,33 @@ export function useSetupDrawer({
     void watchCliInstall(true, ++cliRequest.current);
   }
 
+  // WorkBuddy 双模式通道状态单独按页签打开拉取，避免勾选 Skill 复选框时重复探测通道。
+  useEffect(() => {
+    if (!isOpen || installAgent !== "workbuddy") return;
+    let live = true;
+    setWorkbuddyError("");
+    void call<WorkBuddyStatusView>("setup_workbuddy", { action: "status" })
+      .then((view) => {
+        if (!live || !view) return;
+        setWorkbuddyStatus(view);
+        setWorkbuddyDraft((prev) => ({
+          ...prev,
+          client_id: view.config?.client_id ?? prev.client_id,
+          client_secret: "",
+          redirect_uri:
+            view.config?.redirect_uri || "http://127.0.0.1:18765/workbuddy/callback",
+          api_base_url:
+            view.config?.api_base_url || "https://open.workbuddy.cn",
+        }));
+      })
+      .catch((e) => {
+        if (live) setWorkbuddyError((e as Error).message);
+      });
+    return () => {
+      live = false;
+    };
+  }, [isOpen, installAgent]);
+
   useEffect(() => {
     if (!isOpen) return;
     let live = true;
@@ -279,30 +448,6 @@ export function useSetupDrawer({
     setSetupMessage("");
     if (installAgent === "general") {
       setSetupReport(null);
-      return () => {
-        live = false;
-      };
-    }
-    if (installAgent === "workbuddy") {
-      setSetupReport(null);
-      setWorkbuddyError("");
-      void call<WorkBuddyStatusView>("setup_workbuddy", { action: "status" })
-        .then((view) => {
-          if (!live || !view) return;
-          setWorkbuddyStatus(view);
-          setWorkbuddyDraft((prev) => ({
-            ...prev,
-            client_id: view.config?.client_id ?? prev.client_id,
-            client_secret: "",
-            redirect_uri:
-              view.config?.redirect_uri || "http://127.0.0.1:18765/workbuddy/callback",
-            api_base_url:
-              view.config?.api_base_url || "https://open.workbuddy.cn",
-          }));
-        })
-        .catch((e) => {
-          if (live) setWorkbuddyError((e as Error).message);
-        });
       return () => {
         live = false;
       };
@@ -369,7 +514,6 @@ export function useSetupDrawer({
     if (
       !isOpen ||
       (installAgent === "doubao" && activeDoubaoMode === "web") ||
-      installAgent === "workbuddy" ||
       installAgent === "general" ||
       !setupOverview ||
       !setupReport ||
@@ -549,14 +693,24 @@ export function useSetupDrawer({
         agent: targetAgent,
         optional_skills: nextSkills,
       });
+      const skillItem = report.items?.find((i) => i.key === "doubao-notify");
       if (report.overall === "unavailable") {
         setDoubaoError(
           `${agentName(targetAgent)} 环境暂不可用，请切换到「${agentName(targetAgent)}」页签查看详情。`,
         );
+      } else if (
+        skillItem &&
+        ["conflict", "unavailable", "missing"].includes(skillItem.status)
+      ) {
+        setDoubaoError(
+          skillItem.message ||
+            `${agentName(targetAgent)} 的 doubao-notify 安装未完成，请切换到对应页签查看详情。`,
+        );
       } else {
+        recordLocalSkillInstall(targetAgent, report, "doubao-notify");
         setSetupMessage(`已为 ${agentName(targetAgent)} 安装 doubao-notify 接力 Skill。`);
       }
-      void refreshSetupOverview(true);
+      void refreshSetupOverview(false);
     } catch (e) {
       setDoubaoError((e as Error).message);
     } finally {
@@ -839,16 +993,26 @@ export function useSetupDrawer({
         agent: targetAgent,
         optional_skills: nextSkills,
       });
+      const skillItem = report.items?.find((i) => i.key === "workbuddy-notify");
       if (report.overall === "unavailable") {
         setWorkbuddyError(
           `${agentName(targetAgent)} 环境暂不可用，请切换到「${agentName(targetAgent)}」页签查看详情。`,
         );
+      } else if (
+        skillItem &&
+        ["conflict", "unavailable", "missing"].includes(skillItem.status)
+      ) {
+        setWorkbuddyError(
+          skillItem.message ||
+            `${agentName(targetAgent)} 的 workbuddy-notify 安装未完成，请切换到对应页签查看详情。`,
+        );
       } else {
+        recordLocalSkillInstall(targetAgent, report, "workbuddy-notify");
         setSetupMessage(
           `已为 ${agentName(targetAgent)} 安装 workbuddy-notify 接力 Skill。`,
         );
       }
-      void refreshSetupOverview(true);
+      void refreshSetupOverview(false);
     } catch (e) {
       setWorkbuddyError((e as Error).message);
     } finally {
@@ -859,14 +1023,6 @@ export function useSetupDrawer({
   async function runSetup(
     endpoint: "setup_check" | "setup_install" | "setup_uninstall",
   ) {
-    if (installAgent === "workbuddy") {
-      if (workbuddyStatus?.mode === "openapi") {
-        await runWorkBuddyAction(endpoint === "setup_check" ? "check" : "auth_start");
-      } else {
-        await discoverWorkBuddy();
-      }
-      return;
-    }
     if (installAgent === "doubao" && activeDoubaoMode === "web") {
       await runDoubaoAction(endpoint === "setup_check" ? "check" : "login");
       return;
@@ -883,9 +1039,13 @@ export function useSetupDrawer({
         installAgent === "agy" &&
         enableAgySandbox &&
         setupReport?.agy_sandbox?.status === "missing";
+      const selectedForRequest =
+        installAgent === "workbuddy"
+          ? optionalSkills.filter((name) => name !== "workbuddy-notify")
+          : optionalSkills;
       const report = await call<SetupReport>(endpoint, {
         agent: installAgent,
-        optional_skills: optionalSkills,
+        optional_skills: selectedForRequest,
         ...(applySandbox
           ? {
               enable_agy_sandbox: true,
@@ -896,7 +1056,13 @@ export function useSetupDrawer({
       if (endpoint === "setup_install") setEnableAgySandbox(false);
       setSetupReport(report);
       if (report.doubao_auth) setDoubaoAuth(report.doubao_auth);
+      if (report.workbuddy_auth && installAgent === "workbuddy") {
+        setWorkbuddyStatus((prev) => prev ?? report.workbuddy_auth!);
+      }
       setNotifyCatalog(report.optional_skills ?? []);
+      if (endpoint === "setup_install") {
+        recordLocalSkillInstall(installAgent, report);
+      }
       const changed = report.items.filter(
         (i) => i.action && i.action !== "skipped" && i.action !== "none",
       ).length;
@@ -910,6 +1076,11 @@ export function useSetupDrawer({
             i.key === "grok_auth" &&
             (i.status === "missing" || i.status === "outdated"),
         );
+      const onlyWorkBuddyChannelPending =
+        installAgent === "workbuddy" &&
+        report.overall === "needs_action" &&
+        pendingItems.length > 0 &&
+        pendingItems.every((i) => i.key === "workbuddy_auth");
       if (endpoint === "setup_check") setSetupMessage("检查完成。");
       else if (endpoint === "setup_uninstall")
         setSetupMessage("已卸载 channel 配置，通知 Skill 保留。");
@@ -917,6 +1088,10 @@ export function useSetupDrawer({
         const expired = pendingItems.some((i) => i.status === "outdated");
         setSetupMessage(
           `${changed > 0 ? `安装完成，本次处理 ${changed} 项；` : "前置 Skill 与配置已就绪；"}Grok ${expired ? "登录凭证已过期" : "尚未登录"}，请先在终端运行 grok login（或设置 XAI_API_KEY），完成后点击「检查安装状态」。`,
+        );
+      } else if (onlyWorkBuddyChannelPending) {
+        setSetupMessage(
+          `${changed > 0 ? `WorkBuddy 本地技能已安装/修复（处理 ${changed} 项）；` : "WorkBuddy 本地技能已就绪；"}如需其他 Agent 主动联系 WorkBuddy，请完成上方通道连接检测或授权。`,
         );
       } else if (
         report.overall === "needs_action" ||
@@ -932,7 +1107,8 @@ export function useSetupDrawer({
             ? `安装完成，本次处理 ${changed} 项。`
             : "无需改动，所有项已就绪。",
         );
-      if (endpoint !== "setup_check") void refreshSetupOverview(true);
+      if (endpoint === "setup_install") void refreshSetupOverview(false);
+      else if (endpoint === "setup_uninstall") void refreshSetupOverview(true);
     } catch (e) {
       setInstallError((e as Error).message);
     } finally {
@@ -987,6 +1163,7 @@ export function useSetupDrawer({
     installBusy,
     setupReport,
     setupOverview,
+    recentInstalledSkills,
     setSetupOverview,
     setupSyncBusy,
     probe,

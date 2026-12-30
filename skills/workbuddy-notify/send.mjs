@@ -128,7 +128,11 @@ function resolveSession(input, env) {
   }
   let agent, id;
   if (explicit) {
-    agent = input.source_agent; id = input.source_session_id;
+    agent = input.source_agent;
+    id = input.source_session_id;
+    if (agent === 'workbuddy' && (id === undefined || id === '')) {
+      id = 'local-assistant';
+    }
   } else {
     const thread = env.CODEX_THREAD_ID?.trim(), session = env.CODEX_SESSION_ID?.trim();
     const claude = env.CLAUDE_CODE_SESSION_ID?.trim();
@@ -142,8 +146,8 @@ function resolveSession(input, env) {
     if (!id) return null;
     agent = thread || session ? 'codex' : claude ? 'claude' : agy ? 'agy' : hermes ? 'hermes' : 'grok';
   }
-  if (!['codex', 'claude', 'agy', 'hermes', 'grok'].includes(agent) || !isValidSessionId(agent, id))
-    throw new Error('来源必须同时提供 Agent（codex/claude/agy/hermes/grok）与真实会话 ID');
+  if (!['codex', 'claude', 'agy', 'hermes', 'grok', 'workbuddy'].includes(agent) || !isValidSessionId(agent, id))
+    throw new Error('来源必须同时提供 Agent（codex/claude/agy/hermes/grok/workbuddy）与真实会话 ID');
   const normalized = normalizeSessionId(agent, id);
   if (explicit) {
     const envId = unambiguousEnvSessionId(agent, env);
