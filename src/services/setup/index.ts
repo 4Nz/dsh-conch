@@ -36,6 +36,7 @@ import {
   createDoubaoCliSetupProvider,
   doubaoCliStatusToAccessView,
 } from "./doubao-cli.js";
+import { createDoubaoCliInstaller } from "./doubao-installer.js";
 import { createGrokSetupProvider } from "./grok.js";
 import { createHermesSetupProvider } from "./hermes.js";
 import { createSetupCommon } from "./common.js";
@@ -446,6 +447,12 @@ export function createSetupService({
   }
 
   let cachedOverview: SetupOverview | null = null;
+  const doubaoInstaller = createDoubaoCliInstaller({
+    homeDir, env, platform, existsFile, nodePath: resolvedNodePath,
+    includeStandardFallbacks: allowStandardNpmFallback,
+    runCli: resolvedDoubaoCliRunner,
+    invalidate: () => { cachedOverview = null; },
+  });
   let startupSyncPromise: Promise<SetupOverview> | null = null;
   const startupUpdatedByAgent = new Map<Agent, string[]>();
 
@@ -905,10 +912,18 @@ export function createSetupService({
       return resolvedDoubaoModeStore.read();
     },
     setDoubaoMode(patch: DoubaoModePatch): DoubaoModeConfig {
+      if (patch.mode === "web" && doubaoInstaller.running())
+        throw new Error("豆包 CLI 正在安装，请稍后切换接入方式。");
       const updated = resolvedDoubaoModeStore.write(patch);
       cachedOverview = null;
       return updated;
     },
+    startDoubaoCliInstall() {
+      if (resolvedDoubaoModeStore.mode() !== "cli")
+        throw new Error("请先切换到本地 CLI 模式。");
+      return doubaoInstaller.start();
+    },
+    doubaoCliInstallStatus: doubaoInstaller.status,
     launchDoubaoCliLogin: () => doubaoCliProvider.launchCliLogin(),
     requireReady,
     // 供页面展示的规则与说明。

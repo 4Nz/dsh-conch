@@ -230,7 +230,7 @@ export function createDoubaoCliSetupProvider({
     const nextSteps: string[] = [];
     if (!cli.installed) {
       nextSteps.push(
-        `请先在终端安装豆包 CLI：${DOUBAO_CLI_INSTALL_CMD}，随后运行 ${DOUBAO_CLI_LOGIN_CMD} 完成扫码登录并点击「重新检测」`,
+        `在「配置 → 豆包」点击「下载安装 CLI」，或在终端执行 ${DOUBAO_CLI_INSTALL_CMD}，随后运行 ${DOUBAO_CLI_LOGIN_CMD} 完成扫码登录并点击「重新检测」`,
       );
     } else if (cli.state === "signed_out" || cli.state === "expired") {
       nextSteps.push(

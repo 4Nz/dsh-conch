@@ -1004,6 +1004,8 @@ export function AgentRelayPanel({ rpc, openSession }: PanelProps) {
           doubaoDistributing: setup.doubaoDistributing,
           onDoubaoAction: (action) => void setup.runDoubaoAction(action),
           onUpdateDoubaoMode: (patch) => void setup.updateDoubaoMode(patch),
+          cliProgress: setup.cliProgress,
+          onInstallDoubaoCli: setup.installDoubaoCli,
           onLaunchDoubaoCliLogin: () => void setup.launchDoubaoCliLogin(),
           onInstallDoubaoToAgent: (target) =>
             void setup.installDoubaoSkillToAgent(target),
@@ -1140,6 +1142,8 @@ export function AgentRelayPanel({ rpc, openSession }: PanelProps) {
         doubaoDistributing: setup.doubaoDistributing,
         onDoubaoAction: (action) => void setup.runDoubaoAction(action),
         onUpdateDoubaoMode: (patch) => void setup.updateDoubaoMode(patch),
+        cliProgress: setup.cliProgress,
+        onInstallDoubaoCli: setup.installDoubaoCli,
         onLaunchDoubaoCliLogin: () => void setup.launchDoubaoCliLogin(),
         onInstallDoubaoToAgent: (target) =>
           void setup.installDoubaoSkillToAgent(target),

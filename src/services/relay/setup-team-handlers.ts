@@ -24,6 +24,8 @@ export function createSetupAndTeamHandlers(
   | "setup_sync"
   | "setup_dismiss_notice"
   | "setup_doubao_mode"
+  | "setup_doubao_cli_install"
+  | "setup_doubao_cli_install_status"
   | "setup_doubao_cli_login",
   EndpointHandler
 > {
@@ -99,6 +101,8 @@ export function createSetupAndTeamHandlers(
           : {}),
       });
     },
+    setup_doubao_cli_install: () => requireSetup().startDoubaoCliInstall(),
+    setup_doubao_cli_install_status: () => requireSetup().doubaoCliInstallStatus(),
     setup_doubao_cli_login: () => requireSetup().launchDoubaoCliLogin(),
   };
 }

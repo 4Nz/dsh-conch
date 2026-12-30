@@ -1,4 +1,5 @@
 import { createElement as h, useEffect, useRef, useState } from "react";
+import type { DoubaoInstallProgress } from "../adapters/doubao/mode-types.js";
 import { agentName } from "./format.js";
 import { SETUP_OVERVIEW_EVENT } from "./notifications.js";
 import {
@@ -79,6 +80,10 @@ export function useSetupDrawer({
     null,
   );
   const doubaoRequest = useRef(false);
+  const [cliProgress, setCliProgress] = useState<DoubaoInstallProgress | null>(null);
+  const [cliRevision, setCliRevision] = useState(0);
+  const cliRequest = useRef(0);
+  const cliTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   const [installError, setInstallError] = useState("");
   const [setupMessage, setSetupMessage] = useState("");
 
@@ -197,6 +202,46 @@ export function useSetupDrawer({
   const activeDoubaoMode =
     doubaoModeConfig.mode ?? setupOverview?.doubao?.mode ?? "web";
 
+  const cliOpen = isOpen && installAgent === "doubao" && activeDoubaoMode === "cli";
+
+  // 切回配置页只读恢复进度。安装仅由按钮启动，不在 effect 或重试查询中发起。
+  async function watchCliInstall(start: boolean, request: number, wasRunning = false) {
+    try {
+      const result = await call<DoubaoInstallProgress>(
+        start ? "setup_doubao_cli_install" : "setup_doubao_cli_install_status", {},
+      );
+      if (request !== cliRequest.current) return;
+      if (!result?.stage) throw new Error("缺少安装状态");
+      setCliProgress(result);
+      if (["checking", "installing", "verifying"].includes(result.stage)) {
+        cliTimer.current = setTimeout(() => void watchCliInstall(false, request, true), 900);
+      } else if (start || wasRunning) {
+        setCliRevision(value => value + 1);
+        void refreshSetupOverview(true);
+      }
+    } catch {
+      if (request !== cliRequest.current) return;
+      setCliProgress({ stage: "failed", elapsed: 0, message: "无法确认安装进度，请重新检测后再试。" });
+    }
+  }
+
+  useEffect(() => {
+    if (!cliOpen) return;
+    void watchCliInstall(false, ++cliRequest.current);
+    return () => {
+      cliRequest.current++;
+      if (cliTimer.current !== undefined) clearTimeout(cliTimer.current);
+    };
+  }, [cliOpen]);
+
+  function installDoubaoCli() {
+    if (!cliOpen || installBusy || doubaoModeBusy) return;
+    setInstallError("");
+    setSetupMessage("");
+    setCliProgress({ stage: "checking", elapsed: 0, message: "" });
+    void watchCliInstall(true, ++cliRequest.current);
+  }
+
   useEffect(() => {
     if (!isOpen) return;
     let live = true;
@@ -263,7 +308,7 @@ export function useSetupDrawer({
     return () => {
       live = false;
     };
-  }, [isOpen, installAgent, optionalSkills, activeDoubaoMode]);
+  }, [isOpen, installAgent, optionalSkills, activeDoubaoMode, cliRevision]);
 
   // 若 setupOverview 晚于首次 setup_check 到达且用户尚未手动改过勾选，按本机探测结果自动补全推荐 Skill。
   useEffect(() => {
@@ -478,6 +523,9 @@ export function useSetupDrawer({
       await runDoubaoAction(endpoint === "setup_check" ? "check" : "login");
       return;
     }
+    if (cliOpen && endpoint === "setup_check" && cliProgress?.stage === "failed") {
+      void watchCliInstall(false, ++cliRequest.current);
+    }
     setInstallBusy(true);
     setInstallError("");
     setSetupMessage("");
@@ -608,6 +656,8 @@ export function useSetupDrawer({
     runSetup,
     runDoubaoAction,
     updateDoubaoMode,
+    cliProgress,
+    installDoubaoCli,
     launchDoubaoCliLogin,
     installDoubaoSkillToAgent,
     startProbe,

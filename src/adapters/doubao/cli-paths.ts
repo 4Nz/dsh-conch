@@ -3,7 +3,7 @@ import { homedir } from "node:os";
 import { posix, win32 } from "node:path";
 import { resolveNodeExecutable } from "../../services/node-runtime.js";
 
-export const DOUBAO_CLI_INSTALL_CMD = "npm i -g @bytedance/doubao-cli";
+export const DOUBAO_CLI_INSTALL_CMD = "npm i -g @bytedance/doubao-cli --foreground-scripts";
 export const DOUBAO_CLI_LOGIN_CMD = "doubao login";
 export const DOUBAO_CLI_LOGIN_PNG_CMD = "doubao login --qr=png";
 
@@ -77,6 +77,11 @@ export function resolveDoubaoCliCommand({
   const paths = selectPathModule(platform, homeDir);
 
   const wrap = (command: string, found: boolean) => {
+    // Node 在 Windows 上不能直接 spawn npm 生成的 .cmd。
+    if (platform === "win32" && /\.cmd$/i.test(command)) {
+      const entry = paths.join(paths.dirname(command), "node_modules", "@bytedance", "doubao-cli", "scripts", "run.cjs");
+      if (existsFile(entry)) return { command: resolvedNode, args: [entry, ...cliArgs], found: true };
+    }
     if (/\.[cm]?js$/i.test(command)) {
       return { command: resolvedNode, args: [command, ...cliArgs], found };
     }
@@ -98,6 +103,12 @@ export function resolveDoubaoCliCommand({
       const candidate = paths.join(dir, name);
       if (existsFile(candidate)) return wrap(candidate, true);
     }
+  }
+
+  const prefix = env.npm_config_prefix?.trim() || env.NPM_CONFIG_PREFIX?.trim();
+  if (prefix && paths.isAbsolute(prefix)) {
+    const command = platform === "win32" ? paths.join(prefix, "doubao.cmd") : paths.join(prefix, "bin", "doubao");
+    if (existsFile(command)) return wrap(command, true);
   }
 
   const fallbacks =

@@ -5,7 +5,7 @@ import { runInNewContext } from "node:vm";
 
 function clientHarness(rpc) {
   let plugin, cursor = 0;
-  const states = [], effects = [];
+  const states = [], effects = [], timers = [];
   const react = {
     createElement: (type, props, ...children) => ({
       type,
@@ -30,6 +30,8 @@ function clientHarness(rpc) {
     },
   };
   runInNewContext(readFileSync(new URL("../../lib/client.js", import.meta.url), "utf8"), {
+    setTimeout(fn) { timers.push(fn); return timers.length; },
+    clearTimeout(id) { timers[id - 1] = null; },
     window: {
       __ModuleLoader__: {
         load(entry) {
@@ -50,12 +52,13 @@ function clientHarness(rpc) {
     for (const run of effects.splice(0)) run();
     await new Promise((r) => setImmediate(r));
   };
-  return { nodes, render, flush };
+  return { nodes, render, flush, tick: async () => { timers.shift()(); await flush(); } };
 }
 
 test("前置安装抽屉：豆包页签支持 web / cli 二选一互斥切换、扫码登录引导与技能安装", async () => {
   const calls = [];
   let doubaoMode = "web";
+  let progress = { stage: "idle", message: "", elapsed: 0 };
   let cliModel = null;
   let cliPermission = "ask_always";
   let cliStatus = {
@@ -125,6 +128,11 @@ test("前置安装抽屉：豆包页签支持 web / cli 二选一互斥切换、
           },
         };
       }
+      if (endpoint === "setup_doubao_cli_install_status") return { ok: true, value: progress };
+      if (endpoint === "setup_doubao_cli_install") {
+        progress = { stage: "installing", downloadPercent: 42, elapsed: 6, message: "" };
+        return { ok: true, value: progress };
+      }
       if (endpoint === "setup_doubao_cli_login") {
         return { ok: true, value: { launched: true, command: "doubao login", message: "已在系统终端启动 doubao login" } };
       }
@@ -174,6 +182,10 @@ test("前置安装抽屉：豆包页签支持 web / cli 二选一互斥切换、
   ui.nodes(tree).find((n) => n.props?.["data-dsh-part"] === "setup-agent-tab" && n.props["data-agent"] === "doubao").props.onClick();
   tree = ui.render(); await ui.flush(); tree = ui.render();
   assert.ok(ui.nodes(tree).find((n) => n.props?.["data-dsh-part"] === "doubao-mode-switch"));
+  const modeText = mode => ui.nodes(ui.nodes(tree).find(n => n.props["data-doubao-mode"] === mode))
+    .flatMap(n => n.children.filter(c => typeof c === "string")).join(" ");
+  assert.match(modeText("web"), /免安装.*连接稳定性可能有所波动/);
+  assert.match(modeText("cli"), /推荐.*豆包官方 CLI.*多 Agent 接力/);
   assert.ok(ui.nodes(tree).find((n) => n.props?.["data-dsh-part"] === "doubao-auth-guide"));
   assert.equal(ui.nodes(tree).some((n) => n.props?.["data-dsh-part"] === "doubao-cli-status"), false);
 
@@ -183,12 +195,36 @@ test("前置安装抽屉：豆包页签支持 web / cli 二选一互斥切换、
   assert.ok(calls.some((c) => c.endpoint === "setup_doubao_mode" && c.args?.mode === "cli"));
   assert.ok(calls.some((c) => c.endpoint === "setup_check" && c.args?.agent === "doubao"));
   assert.equal(ui.nodes(tree).some((n) => n.props?.["data-dsh-part"] === "doubao-auth-guide"), false, "CLI 模式下不得展示网页登录卡片");
+  await ui.flush(); tree = ui.render();
   const statusCard = ui.nodes(tree).find((n) => n.props?.["data-dsh-part"] === "doubao-cli-status");
   assert.ok(statusCard);
   const statusText = ui.nodes(statusCard).flatMap((n) => n.children.filter((c) => typeof c === "string")).join(" ");
   assert.match(statusText, /npm i -g @bytedance\/doubao-cli/);
 
-  // 模拟 CLI 已安装但未扫码登录 -> 展示扫码登录引导和启动按钮
+  const button = (label) => ui.nodes(tree).find(n => n.type === "button" && n.children.includes(label));
+  assert.ok(ui.nodes(tree).some(n => n.children.includes("推荐")));
+  assert.equal(calls.some(c => c.endpoint === "setup_doubao_cli_install"), false);
+  assert.equal(button("下载安装 CLI").props.disabled, false);
+  button("下载安装 CLI").props.onClick();
+  await ui.flush(); tree = ui.render();
+  assert.equal(ui.nodes(tree).find(n => n.type === "progress").props.value, 42);
+  assert.equal(button("重新检测").props.disabled, true);
+  assert.equal(button("安装 / 修复技能").props.disabled, true);
+  assert.equal(ui.nodes(tree).find(n => n.props["data-doubao-mode"] === "web").props.disabled, true);
+  progress = { stage: "failed", elapsed: 0, message: "下载失败，请检查网络" };
+  await ui.tick(); tree = ui.render(); await ui.flush(); tree = ui.render();
+  assert.ok(ui.nodes(tree).some(n => n.props.role === "alert" && n.children.includes(progress.message)));
+  assert.ok(button("复制安装命令"));
+  assert.equal(button("重试安装").props.disabled, false);
+  button("重试安装").props.onClick();
+  await ui.flush(); tree = ui.render();
+  progress = { stage: "verifying", elapsed: 7, message: "" };
+  await ui.tick(); tree = ui.render();
+  assert.equal(ui.nodes(tree).find(n => n.type === "progress").props.value, undefined);
+  assert.equal(calls.filter(c => c.endpoint === "setup_doubao_cli_install").length, 2);
+  assert.equal(calls.some(c => c.endpoint === "setup_install" || c.endpoint === "setup_doubao_cli_login"), false);
+
+  // 完成后自动检测版本和登录状态，无需手动点击。
   cliStatus = {
     ...cliStatus,
     installed: true,
@@ -197,12 +233,13 @@ test("前置安装抽屉：豆包页签支持 web / cli 二选一互斥切换、
     state: "signed_out",
     message: "首次安装豆包 CLI 后需要完成扫码登录（与网页版登录态独立），请在终端运行 doubao login",
   };
-  const recheckBtn = ui.nodes(tree).find((n) => n.type === "button" && n.children.includes("重新检测"));
-  recheckBtn.props.onClick();
-  await ui.flush(); tree = ui.render();
+  progress = { stage: "done", elapsed: 0, message: "" };
+  await ui.tick(); tree = ui.render(); await ui.flush(); tree = ui.render();
+  assert.equal(button("下载安装 CLI"), undefined);
+  assert.ok(ui.nodes(tree).some(n => n.children.includes("已安装 v2.42.1")));
   const authCard = ui.nodes(tree).find((n) => n.props?.["data-dsh-part"] === "doubao-cli-auth");
   const authText = ui.nodes(authCard).flatMap((n) => n.children.filter((c) => typeof c === "string")).join(" ");
-  assert.match(authText, /首次安装 doubao CLI 后需要完成扫码登录/);
+  assert.match(authText, /豆包 App 扫描终端中的二维码/);
   assert.match(authText, /doubao login/);
 
   const launchBtn = ui.nodes(authCard).find((n) => n.type === "button" && n.children.includes("在终端打开扫码登录"));

@@ -1,5 +1,6 @@
 import { createElement as h } from "react";
 import { AGY_AUTOMATIONS_GUIDE_IMAGE } from "./agy-automations-image.js";
+import type { DoubaoInstallProgress } from "../adapters/doubao/mode-types.js";
 import { Drawer } from "./drawer.js";
 import { agentMark } from "./panel-icons.js";
 import { SETUP_ITEM, SETUP_LABEL, SETUP_OVERALL } from "./format.js";
@@ -98,7 +99,7 @@ function navStatusMeta(
       const cli = doubaoCli ?? overview?.doubao?.cli;
       if (!cli) return { tone: "idle", text: "待检测" };
       if (!cli.installed || cli.state === "not_installed")
-        return { tone: "bad", text: "未安装" };
+        return { tone: "idle", text: "未安装" };
       if (cli.state === "connected") return { tone: "ok", text: "已就绪" };
       if (cli.state === "expired") return { tone: "bad", text: "已失效" };
       if (cli.state === "signed_out") return { tone: "warn", text: "待扫码" };
@@ -155,6 +156,8 @@ export interface InstallDrawerContext {
   doubaoDistributing?: string | null;
   onDoubaoAction?: (action: "login" | "check" | "cancel" | "logout") => void;
   onUpdateDoubaoMode?: (patch: DoubaoModePatch) => void;
+  cliProgress?: DoubaoInstallProgress | null;
+  onInstallDoubaoCli?: () => void;
   onLaunchDoubaoCliLogin?: () => void;
   onInstallDoubaoToAgent?: (agent: string) => void;
   onSyncAll?: () => void;
@@ -192,6 +195,8 @@ export function renderInstallDrawer(ctx: InstallDrawerContext) {
     doubaoDistributing = null,
     onDoubaoAction,
     onUpdateDoubaoMode,
+    cliProgress,
+    onInstallDoubaoCli,
     onLaunchDoubaoCliLogin,
     onInstallDoubaoToAgent,
     onSyncAll,
@@ -206,6 +211,8 @@ export function renderInstallDrawer(ctx: InstallDrawerContext) {
 
   const activeDoubaoMode: DoubaoMode =
     doubaoModeConfig?.mode ?? setupOverview?.doubao?.mode ?? "web";
+  const installingCli = installAgent === "doubao" && activeDoubaoMode === "cli" &&
+    (cliProgress?.stage === "checking" || cliProgress?.stage === "installing" || cliProgress?.stage === "verifying");
   const resolvedDoubaoCli: SetupDoubaoCliStatus | null =
     setupReport?.doubao_cli ?? setupOverview?.doubao?.cli ?? null;
   const resolvedDoubaoAuth =
@@ -272,13 +279,15 @@ export function renderInstallDrawer(ctx: InstallDrawerContext) {
     { className: "setup-nav", "aria-label": "Agent 接入列表" },
     h("div", { className: "setup-nav-title" }, "Agent 接入"),
     ...NAV_AGENTS.flatMap((entry) => {
-      const meta = navStatusMeta(
-        entry.id,
-        setupOverview,
-        resolvedDoubaoAuth,
-        activeDoubaoMode,
-        resolvedDoubaoCli,
-      );
+      const meta = entry.id === "doubao" && installingCli
+        ? { tone: "warn", text: "安装中" }
+        : navStatusMeta(
+            entry.id,
+            setupOverview,
+            resolvedDoubaoAuth,
+            activeDoubaoMode,
+            resolvedDoubaoCli,
+          );
       const subText =
         entry.id === "doubao"
           ? activeDoubaoMode === "cli"
@@ -424,7 +433,7 @@ export function renderInstallDrawer(ctx: InstallDrawerContext) {
           "div",
           { className: "setup-card-heading" },
           h("strong", { className: "setup-card-title" }, "豆包接入方式"),
-          h("span", { className: "muted small" }, "选择一种方式，登录态彼此独立"),
+          h("span", { className: "muted small" }, "两种方式需分别登录，切换时保留原有登录状态。"),
         ),
         h(
           "span",
@@ -444,7 +453,7 @@ export function renderInstallDrawer(ctx: InstallDrawerContext) {
             "data-dsh-part": "doubao-mode-option",
             "data-doubao-mode": "web",
             className: `setup-mode-option${activeDoubaoMode === "web" ? " active" : ""}`,
-            disabled: installBusy || doubaoModeBusy || doubaoBusy,
+            disabled: installBusy || doubaoModeBusy || doubaoBusy || installingCli,
             onClick: () => {
               if (activeDoubaoMode !== "web") onUpdateDoubaoMode?.({ mode: "web" });
             },
@@ -453,7 +462,7 @@ export function renderInstallDrawer(ctx: InstallDrawerContext) {
           h(
             "span",
             { className: "setup-mode-desc" },
-            "浏览器登录即可使用，适合日常问答与信息检索。",
+            "免安装，适合轻量问答与信息检索。受网页端策略影响，连接稳定性可能有所波动。",
           ),
         ),
         h(
@@ -465,23 +474,20 @@ export function renderInstallDrawer(ctx: InstallDrawerContext) {
             "data-dsh-part": "doubao-mode-option",
             "data-doubao-mode": "cli",
             className: `setup-mode-option${activeDoubaoMode === "cli" ? " active" : ""}`,
-            disabled: installBusy || doubaoModeBusy || doubaoBusy,
+            disabled: installBusy || doubaoModeBusy || doubaoBusy || installingCli,
             onClick: () => {
               if (activeDoubaoMode !== "cli") onUpdateDoubaoMode?.({ mode: "cli" });
             },
           },
-          h("span", { className: "setup-mode-title" }, "本地 CLI 模式"),
+          h("span", { className: "setup-mode-title" }, "本地 CLI 模式",
+            h("span", { className: "setup-recommended" }, "推荐"),
+          ),
           h(
             "span",
             { className: "setup-mode-desc" },
-            "使用本机 CLI，支持工作目录、多模型与历史订阅。",
+            "基于豆包官方 CLI，支持本地工作目录、技能调用与会话订阅，更适合长期使用和多 Agent 接力。",
           ),
         ),
-      ),
-      h(
-        "p",
-        { className: "muted small" },
-        "切换只改变路由，网页版 Cookie 与 CLI 登录态都会保留。",
       ),
     );
   }
@@ -489,6 +495,14 @@ export function renderInstallDrawer(ctx: InstallDrawerContext) {
   function renderDoubaoCliPane() {
     const cli = resolvedDoubaoCli;
     const cliInstalled = cli?.installed === true;
+    const failed = cliProgress?.stage === "failed" && !cli?.version;
+    const statusLabel = installingCli ? "安装中"
+      : cliInstalled ? (cli?.version ? `已安装 v${cli.version}` : "版本未确认")
+      : failed ? "安装未完成" : cli ? "未安装" : "检测中";
+    const statusTone = installingCli ? "warn" : cliInstalled && cli?.version ? "ok" : failed ? "bad" : "idle";
+    const step = cliProgress?.stage === "checking" ? 1 : cliProgress?.stage === "installing" ? 2 : 3;
+    const percent = cliProgress?.downloadPercent;
+    const steps = ["检查安装环境", percent === 100 ? "下载完成，正在安装" : "下载并安装", "验证 CLI 版本"];
     const cliState = cli?.state ?? "unavailable";
     const cliTone = navStatusMeta(
       "doubao",
@@ -503,7 +517,7 @@ export function renderInstallDrawer(ctx: InstallDrawerContext) {
     const installedSet = new Set(setupReport?.installed_optional_skills ?? []);
     const cliCatalog = notifyCatalog.filter((entry) => entry.name !== "doubao-notify");
     const pendingItems = (setupReport?.items ?? []).filter(
-      (i) => i.status !== "ok",
+      (i) => i.status !== "ok" && !["doubao_cli", "doubao_cli_auth"].includes(i.key),
     );
     const currentModel =
       doubaoModeConfig?.cli_model ?? setupOverview?.doubao?.cli_model ?? null;
@@ -519,60 +533,62 @@ export function renderInstallDrawer(ctx: InstallDrawerContext) {
         "div",
         { className: "setup-scroll" },
         renderDoubaoModeSwitchCard(),
-        !setupReport &&
-          !installError &&
-          h("p", { className: "muted" }, "正在检测本地 doubao CLI 与登录态…"),
         h(
           "div",
-          { className: "setup-card", "data-dsh-part": "doubao-cli-status" },
+          { className: "setup-card setup-cli-status", "data-dsh-part": "doubao-cli-status" },
           h(
             "div",
             { className: "setup-card-head" },
             h(
               "div",
               { className: "row" },
-              h(
-                "strong",
-                { className: "setup-card-title" },
-                `1. 本地 doubao CLI 检测${cli?.version ? `（v${cli.version}）` : ""}`,
-              ),
-              h(
-                "span",
-                { className: `setup-pill ${cliInstalled ? "ok" : "bad"}` },
-                cli ? (cliInstalled ? "已安装" : "未安装") : "检测中",
-              ),
+              h("strong", { className: "setup-card-title" }, "1. 安装豆包 CLI"),
+              h("span", { className: `setup-pill ${statusTone}` }, statusLabel),
             ),
+            !cliInstalled && !installingCli && cli && onInstallDoubaoCli &&
+              h("button", {
+                type: "button",
+                className: "primary",
+                disabled: busy || installBusy || doubaoModeBusy || doubaoBusy || !setupReport?.doubao_cli,
+                onClick: onInstallDoubaoCli,
+              }, failed ? "重试安装" : "下载安装 CLI"),
           ),
-          cliInstalled
-            ? h(
-                "p",
-                { className: "muted small" },
-                `已定位本机豆包 CLI${cli?.command ? `（${cli.command}）` : ""}，技能安装目录：${skillsPath}`,
-              )
-            : h(
-                "div",
-                { className: "setup-section" },
-                h(
-                  "p",
-                  { className: "muted small" },
-                  cli?.message ??
-                    `未检测到本机 doubao CLI，请先执行以下命令安装：`,
-                ),
-                h(
-                  "div",
-                  { className: "setup-cmd-row" },
-                  h("code", { className: "setup-cmd-code" }, installCmd),
-                  h(
-                    "button",
-                    {
-                      type: "button",
-                      className: "small",
-                      onClick: () => copyCommand(installCmd),
-                    },
-                    "复制安装命令",
+          installingCli
+            ? h("div", { className: "setup-install-progress", "data-dsh-part": "doubao-install-progress" },
+                h("div", { className: "row" },
+                  h("span", { role: "status" }, `${step}/3 · ${steps[step - 1]}…`),
+                  h("span", { className: "muted" },
+                    percent !== undefined && `已下载 ${percent}% · `,
+                    `已用时 ${cliProgress.elapsed} 秒`,
                   ),
                 ),
-              ),
+                h("progress", {
+                  className: "setup-install-track",
+                  "aria-label": percent === undefined ? steps[step - 1] : "豆包 CLI 下载进度",
+                  max: 100,
+                  value: percent,
+                }),
+              )
+            : cliInstalled && !failed
+              ? h("p", { className: "muted small" },
+                  cli?.version ? `已检测到豆包 CLI${cli.command ? ` · ${cli.command}` : ""}` : cli?.message,
+                )
+              : cli && h("div", { className: "setup-install-help" },
+                  h("p", { className: "muted small" },
+                    "通过 npm 全局安装豆包官方 CLI，安装后自动检测。需 ",
+                    h("a", { href: "https://nodejs.org/zh-cn/download", target: "_blank", rel: "noopener noreferrer" }, "Node.js 18 或更高版本"),
+                    "。",
+                  ),
+                  failed && h("p", { role: "alert", className: "error small" }, cliProgress.message),
+                  h("details", { open: failed || undefined },
+                    h("summary", { className: "muted small" }, "在终端手动安装"),
+                    h("div", { className: "setup-cmd-row" },
+                      h("code", { className: "setup-cmd-code" }, installCmd),
+                      h("button", { type: "button", className: "small", onClick: () => copyCommand(installCmd) }, "复制安装命令"),
+                    ),
+                    h("p", { className: "muted small" }, "在终端执行命令，安装完成后点击「重新检测」。"),
+                  ),
+                ),
         ),
         h(
           "div",
@@ -583,12 +599,12 @@ export function renderInstallDrawer(ctx: InstallDrawerContext) {
             h(
               "div",
               { className: "row" },
-              h("strong", { className: "setup-card-title" }, "2. CLI 扫码登录态"),
+              h("strong", { className: "setup-card-title" }, "2. 扫码登录"),
               h(
                 "span",
-                { className: `setup-pill ${cliTone}` },
-                !cliInstalled
-                  ? "等待安装 CLI"
+                { className: `setup-pill ${cliInstalled && !installingCli ? cliTone : "idle"}` },
+                !cliInstalled || installingCli
+                  ? "待安装"
                   : cliState === "connected"
                     ? "已登录"
                     : cliState === "expired"
@@ -598,22 +614,22 @@ export function renderInstallDrawer(ctx: InstallDrawerContext) {
                         : "检测异常",
               ),
             ),
-            h(
+            cliInstalled && h(
               "button",
               {
                 type: "button",
                 className: "small",
-                disabled: installBusy || doubaoBusy,
+                disabled: installingCli || installBusy || doubaoBusy,
                 onClick: () => onRunSetup("setup_check"),
               },
               "重新检测",
             ),
           ),
-          !cliInstalled
+          !cliInstalled || installingCli
             ? h(
                 "p",
                 { className: "muted small" },
-                "首次安装 doubao CLI 后需要单独完成扫码登录（与网页版 Cookie 登录态独立），安装完成后点击「重新检测」。",
+                "安装完成后，在终端打开二维码，用豆包 App 扫码登录。",
               )
             : cliState === "connected"
               ? h(
@@ -639,8 +655,8 @@ export function renderInstallDrawer(ctx: InstallDrawerContext) {
                     "p",
                     { className: "warn small" },
                     cliState === "expired"
-                      ? "豆包 CLI 登录已过期（与网页版登录态独立），请重新扫码登录。"
-                      : "首次安装 doubao CLI 后需要完成扫码登录（与网页版登录态独立）。",
+                      ? "登录已过期，请重新扫码。"
+                      : "请用豆包 App 扫描终端中的二维码，登录后点击「重新检测」。",
                   ),
                   h(
                     "div",
@@ -652,7 +668,7 @@ export function renderInstallDrawer(ctx: InstallDrawerContext) {
                         {
                           type: "button",
                           className: "primary small",
-                          disabled: installBusy || doubaoBusy,
+                          disabled: installingCli || installBusy || doubaoBusy,
                           onClick: onLaunchDoubaoCliLogin,
                         },
                         doubaoBusy ? "正在启动…" : "在终端打开扫码登录",
@@ -696,7 +712,7 @@ export function renderInstallDrawer(ctx: InstallDrawerContext) {
                 {
                   "aria-label": "豆包 CLI 默认模型",
                   value: currentModel ?? "Auto",
-                  disabled: doubaoModeBusy || installBusy,
+                  disabled: installingCli || doubaoModeBusy || installBusy,
                   onChange: (e: any) =>
                     onUpdateDoubaoMode?.({
                       cli_model: e.target.value === "Auto" ? null : e.target.value,
@@ -719,7 +735,7 @@ export function renderInstallDrawer(ctx: InstallDrawerContext) {
                 {
                   "aria-label": "豆包 CLI 权限策略",
                   value: currentPerm,
-                  disabled: doubaoModeBusy || installBusy,
+                  disabled: installingCli || doubaoModeBusy || installBusy,
                   onChange: (e: any) =>
                     onUpdateDoubaoMode?.({
                       cli_permission_mode: e.target.value as DoubaoCliPermissionMode,
@@ -734,7 +750,7 @@ export function renderInstallDrawer(ctx: InstallDrawerContext) {
           h(
             "p",
             { className: "muted small" },
-            "默认使用安全沙箱（ask_always），不默认开启无限制模式（--dangerously-bypass-approvals-and-sandbox）。",
+            "默认使用安全沙箱。仅在信任工作目录和接力来源时放宽权限。",
           ),
         ),
         cliCatalog.length > 0 &&
@@ -783,7 +799,7 @@ export function renderInstallDrawer(ctx: InstallDrawerContext) {
                     { className: "setup-skill-check" },
                     h("input", {
                       type: "checkbox",
-                      disabled: installBusy || !available,
+                      disabled: installingCli || installBusy || !available,
                       checked,
                       onChange: (e: any) =>
                         onToggleOptionalSkill(name, e.target.checked),
@@ -809,7 +825,7 @@ export function renderInstallDrawer(ctx: InstallDrawerContext) {
               }),
             ),
           ),
-        pendingItems.length > 0 &&
+        cliInstalled && pendingItems.length > 0 &&
           h(
             "div",
             { className: "setup-card", "data-dsh-part": "setup-pending-items" },
@@ -854,7 +870,7 @@ export function renderInstallDrawer(ctx: InstallDrawerContext) {
           h(
             "span",
             { className: "muted small" },
-            "技能写入 ~/.agents/skills，修改前自动备份。",
+            cliInstalled ? "安装技能前会自动备份已有文件。" : "安装 CLI 后可按需添加接力技能。",
           ),
         ),
         h(
@@ -864,7 +880,7 @@ export function renderInstallDrawer(ctx: InstallDrawerContext) {
             "button",
             {
               type: "button",
-              disabled: installBusy || doubaoModeBusy,
+              disabled: installingCli || installBusy || doubaoModeBusy,
               onClick: () => onRunSetup("setup_check"),
             },
             "重新检测",
@@ -878,6 +894,7 @@ export function renderInstallDrawer(ctx: InstallDrawerContext) {
                 busy ||
                 installBusy ||
                 doubaoModeBusy ||
+                installingCli ||
                 !cliInstalled,
               onClick: () => onRunSetup("setup_install"),
             },

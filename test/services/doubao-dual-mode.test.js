@@ -93,6 +93,8 @@ test("前置安装：豆包 CLI 模式区分未安装、未扫码登录、已登
 
   // 默认 web 模式：overview 展示 web，且拒绝 setup.check("doubao")。
   assert.equal(setup.doubaoMode().mode, "web");
+  assert.equal(setup.doubaoCliInstallStatus().stage, "idle");
+  assert.throws(() => setup.startDoubaoCliInstall(), /切换到本地 CLI/);
   const webOverview = await setup.overview({ refresh: true });
   assert.equal(webOverview.doubao?.mode, "web");
   assert.equal(webOverview.doubao?.configured, true);

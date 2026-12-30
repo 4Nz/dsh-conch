@@ -57,6 +57,8 @@ export const endpoints = [
   "setup_sync",
   "setup_dismiss_notice",
   "setup_doubao_mode",
+  "setup_doubao_cli_install",
+  "setup_doubao_cli_install_status",
   "setup_doubao_cli_login",
   "runtime_retry",
   "list",

@@ -13,3 +13,10 @@ export interface DoubaoModePatch {
   cli_model?: string | null;
   cli_permission_mode?: DoubaoCliPermissionMode;
 }
+
+export type DoubaoInstallProgress = {
+  stage: "idle" | "checking" | "installing" | "verifying" | "done" | "failed";
+  message: string;
+  elapsed: number;
+  downloadPercent?: number;
+};

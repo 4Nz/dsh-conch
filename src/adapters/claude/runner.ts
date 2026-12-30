@@ -13,6 +13,7 @@ export interface RunOptions {
   cwd?: string;
   // 写入 stdin 的内容；不传时 stdin 为空，避免 CLI 等待输入。
   input?: string;
+  onStderr?: (chunk: string) => void;
   // 超时后终止进程。不传则一直等待进程退出。
   timeoutMs?: number;
   signal?: AbortSignal;
@@ -101,7 +102,7 @@ export function createRunner(bin = "claude"): ClaudeRunner {
 export function createResolvedRunner(
   resolveCommand: (args: string[]) => { command: string; args: string[] },
 ): ClaudeRunner {
-  return (args, { cwd, input, timeoutMs, signal, env } = {}) =>
+  return (args, { cwd, input, onStderr, timeoutMs, signal, env } = {}) =>
     new Promise((resolve, reject) => {
       if (signal?.aborted) { reject(signal.reason); return; }
       const launch = resolveCommand(args);
@@ -149,6 +150,7 @@ export function createResolvedRunner(
         if (stdout.length < OUTPUT_LIMIT) stdout += chunk;
       });
       child.stderr!.setEncoding("utf8").on("data", (chunk: string) => {
+        if (!settled) onStderr?.(chunk);
         if (stderr.length < OUTPUT_LIMIT) stderr += chunk;
       });
       child.once("error", (error) => {

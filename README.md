@@ -29,7 +29,7 @@ Ps：已支持 Claude Code、Codex、Antigravity、Hermes、Grok 和豆包
 ## 快速开始
 
 1. **安装插件。** 在 DSH 插件市场搜索「大肥鱼吹海螺」或 `@nz_in_dva/dsh-conch`，安装并启用后重启 DSH。也可以从 [GitHub Releases](https://github.com/4Nz/dsh-conch/releases/latest) 下载预编译的 `.tgz`。
-2. **接入要用的 Agent。** 打开侧栏 **Conch 海螺 → 配置**，逐个选择 Agent，点击「检查安装状态」，按提示完成「安装 / 修复」。使用豆包时，在豆包页选择模式并登录。
+2. **接入要用的 Agent。** 打开侧栏 **Conch 海螺 → 配置**，逐个选择 Agent，点击「检查安装状态」，按提示完成「安装 / 修复」。使用豆包接力时，推荐选择「本地 CLI 模式」。首次使用可点击「下载安装 CLI」，查看进度，自动检测通过后在终端扫码登录。
 3. **在对话里分工。** 按[安装说明](docs/operations/T0-T1-T3-T7-plugin-release.md)完成项目接入，在 **配置 → 昵称与维护** 核对昵称。已有会话可以指定完整标题，重名时请确认目标。新建本地任务前还需确认工作目录。
 
 ## 订阅 · 有进展再提醒
@@ -89,7 +89,7 @@ Ps：已支持 Claude Code、Codex、Antigravity、Hermes、Grok 和豆包
 | Antigravity | `agy-notify` | 给桌面或 IDE 会话发消息前，在 Automations → Sidecars 启用 `DSH Agent Relay Bridge`。只读订阅无需开启。 |
 | Hermes | `hermes-notify` | 配好本机 CLI 和模型即可在后台新建或续接会话。 |
 | Grok | `grok-notify` | 先运行 `grok login` 或配置 `XAI_API_KEY`。活跃终端占用会话时，插件会阻止并发写入。 |
-| 豆包 | `doubao-notify` | 默认网页模式可续聊 Conch 创建的会话。本地 CLI 模式另行登录，支持跨端会话发现、续聊和历史订阅。 |
+| 豆包 | `doubao-notify` | 默认网页模式免安装，可续聊 Conch 创建的会话。本地 CLI 模式支持跨端会话发现、续聊和历史订阅。自动安装需要 Node.js 18+ 和 npm，会全局安装 `@bytedance/doubao-cli`。两种方式分别登录。 |
 
 **已有会话**可以按 ID 或完整标题查找，重名时先确认。接力也支持把任务交给同一 Agent 的另一个会话。直接接力不会自动创建订阅。向豆包追问同一话题时，复用原会话 ID。
 
