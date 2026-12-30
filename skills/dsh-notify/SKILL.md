@@ -5,7 +5,7 @@ description: 向 DSH（大肥鱼/蓝鲸/鲸鱼/小鲸鱼/D老师/DeepSeek/DS）�
 
 # T2-T3-T7 外部 Agent 消息通知
 
-这个 Skill 供 Claude（CC/克劳德）、Codex（CDX）、Antigravity（`agy`，哈基米/反重力）、Hermes（`hermes`，爱马仕/赫尔墨斯）、Grok（`grok`，格罗克/老马/马斯克/xAI）以及后续接入的外部 Agent 共用。它把任务结果摘要、中间进展、提问请求或用户授权的回复消息推送到本机 DSH（大肥鱼/蓝鲸/鲸鱼/D老师/DeepSeek/DS）Agent Relay（通过同目录 `send.mjs` 执行，不是 MCP 工具；收到 Claude channel 消息时调用 `ack` 只确认推送，不会代替本 Skill 向 DSH 发消息）。未指定目标时，由 Relay 按 `(agent, external_session_id)` 创建或复用唯一会话路由、复用原 DSH 接收会话并持久保存事件。Agent 不需要为了发送通知预先创建订阅。完整默认及自定义 Agent 昵称见 `$DSH_HOME/agent-relay/agent-aliases.json`（默认 `~/.dsh/agent-relay/agent-aliases.json`）。
+这个 Skill 供 Claude（CC/克劳德）、Codex（CDX）、Antigravity（`agy`，哈基米/反重力）、Hermes（`hermes`，爱马仕/赫尔墨斯）、Grok（`grok`，格罗克/老马/马斯克/xAI）、WorkBuddy（`workbuddy`，工作伙伴/本地助理）以及后续接入的外部 Agent 共用。它把任务结果摘要、中间进展、提问请求或用户授权的回复消息推送到本机 DSH（大肥鱼/蓝鲸/鲸鱼/D老师/DeepSeek/DS）Agent Relay（通过同目录 `send.mjs` 执行，不是 MCP 工具；收到 Claude channel 消息时调用 `ack` 只确认推送，不会代替本 Skill 向 DSH 发消息）。未指定目标时，由 Relay 按 `(agent, external_session_id)` 创建或复用唯一会话路由、复用原 DSH 接收会话并持久保存事件。Agent 不需要为了发送通知预先创建订阅。完整默认及自定义 Agent 昵称见 `$DSH_HOME/agent-relay/agent-aliases.json`（默认 `~/.dsh/agent-relay/agent-aliases.json`）。
 
 ## 发送前准备
 
@@ -64,7 +64,7 @@ Windows PowerShell：
 node "$env:USERPROFILE/.codex/skills/dsh-notify/send.mjs" --agent codex --external-session-id "<当前真实会话ID>" --request-id "<稳定请求ID>" --summary "<任务结果摘要>"
 ```
 
-Claude 使用实际安装目录的脚本，并将 `--agent` 改为 `claude`；Antigravity 默认安装在 `~/.gemini/config/skills/dsh-notify/send.mjs`（Windows 为 `%USERPROFILE%\.gemini\config\skills\dsh-notify\send.mjs`），将 `--agent` 设为 `agy` 并使用环境变量 `ANTIGRAVITY_CONVERSATION_ID` 作为真实会话 ID；Hermes 默认安装在 `~/.hermes/skills/dsh-notify/send.mjs`（Windows 为 `%LOCALAPPDATA%\hermes\skills\dsh-notify\send.mjs`），将 `--agent` 设为 `hermes` 并使用环境变量 `HERMES_SESSION_ID` 作为真实会话 ID。如果 Skill 安装在自定义 `CODEX_HOME`、`CLAUDE_CONFIG_DIR`、`GEMINI_DIR`、`HERMES_HOME` 或项目目录，使用当前 Skill 的实际绝对路径。可选参数为 `--result`、`--subscription-id`、`--external-ref`、`--dsh-session-id`、`--dsh-session-name`。默认结果为 `completed`。脚本仅向本机回环 HTTP 地址发送，不跟随重定向；输出只包含接收状态和接收会话 ID，不输出凭证。
+Claude 使用实际安装目录的脚本，并将 `--agent` 改为 `claude`；Antigravity 默认安装在 `~/.gemini/config/skills/dsh-notify/send.mjs`（Windows 为 `%USERPROFILE%\.gemini\config\skills\dsh-notify\send.mjs`），将 `--agent` 设为 `agy` 并使用环境变量 `ANTIGRAVITY_CONVERSATION_ID` 作为真实会话 ID；Hermes 默认安装在 `~/.hermes/skills/dsh-notify/send.mjs`（Windows 为 `%LOCALAPPDATA%\hermes\skills\dsh-notify\send.mjs`），将 `--agent` 设为 `hermes` 并使用环境变量 `HERMES_SESSION_ID` 作为真实会话 ID；WorkBuddy 默认安装在 `~/.workbuddy/skills/dsh-notify/send.mjs`（Windows 为 `%USERPROFILE%\.workbuddy\skills\dsh-notify\send.mjs`），将 `--agent` 设为 `workbuddy` 并使用 `--external-session-id local-assistant`（省略时默认 `local-assistant`）。如果 Skill 安装在自定义 `CODEX_HOME`、`CLAUDE_CONFIG_DIR`、`GEMINI_DIR`、`HERMES_HOME`、`WORKBUDDY_CONFIG_DIR` 或项目目录，使用当前 Skill 的实际绝对路径。可选参数为 `--result`、`--subscription-id`、`--external-ref`、`--dsh-session-id`、`--dsh-session-name`。默认结果为 `completed`。脚本仅向本机回环 HTTP 地址发送，不跟随重定向；输出只包含接收状态和接收会话 ID，不输出凭证。
 
 以下为协议说明；优先调用脚本，避免手工处理凭证。
 

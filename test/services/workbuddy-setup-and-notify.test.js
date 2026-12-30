@@ -372,3 +372,192 @@ test("WorkBuddy 全链路集成：setup_workbuddy、agent-aliases、workbuddy-no
   assert.equal(wbTeam.status, "unsupported");
   assert.match(wbTeam.message, /单一共享会话/);
 });
+
+test("WorkBuddy 本地 Skill 目录解析、双向安装（Codex ⇄ WorkBuddy）、幂等检测与 dsh-notify/agent-notify 来源支持", async (t) => {
+  const { existsSync, mkdirSync, readFileSync } = await import("node:fs");
+  const { resolveWorkBuddyConfigDir, resolveWorkBuddySkillsDir } = await import(
+    "../../lib/adapters/workbuddy/paths.js"
+  );
+  const { sendNotification } = await import("../../skills/dsh-notify/send.mjs");
+  const { resolveSource } = await import("../../skills/codex-notify/send.mjs");
+
+  const dir = mkdtempSync(join(tmpdir(), "wb-skills-"));
+  const homeDir = join(dir, "home");
+  const dshHome = join(dir, "dsh-home");
+  const dataDir = join(dshHome, "agent-relay");
+  mkdirSync(homeDir, { recursive: true });
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+
+  // 1) 目录解析：默认 ~/.workbuddy/skills，支持 WORKBUDDY_CONFIG_DIR 与 DSH_WORKBUDDY_SKILLS_DIR
+  assert.equal(
+    resolveWorkBuddyConfigDir({ env: {}, homeDir, platform: "darwin" }),
+    join(homeDir, ".workbuddy"),
+  );
+  assert.equal(
+    resolveWorkBuddySkillsDir({ env: {}, homeDir, platform: "darwin" }),
+    join(homeDir, ".workbuddy", "skills"),
+  );
+  assert.equal(
+    resolveWorkBuddySkillsDir({
+      env: { WORKBUDDY_CONFIG_DIR: join(dir, "custom-wb") },
+      homeDir,
+      platform: "darwin",
+    }),
+    join(dir, "custom-wb", "skills"),
+  );
+  assert.equal(
+    resolveWorkBuddySkillsDir({
+      env: { DSH_WORKBUDDY_SKILLS_DIR: join(dir, "override-skills") },
+      homeDir,
+      platform: "darwin",
+    }),
+    join(dir, "override-skills"),
+  );
+
+  // 2) 通过 SetupService 检查并双向安装：Codex 安装 workbuddy-notify + WorkBuddy 安装 dsh-notify / create-agent-notify / codex-notify / grok-notify / doubao-notify
+  const workbuddyAccess = createWorkBuddyAccess({
+    directory: join(dataDir, "workbuddy"),
+    feishuChannel: {
+      kind: "feishu",
+      label: "飞书",
+      async discover() {
+        return {
+          channel: "feishu",
+          channel_label: "飞书",
+          ready: true,
+          state: "ready",
+          message: "已自动接通飞书远程通道",
+          workbuddy_channel: { found: true, enabled: true, connection_mode: "webhook", app_id: "cli_1" },
+          cli_tool: { name: "lark-cli", installed: true, command: "/usr/local/bin/lark-cli", logged_in: true, token_status: "valid", app_id: "cli_1", user_name: "Owner", login_command: "lark-cli auth login" },
+          target: { bot_name: "助理", bot_open_id: "ou_1", chat_id: "oc_1" },
+          checked_at: Date.now(),
+        };
+      },
+      async sendMessage() { throw new Error("unused"); },
+      async listMessages() { return []; },
+      async testConnection() { throw new Error("unused"); },
+    },
+  });
+  t.after(() => workbuddyAccess.dispose());
+
+  const notificationCredentials = createNotificationCredentialService({
+    file: join(dataDir, "notification-client.json"),
+    endpoint: "http://127.0.0.1:37421/api/agent-relay/notifications",
+  });
+  const channelCredentials = createChannelCredentialService({ dataDir });
+  const okCodexRunner = async () => ({ code: 0, stdout: "codex-cli 0.99.0\n", stderr: "", timedOut: false });
+  const noopRunner = async () => ({ code: 1, stdout: "", stderr: "", timedOut: false });
+
+  const setup = createSetupService({
+    run: noopRunner,
+    codexRunner: okCodexRunner,
+    agyRunner: noopRunner,
+    hermesRunner: noopRunner,
+    grokRunner: noopRunner,
+    channel: { registrations: () => [], probe: async () => ({ status: "idle" }) },
+    listAgents: async () => [],
+    channelCredentials,
+    notificationCredentials,
+    workbuddyAccess,
+    homeDir,
+    env: {},
+    platform: "darwin",
+    stateFile: join(dataDir, "setup-state.json"),
+  });
+
+  const beforeCheck = await setup.check("workbuddy", ["codex-notify", "grok-notify"]);
+  assert.equal(beforeCheck.agent, "workbuddy");
+  assert.equal(beforeCheck.overall, "needs_action");
+  assert.equal(beforeCheck.workbuddy_skills_dir, join(homeDir, ".workbuddy", "skills"));
+  assert.equal(beforeCheck.items.find((i) => i.key === "skill")?.status, "missing");
+  assert.equal(beforeCheck.items.find((i) => i.key === "create-agent-notify")?.status, "missing");
+  assert.equal(beforeCheck.items.find((i) => i.key === "codex-notify")?.status, "missing");
+  assert.equal(beforeCheck.items.find((i) => i.key === "grok-notify")?.status, "missing");
+
+  // 双向安装：Codex 侧装 workbuddy-notify，WorkBuddy 侧装 codex-notify / grok-notify / doubao-notify + 必装 dsh-notify & create-agent-notify
+  const codexInstalled = await setup.install("codex", ["workbuddy-notify"]);
+  assert.equal(codexInstalled.overall, "changed");
+  const wbInstalled = await setup.install("workbuddy", [
+    "codex-notify",
+    "grok-notify",
+    "doubao-notify",
+    "workbuddy-notify",
+  ]);
+  assert.equal(wbInstalled.overall, "changed");
+
+  const wbSkillsDir = join(homeDir, ".workbuddy", "skills");
+  assert.equal(existsSync(join(homeDir, ".codex", "skills", "workbuddy-notify", "SKILL.md")), true);
+  assert.equal(existsSync(join(wbSkillsDir, "dsh-notify", "SKILL.md")), true);
+  assert.equal(existsSync(join(wbSkillsDir, "dsh-notify", "send.mjs")), true);
+  assert.equal(existsSync(join(wbSkillsDir, "create-agent-notify", "SKILL.md")), true);
+  assert.equal(existsSync(join(wbSkillsDir, "codex-notify", "SKILL.md")), true);
+  assert.equal(existsSync(join(wbSkillsDir, "codex-notify", "send.mjs")), true);
+  assert.equal(existsSync(join(wbSkillsDir, "codex-notify", "start.mjs")), true);
+  assert.equal(existsSync(join(wbSkillsDir, "grok-notify", "SKILL.md")), true);
+  assert.equal(existsSync(join(wbSkillsDir, "doubao-notify", "SKILL.md")), true);
+  // 不会把 workbuddy-notify 误装进 WorkBuddy 自身目录
+  assert.equal(existsSync(join(wbSkillsDir, "workbuddy-notify", "SKILL.md")), false);
+  // 验证 manifest 与 SKILL.md 真实内容
+  const codexManifest = JSON.parse(
+    readFileSync(join(wbSkillsDir, "codex-notify", ".agent-relay-skill.json"), "utf8"),
+  );
+  assert.equal(codexManifest.format, 2);
+  assert.ok(codexManifest.files["SKILL.md"]);
+
+  // 幂等检测：再次 check 与 install 均为 ok / skipped
+  const afterCheck = await setup.check("workbuddy", ["codex-notify", "grok-notify", "doubao-notify"]);
+  assert.equal(afterCheck.overall, "ok");
+  assert.ok(afterCheck.items.every((i) => i.status === "ok"));
+  const idempotentInstall = await setup.install("workbuddy", ["codex-notify", "grok-notify", "doubao-notify"]);
+  assert.equal(idempotentInstall.overall, "ok");
+  assert.ok(idempotentInstall.items.every((i) => i.action === "skipped"));
+
+  // overview 正确汇总双向状态
+  const overview = await setup.overview({ refresh: true });
+  assert.equal(overview.workbuddy?.skills_dir, wbSkillsDir);
+  assert.equal(overview.workbuddy?.core_skills_installed, true);
+  assert.deepEqual(overview.workbuddy?.installed_on, ["codex"]);
+  assert.ok(overview.workbuddy?.installed_skills?.includes("codex-notify"));
+  assert.ok(overview.workbuddy?.installed_skills?.includes("grok-notify"));
+  assert.ok(overview.workbuddy?.installed_skills?.includes("doubao-notify"));
+
+  // 3) 验证 WorkBuddy 作为来源调用 codex-notify resolveSource 与 dsh-notify sendNotification
+  const wbSource = resolveSource(
+    { source_agent: "workbuddy", source_session_id: WORKBUDDY_LOCAL_SESSION_ID },
+    {},
+  );
+  assert.deepEqual(wbSource, { agent: "workbuddy", session_id: "local-assistant" });
+
+  // 用本地临时 push server 验证 dsh-notify 接受 agent=workbuddy（省略 external_session_id 时默认 local-assistant）
+  const portProbe = createServer();
+  await new Promise((resolve) => portProbe.listen(0, "127.0.0.1", resolve));
+  const pushPort = portProbe.address().port;
+  await new Promise((resolve) => portProbe.close(() => resolve()));
+  const pushCreds = createNotificationCredentialService({
+    file: join(dataDir, "wb-dsh-notify.json"),
+    endpoint: `http://127.0.0.1:${pushPort}/api/agent-relay/notifications`,
+  });
+  pushCreds.ensure();
+  let receivedPayload = null;
+  const miniServer = createPushServer({
+    host: "127.0.0.1",
+    port: pushPort,
+    handler: async (req) => {
+      receivedPayload = await req.json();
+      return Response.json(
+        { accepted: true, dsh_session_id: "dsh-wb-1", delivery_status: "pending" },
+        { status: 202 },
+      );
+    },
+  });
+  await miniServer.start();
+  t.after(() => miniServer.stop().catch(() => {}));
+
+  const notifyRes = await sendNotification(
+    { agent: "workbuddy", request_id: "wb-to-dsh-1", summary: "WorkBuddy 本地任务已完成" },
+    { env: { DSH_AGENT_RELAY_CONFIG: join(dataDir, "wb-dsh-notify.json") } },
+  );
+  assert.equal(notifyRes.accepted, true);
+  assert.equal(receivedPayload.agent, "workbuddy");
+  assert.equal(receivedPayload.external_session_id, "local-assistant");
+});

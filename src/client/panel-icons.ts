@@ -7,7 +7,7 @@ import {
   dshPath,
   grokPath,
   hermesLogo,
-  workbuddyPath,
+  workbuddyLogo,
 } from "./agent-logos.js";
 
 const paths = {
@@ -61,7 +61,7 @@ function logo(agent: string) {
     case "grok":
       return vectorLogo("0 0 24 24", [grokPath], "currentColor", "evenodd");
     case "workbuddy":
-      return vectorLogo("0 0 24 24", [workbuddyPath], "currentColor", "evenodd");
+      return h("img", { src: workbuddyLogo, alt: "", draggable: false });
     case "general":
       return panelIcon("general");
     default:

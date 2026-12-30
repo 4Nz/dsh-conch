@@ -125,7 +125,7 @@ export const panelCss = `
 .ar [data-agent-logo=codex] svg,.ar [data-agent-logo=agy] img{width:100%;height:100%}
 .ar [data-agent-logo=hermes] img{border-radius:25%}
 .ar [data-agent-logo=doubao] img{border-radius:50%}
-.ar [data-agent-logo=workbuddy]{color:var(--key)}
+.ar [data-agent-logo=workbuddy] img{width:100%;height:100%;border-radius:22%}
 .ar [data-agent-logo=general]{color:var(--muted)}
 .ar .agent-direction,.ar .agent-endpoint{display:inline-flex;align-items:center;gap:6px;white-space:nowrap}
 .ar .agent-direction{gap:4px 8px;flex-wrap:wrap}
@@ -254,7 +254,13 @@ export const panelCss = `
 .ar .setup-dist-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px}
 .ar .setup-dist-row{display:flex;align-items:center;justify-content:space-between;gap:10px;min-height:46px;padding:8px 10px;border:1px solid var(--hairline);border-radius:10px;background:var(--layer)}
 .ar .setup-dist-row>.row{flex-wrap:nowrap;min-width:0}
-.ar .setup-dist-row>.row>.small{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:var(--secondary)}
+.ar .setup-dist-row>.row>.small,.ar .setup-dist-copy{min-width:0;overflow:hidden}
+.ar .setup-dist-row>.row>.small{text-overflow:ellipsis;white-space:nowrap;font-size:var(--secondary)}
+.ar .setup-dist-copy{display:flex;flex-direction:column;gap:1px}
+.ar .setup-dist-name{font-size:var(--secondary);font-weight:500;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.ar .setup-dist-sub{font-size:var(--caption);color:var(--muted);line-height:1.4;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.ar .setup-wb-skills-bar{display:flex;align-items:center;justify-content:space-between;gap:8px 12px;flex-wrap:wrap;padding:9px 12px;border:1px solid var(--hairline);border-radius:10px;background:var(--subtle)}
+.ar .setup-wb-skills-bar>button{--control-height:28px;--control-pad:10px;--control-font:var(--caption)}
 .ar .setup-dist-row>button{--control-height:28px;--control-pad:10px;--control-font:var(--caption)}
 .ar .setup-check-row{display:flex;align-items:flex-start;gap:8px;font-size:var(--secondary);padding:6px 0;border-top:1px solid color-mix(in srgb,var(--line) 65%,transparent)}
 .ar .setup-check-row:first-of-type{border-top:0}

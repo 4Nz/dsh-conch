@@ -110,7 +110,9 @@ test("Conch 海螺 → 配置 → WorkBuddy 双模式：默认零手填远程通
     },
     last_test: null,
   };
-  const installedSkills = { claude: [], codex: [] };
+  const installedSkills = { claude: [], codex: ["workbuddy-notify"], agy: [], hermes: [], grok: [] };
+  let wbCoreInstalled = false;
+  let wbInstalledSkills = [];
 
   const makeOverview = () => ({
     plugin_version: "0.4.4",
@@ -125,6 +127,9 @@ test("Conch 海螺 → 配置 → WorkBuddy 双模式：默认零手填远程通
     agents: [
       { agent: "claude", configured: true, detected: true, overall: "ok", version: "2.1.0", installed_optional_skills: installedSkills.claude, outdated: [], missing: [], conflict: [], updated_items: [], next_steps: [] },
       { agent: "codex", configured: true, detected: true, overall: "ok", version: "0.99.0", installed_optional_skills: installedSkills.codex, outdated: [], missing: [], conflict: [], updated_items: [], next_steps: [] },
+      { agent: "agy", configured: true, detected: true, overall: "ok", version: "1.0.0", installed_optional_skills: installedSkills.agy, outdated: [], missing: [], conflict: [], updated_items: [], next_steps: [] },
+      { agent: "hermes", configured: true, detected: true, overall: "ok", version: "0.4.0", installed_optional_skills: installedSkills.hermes, outdated: [], missing: [], conflict: [], updated_items: [], next_steps: [] },
+      { agent: "grok", configured: true, detected: true, overall: "ok", version: "0.3.0", installed_optional_skills: installedSkills.grok, outdated: [], missing: [], conflict: [], updated_items: [], next_steps: [] },
     ],
     workbuddy: {
       mode: wbState.mode,
@@ -134,10 +139,16 @@ test("Conch 海螺 → 配置 → WorkBuddy 双模式：默认零手填远程通
       message: wbState.message,
       online: wbState.online,
       installed_on: Object.entries(installedSkills).filter(([, s]) => s.includes("workbuddy-notify")).map(([a]) => a),
+      skills_dir: "/Users/demo/.workbuddy/skills",
+      core_skills_installed: wbCoreInstalled,
+      installed_skills: wbInstalledSkills,
     },
     detected_agents: {
       claude: { installed: true, reason: "Claude 2.1.0" },
       codex: { installed: true, reason: "Codex 0.99.0" },
+      agy: { installed: true, reason: "Antigravity 1.0.0" },
+      hermes: { installed: true, reason: "Hermes 0.4.0" },
+      grok: { installed: true, reason: "Grok 0.3.0" },
       workbuddy: { installed: wbState.state === "authorized", reason: wbState.message },
     },
   });
@@ -149,6 +160,58 @@ test("Conch 海螺 → 配置 → WorkBuddy 双模式：默认零手填远程通
       if (endpoint === "list") return { ok: true, value: { items: [] } };
       if (endpoint === "agents") return { ok: true, value: [] };
       if (endpoint === "setup_overview") return { ok: true, value: makeOverview() };
+      if (endpoint === "relay_records") {
+        return {
+          ok: true,
+          value: {
+            items: [
+              {
+                id: "rel-wb-1",
+                kind: "message",
+                request_id: "req-wb-1",
+                source_agent: "codex",
+                target_agent: "workbuddy",
+                source_session_id: "11111111-1111-4111-8111-111111111111",
+                target_session_id: "local-assistant",
+                summary: "请检查 WorkBuddy 助理状态",
+                status: "sent",
+                delivery_status: "sent",
+                created_at: Date.now(),
+                updated_at: Date.now(),
+              },
+            ],
+            counts: { all: 1, running: 0, sent: 1, done: 0, warn: 0 },
+            following_cursors: [],
+          },
+        };
+      }
+      if (endpoint === "agent_aliases") {
+        return {
+          ok: true,
+          value: {
+            format: 1,
+            file: "/Users/demo/.dsh/agent-relay/agent-aliases.json",
+            summary: "",
+            conflicts: [],
+            agents: {
+              dsh: { display_name: "大肥鱼", aliases: [] },
+              agy: { display_name: "哈基米", aliases: [] },
+              claude: { display_name: "克总", aliases: [] },
+              codex: { display_name: "Codex", aliases: [] },
+              hermes: { display_name: "爱马仕", aliases: [] },
+              grok: { display_name: "格罗克", aliases: [] },
+              doubao: { display_name: "豆包", aliases: [] },
+              workbuddy: { display_name: "WorkBuddy", aliases: ["工作伙伴"] },
+            },
+          },
+        };
+      }
+      if (endpoint === "cleanup_settings") {
+        return {
+          ok: true,
+          value: { format: 1, file: null, auto_cleanup: true, relay_retention_days: 30, subscription_retention_days: 30 },
+        };
+      }
       if (endpoint === "setup_workbuddy") {
         if (args.action === "status") return { ok: true, value: wbState };
         if (args.action === "discover") {
@@ -239,6 +302,25 @@ test("Conch 海螺 → 配置 → WorkBuddy 双模式：默认零手填远程通
         }
       }
       if (endpoint === "setup_install") {
+        if (args.agent === "workbuddy") {
+          wbCoreInstalled = true;
+          wbInstalledSkills = [...new Set(args.optional_skills ?? [])];
+          return {
+            ok: true,
+            value: {
+              agent: "workbuddy",
+              overall: "changed",
+              version: null,
+              workbuddy_skills_dir: "/Users/demo/.workbuddy/skills",
+              items: [
+                { key: "skill", status: "ok", action: "installed", message: "dsh-notify 已安装" },
+                ...wbInstalledSkills.map((k) => ({ key: k, status: "ok", action: "installed", message: `${k} 已安装` })),
+              ],
+              installed_optional_skills: wbInstalledSkills,
+              next_steps: [],
+            },
+          };
+        }
         installedSkills[args.agent] = args.optional_skills ?? [];
         return {
           ok: true,
@@ -256,10 +338,33 @@ test("Conch 海螺 → 配置 → WorkBuddy 双模式：默认零手填远程通
     },
   };
 
+  const assertOfficialWorkBuddyLogo = (root, label) => {
+    const marks = ui.nodes(root).filter((n) => n.props?.["data-agent-logo"] === "workbuddy");
+    assert.ok(marks.length > 0, `${label} 应渲染 WorkBuddy 官方 Logo`);
+    for (const mark of marks) {
+      const graphic = mark.children[0];
+      assert.equal(graphic.type, "img", `${label} WorkBuddy Logo 应为官方 SVG 图片`);
+      assert.ok(
+        graphic.props.src.startsWith("data:image/svg+xml,"),
+        `${label} WorkBuddy Logo 应使用内联 SVG data URI`,
+      );
+      assert.ok(
+        decodeURIComponent(graphic.props.src).includes("#0EC7A8"),
+        `${label} WorkBuddy Logo 应包含官方青绿渐变配色`,
+      );
+    }
+  };
+
   const ui = clientHarness(rpc);
   let tree = ui.render(); await ui.flush(); tree = ui.render();
   ui.nodes(tree).find((n) => n.props?.["data-dsh-part"] === "panel-tab" && n.props["data-tab"] === "setup").props.onClick();
   tree = ui.render(); await ui.flush(); tree = ui.render();
+
+  // 校验左侧导航栏与昵称维护页均渲染官方 WorkBuddy Logo
+  const navRail = ui.nodes(tree).find((n) => n.type === "aside");
+  assertOfficialWorkBuddyLogo(navRail, "配置左侧导航栏");
+  const aliasList = ui.nodes(tree).find((n) => n.props?.className === "alias-editor-list");
+  assertOfficialWorkBuddyLogo(aliasList, "昵称与维护页");
 
   // 切到 WorkBuddy 页签
   const wbTab = ui.nodes(tree).find((n) => n.props?.["data-dsh-part"] === "setup-agent-tab" && n.props["data-agent"] === "workbuddy");
@@ -269,14 +374,52 @@ test("Conch 海螺 → 配置 → WorkBuddy 双模式：默认零手填远程通
 
   const buttonByText = (text) => ui.nodes(tree).find((n) => n.type === "button" && n.children.includes(text));
   const inputByLabel = (label) => ui.nodes(tree).find((n) => n.type === "input" && n.props?.["aria-label"] === label);
+  const textOf = (root) => ui.nodes(root).flatMap((n) => n.children.filter((c) => typeof c === "string")).join(" ");
 
-  // 1) 默认处于「复用已打通的远程通道」：零手填表单，显示自动检测状态与「重新检测」「连通测试」按钮。
-  assert.ok(ui.nodes(tree).find((n) => n.props?.["data-dsh-part"] === "workbuddy-mode-switch"));
+  // 1) 默认处于「复用已打通的远程通道」：零手填表单，显示官方 Logo、自动检测状态与「重新检测」「连通测试」按钮。
+  const modeCard = ui.nodes(tree).find((n) => n.props?.["data-dsh-part"] === "workbuddy-mode-switch");
+  assert.ok(modeCard);
+  assertOfficialWorkBuddyLogo(modeCard, "WorkBuddy 配置页标题");
   assert.ok(ui.nodes(tree).find((n) => n.props?.["data-dsh-part"] === "workbuddy-remote-status"));
   assert.equal(ui.nodes(tree).find((n) => n.props?.["data-dsh-part"] === "workbuddy-config-form"), undefined);
   assert.equal(ui.nodes(tree).filter((n) => n.type === "input").length, 0);
   assert.ok(buttonByText("重新检测"));
   assert.ok(buttonByText("连通测试"));
+
+  // 1a) 校验双向联动列表包含全部本地 Agent（含 Grok）与豆包，且半边已装（Codex 有 workbuddy-notify、WorkBuddy 缺 codex-notify）不会误报已安装！
+  const distSection = ui.nodes(tree).find((n) => n.props?.["data-dsh-part"] === "workbuddy-distribution");
+  assert.ok(distSection);
+  const distRows = ui.nodes(distSection).filter((n) => n.props?.["data-dsh-part"] === "workbuddy-dist-row");
+  assert.deepEqual(
+    distRows.map((r) => r.props["data-target-agent"]),
+    ["claude", "codex", "agy", "hermes", "grok", "doubao"],
+  );
+  const codexRowBefore = distRows.find((r) => r.props["data-target-agent"] === "codex");
+  assert.match(textOf(codexRowBefore), /WorkBuddy 侧缺 codex-notify/);
+  const codexFixBtn = ui.nodes(codexRowBefore).find((n) => n.props?.["data-dsh-part"] === "workbuddy-dist-btn");
+  assert.equal(codexFixBtn.children[0], "补齐双向");
+
+  // 点击 Codex「补齐双向」：同时安装 Codex 侧 workbuddy-notify 与 WorkBuddy 侧 codex-notify + dsh-notify
+  codexFixBtn.props.onClick();
+  await ui.flush(); tree = ui.render(); await ui.flush(); tree = ui.render();
+  assert.ok(calls.some((c) => c.endpoint === "setup_install" && c.args?.agent === "codex" && c.args?.optional_skills?.includes("workbuddy-notify")));
+  assert.ok(calls.some((c) => c.endpoint === "setup_install" && c.args?.agent === "workbuddy" && c.args?.optional_skills?.includes("codex-notify")));
+  const codexRowAfter = ui.nodes(tree).find((n) => n.props?.["data-dsh-part"] === "workbuddy-dist-row" && n.props["data-target-agent"] === "codex");
+  assert.match(textOf(codexRowAfter), /已双向打通/);
+  const wbLocalBar = ui.nodes(tree).find((n) => n.props?.["data-dsh-part"] === "workbuddy-local-skills");
+  assert.match(textOf(wbLocalBar), /\/Users\/demo\/\.workbuddy\/skills/);
+  assert.match(textOf(wbLocalBar), /dsh-notify 已安装/);
+  assert.match(textOf(wbLocalBar), /codex-notify/);
+
+  // 点击 Grok「双向补装」：双向安装同时保留 WorkBuddy 侧已装的 codex-notify
+  const grokBtn = ui.nodes(tree).find((n) => n.props?.["data-dsh-part"] === "workbuddy-dist-btn" && n.props["data-target-agent"] === "grok");
+  assert.ok(grokBtn);
+  grokBtn.props.onClick();
+  await ui.flush(); tree = ui.render(); await ui.flush(); tree = ui.render();
+  assert.ok(calls.some((c) => c.endpoint === "setup_install" && c.args?.agent === "grok" && c.args?.optional_skills?.includes("workbuddy-notify")));
+  const wbGrokInstall = calls.filter((c) => c.endpoint === "setup_install" && c.args?.agent === "workbuddy").at(-1);
+  assert.ok(wbGrokInstall.args.optional_skills.includes("codex-notify"));
+  assert.ok(wbGrokInstall.args.optional_skills.includes("grok-notify"));
 
   buttonByText("重新检测").props.onClick();
   await ui.flush(); tree = ui.render(); await ui.flush(); tree = ui.render();
@@ -327,15 +470,22 @@ test("Conch 海螺 → 配置 → WorkBuddy 双模式：默认零手填远程通
   await ui.flush(); tree = ui.render(); await ui.flush(); tree = ui.render();
   assert.ok(calls.some((c) => c.endpoint === "setup_workbuddy" && c.args?.action === "check"));
 
-  // 分发 workbuddy-notify 到 Claude Code
-  const distCard = ui.nodes(tree).find((n) => n.props?.["data-dsh-part"] === "workbuddy-distribution");
-  const claudeDistBtn = ui.nodes(distCard).find((n) => n.type === "button" && n.children.includes("补装"));
+  // 分发双向技能到 Claude Code
+  const claudeDistBtn = ui.nodes(tree).find((n) => n.props?.["data-dsh-part"] === "workbuddy-dist-btn" && n.props["data-target-agent"] === "claude");
   assert.ok(claudeDistBtn);
   claudeDistBtn.props.onClick();
   await ui.flush(); tree = ui.render(); await ui.flush(); tree = ui.render();
   assert.ok(calls.some((c) => c.endpoint === "setup_install" && c.args?.agent === "claude" && c.args?.optional_skills?.includes("workbuddy-notify")));
+  assert.ok(calls.some((c) => c.endpoint === "setup_install" && c.args?.agent === "workbuddy" && c.args?.optional_skills?.includes("claude-notify")));
 
   buttonByText("断开授权").props.onClick();
   await ui.flush(); tree = ui.render(); await ui.flush(); tree = ui.render();
   assert.ok(calls.some((c) => c.endpoint === "setup_workbuddy" && c.args?.action === "disconnect"));
+
+  // 3) 切换到「接力」页签，验证接力历史列表渲染 WorkBuddy 官方 Logo
+  ui.nodes(tree).find((n) => n.props?.["data-dsh-part"] === "panel-tab" && n.props["data-tab"] === "relay").props.onClick();
+  tree = ui.render(); await ui.flush(); tree = ui.render();
+  const relayRow = ui.nodes(tree).find((n) => n.props?.["data-dsh-part"] === "relay-row");
+  assert.ok(relayRow);
+  assertOfficialWorkBuddyLogo(relayRow, "接力历史列表");
 });

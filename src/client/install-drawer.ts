@@ -100,6 +100,8 @@ const LOCAL_AGENTS = NAV_AGENTS.filter(
   (a) => a.id !== "doubao" && a.id !== "workbuddy",
 );
 
+const WORKBUDDY_LINK_AGENTS = NAV_AGENTS.filter((a) => a.id !== "workbuddy");
+
 function agentDisplayName(agent: string): string {
   return NAV_AGENTS.find((a) => a.id === agent)?.name ?? agent;
 }
@@ -1185,6 +1187,18 @@ export function renderInstallDrawer(ctx: InstallDrawerContext) {
   }
 
   function renderWorkBuddyDistributionSection() {
+    const wbSkillsDir =
+      setupOverview?.workbuddy?.skills_dir ?? "~/.workbuddy/skills";
+    const coreSkillsInstalled =
+      setupOverview?.workbuddy?.core_skills_installed === true;
+    const wbInstalledSkills = setupOverview?.workbuddy?.installed_skills ?? [];
+    const wbSkillSummary = [
+      ...(coreSkillsInstalled ? ["dsh-notify"] : []),
+      ...wbInstalledSkills,
+    ];
+    const doubaoCliInstalled =
+      activeDoubaoMode === "cli" && resolvedDoubaoCli?.installed === true;
+
     return h(
       "div",
       { className: "setup-section", "data-dsh-part": "workbuddy-distribution" },
@@ -1194,48 +1208,151 @@ export function renderInstallDrawer(ctx: InstallDrawerContext) {
         h(
           "span",
           { className: "setup-section-title" },
-          "其他 Agent → WorkBuddy",
+          "双向接力技能（其他 Agent ⇄ WorkBuddy）",
         ),
         h(
           "span",
           { className: "muted small" },
-          "为需要调用 WorkBuddy 本地助理的 Agent 安装通知技能",
+          "点击补装会同时向对方写入 workbuddy-notify，并向 WorkBuddy 写入对方接力技能与 dsh-notify",
         ),
       ),
       h(
         "div",
+        {
+          className: "setup-wb-skills-bar",
+          "data-dsh-part": "workbuddy-local-skills",
+        },
+        h(
+          "div",
+          { className: "setup-dist-copy" },
+          h(
+            "span",
+            { className: "setup-dist-name" },
+            `WorkBuddy 本地目录：${wbSkillsDir}`,
+          ),
+          h(
+            "span",
+            { className: "setup-dist-sub" },
+            wbSkillSummary.length > 0
+              ? `WorkBuddy 侧已装：${wbSkillSummary.join("、")}`
+              : "WorkBuddy 侧尚未安装 dsh-notify 与接力技能（补装任意 Agent 时会自动补齐核心技能）",
+          ),
+        ),
+        coreSkillsInstalled
+          ? h("span", { className: "setup-pill ok" }, "dsh-notify 已安装")
+          : onInstallWorkBuddyToAgent &&
+              h(
+                "button",
+                {
+                  type: "button",
+                  "data-dsh-part": "workbuddy-core-install-btn",
+                  disabled:
+                    busy ||
+                    installBusy ||
+                    workbuddyBusy ||
+                    Boolean(workbuddyDistributing),
+                  onClick: () => onInstallWorkBuddyToAgent("dsh"),
+                },
+                workbuddyDistributing === "dsh" ? "安装中…" : "安装 dsh-notify",
+              ),
+      ),
+      h(
+        "div",
         { className: "setup-dist-grid" },
-        ...LOCAL_AGENTS.map((entry) => {
-          const row = setupOverview?.agents?.find(
-            (a) => a.agent === entry.id,
-          );
-          const hasSkill =
-            row?.installed_optional_skills?.includes("workbuddy-notify") ??
-            false;
-          const detected = row ? Boolean(row.detected || row.configured) : true;
+        ...WORKBUDDY_LINK_AGENTS.map((entry) => {
+          const targetSkill = `${entry.id}-notify`;
+          const isDoubao = entry.id === "doubao";
+          const wbHasTarget = wbInstalledSkills.includes(targetSkill);
+          const wbSideReady = wbHasTarget && coreSkillsInstalled;
           const isBusyThis = workbuddyDistributing === entry.id;
+
+          let otherSideReady: boolean;
+          let detected: boolean;
+          let titleText: string;
+          let subText: string | null = null;
+          let actionLabel: string;
+          let doneLabel: string;
+
+          if (isDoubao) {
+            detected = doubaoReady || doubaoCliInstalled;
+            otherSideReady = doubaoCliInstalled
+              ? (setupOverview?.workbuddy?.installed_on?.includes("doubao") ??
+                false)
+              : true;
+            titleText = doubaoCliInstalled
+              ? "豆包 ⇄ WorkBuddy"
+              : "WorkBuddy → 豆包";
+            doneLabel = doubaoCliInstalled ? "已双向打通" : "WorkBuddy 侧已装";
+            if (doubaoCliInstalled) {
+              if (otherSideReady && !wbSideReady) {
+                subText = wbHasTarget
+                  ? "WorkBuddy 侧缺 dsh-notify"
+                  : "WorkBuddy 侧缺 doubao-notify";
+              } else if (!otherSideReady && wbSideReady) {
+                subText = "豆包 CLI 侧缺 workbuddy-notify";
+              }
+              actionLabel =
+                otherSideReady || wbSideReady ? "补齐双向" : "双向补装";
+            } else {
+              if (!detected) subText = "未登录豆包";
+              else if (wbHasTarget && !coreSkillsInstalled)
+                subText = "WorkBuddy 侧缺 dsh-notify";
+              actionLabel = "装到 WorkBuddy";
+            }
+          } else {
+            const row = setupOverview?.agents?.find(
+              (a) => a.agent === entry.id,
+            );
+            otherSideReady =
+              row?.installed_optional_skills?.includes("workbuddy-notify") ??
+              false;
+            detected = row ? Boolean(row.detected || row.configured) : true;
+            titleText = `${entry.name} ⇄ WorkBuddy`;
+            doneLabel = "已双向打通";
+            if (otherSideReady && !wbSideReady) {
+              subText = wbHasTarget
+                ? "WorkBuddy 侧缺 dsh-notify"
+                : `WorkBuddy 侧缺 ${targetSkill}`;
+            } else if (!otherSideReady && wbSideReady) {
+              subText = `${entry.name} 侧缺 workbuddy-notify`;
+            } else if (!detected) {
+              subText = "本机未检测到";
+            }
+            actionLabel =
+              otherSideReady || wbSideReady ? "补齐双向" : "双向补装";
+          }
+
+          const bothReady = otherSideReady && wbSideReady;
+
           return h(
             "div",
-            { key: entry.id, className: "setup-dist-row" },
+            {
+              key: entry.id,
+              className: "setup-dist-row",
+              "data-dsh-part": "workbuddy-dist-row",
+              "data-target-agent": entry.id,
+            },
             h(
               "div",
               { className: "row" },
               agentMark(entry.id),
               h(
-                "span",
-                { className: "small" },
-                entry.name,
-                !detected &&
-                  h("span", { className: "muted" }, "（未检测到）"),
+                "div",
+                { className: "setup-dist-copy" },
+                h("span", { className: "setup-dist-name" }, titleText),
+                subText &&
+                  h("span", { className: "setup-dist-sub" }, subText),
               ),
             ),
-            hasSkill
-              ? h("span", { className: "setup-pill ok" }, "已安装")
+            bothReady
+              ? h("span", { className: "setup-pill ok" }, doneLabel)
               : onInstallWorkBuddyToAgent &&
                   h(
                     "button",
                     {
                       type: "button",
+                      "data-dsh-part": "workbuddy-dist-btn",
+                      "data-target-agent": entry.id,
                       disabled:
                         busy ||
                         installBusy ||
@@ -1243,7 +1360,7 @@ export function renderInstallDrawer(ctx: InstallDrawerContext) {
                         Boolean(workbuddyDistributing),
                       onClick: () => onInstallWorkBuddyToAgent(entry.id),
                     },
-                    isBusyThis ? "安装中…" : "补装",
+                    isBusyThis ? "安装中…" : actionLabel,
                   ),
           );
         }),
@@ -1261,7 +1378,12 @@ export function renderInstallDrawer(ctx: InstallDrawerContext) {
         h(
           "div",
           { className: "setup-card-heading" },
-          h("strong", { className: "setup-card-title" }, "WorkBuddy 接入方式"),
+          h(
+            "div",
+            { className: "row" },
+            agentMark("workbuddy"),
+            h("strong", { className: "setup-card-title" }, "WorkBuddy 接入方式"),
+          ),
           h(
             "span",
             { className: "muted small" },

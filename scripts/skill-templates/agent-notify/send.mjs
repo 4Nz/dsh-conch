@@ -142,8 +142,8 @@ function resolveSession(input, env) {
     if (!id) return null;
     agent = thread || session ? 'codex' : claude ? 'claude' : agy ? 'agy' : hermes ? 'hermes' : 'grok';
   }
-  if (!['codex', 'claude', 'agy', 'hermes', 'grok'].includes(agent) || !isValidSessionId(agent, id))
-    throw new Error('来源必须同时提供 Agent（codex/claude/agy/hermes/grok）与真实会话 ID');
+  if (!['codex', 'claude', 'agy', 'hermes', 'grok', 'workbuddy'].includes(agent) || !isValidSessionId(agent, id))
+    throw new Error('来源必须同时提供 Agent（codex/claude/agy/hermes/grok/workbuddy）与真实会话 ID');
   const normalized = normalizeSessionId(agent, id);
   if (explicit) {
     const envId = unambiguousEnvSessionId(agent, env);
