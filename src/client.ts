@@ -1,3 +1,4 @@
+import { agentFilter } from "./client/agent-filter.js";
 import {
   createElement as h,
   useEffect,
@@ -93,7 +94,9 @@ export function AgentRelayPanel({ rpc, openSession }: PanelProps) {
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
   const [busy, setBusy] = useState(false);
-  const [filter, setFilter] = useState({ agent: "", status: "", type: "" });
+  const [filter, setFilter] = useState({ status: "", type: "" });
+  const [subscriptionAgents, setSubscriptionAgents] = useState<string[]>([]);
+  const [relayAgents, setRelayAgents] = useState<string[]>([]);
   const [cursor, setCursor] = useState<PageCursor | null>(null);
   const [cursorStack, setCursorStack] = useState<(PageCursor | null)[]>([]);
   const [next, setNext] = useState<PageCursor | null>(null);
@@ -226,6 +229,7 @@ export function AgentRelayPanel({ rpc, openSession }: PanelProps) {
       }>("list", {
         ...Object.fromEntries(Object.entries(filter).filter(([, v]) => v)),
         cursor,
+        agents: subscriptionAgents,
         limit: 10,
       });
       if (version === revision.current) {
@@ -271,7 +275,7 @@ export function AgentRelayPanel({ rpc, openSession }: PanelProps) {
     return () => {
       revision.current++;
     };
-  }, [filter, cursor, refreshVersion]);
+  }, [filter, subscriptionAgents, cursor, refreshVersion]);
 
   function resetRelayPage(filter: RelayFilterState, size: number) {
     if (filter === relayFilter && size === relayPageSize) return;
@@ -291,7 +295,7 @@ export function AgentRelayPanel({ rpc, openSession }: PanelProps) {
     if (!quiet) setRelayLoading(true);
     try {
       const readPage = (cursor: RelayCursor | null) => call<RelayPage>("relay_records", {
-        limit: relayPageSize, cursor, filter: relayFilter, include_page_cursors: true,
+        limit: relayPageSize, cursor, filter: relayFilter, agents: relayAgents, include_page_cursors: true,
       });
       let value = await readPage(start);
       if (version !== relayRevision.current) return;
@@ -327,7 +331,7 @@ export function AgentRelayPanel({ rpc, openSession }: PanelProps) {
     }
     void refreshRelayRecords();
     return () => { relayRevision.current++; };
-  }, [tab, refreshVersion, relayFilter, relayPageSize]);
+  }, [tab, refreshVersion, relayFilter, relayPageSize, relayAgents]);
 
   const relayHasRunning = (relayCounts?.running ?? 0) > 0;
   useEffect(() => {
@@ -341,7 +345,7 @@ export function AgentRelayPanel({ rpc, openSession }: PanelProps) {
       return;
     }
     let pending = false;
-    const intervalMs = relayHasRunning ? 5_000 : 15_000;
+    const intervalMs = relayHasRunning ? 15_000 : 60_000;
     const timer = setInterval(async () => {
       if (pending || document.visibilityState !== "visible") return;
       pending = true;
@@ -349,7 +353,7 @@ export function AgentRelayPanel({ rpc, openSession }: PanelProps) {
       pending = false;
     }, intervalMs);
     return () => clearInterval(timer);
-  }, [tab, relayLoading, relayPage, relayPageSize, relayFilter, relayHasRunning, drawer]);
+  }, [tab, relayLoading, relayPage, relayPageSize, relayFilter, relayAgents, relayHasRunning, drawer]);
 
   useEffect(() => {
     void call<AgentCapabilityItem[]>("agents")
@@ -471,7 +475,7 @@ export function AgentRelayPanel({ rpc, openSession }: PanelProps) {
   }
 
   const setFilterField = (
-    key: "agent" | "status" | "type",
+    key: "status" | "type",
     value: string,
   ) => {
     setFilter({ ...filter, [key]: value });
@@ -637,9 +641,10 @@ export function AgentRelayPanel({ rpc, openSession }: PanelProps) {
     current && current.kind !== "route" ? (current as SubscriptionView) : null;
   const activeSubCount = items.filter((s) => s.status === "active").length;
   const hasSetupAttention = Boolean(setup.setupOverview?.needs_attention);
-  const filtered = Boolean(filter.agent || filter.type || filter.status);
+  const filtered = Boolean(subscriptionAgents.length || filter.type || filter.status);
   const clearFilters = () => {
-    setFilter({ agent: "", status: "", type: "" });
+    setFilter({ status: "", type: "" });
+    setSubscriptionAgents([]);
     setCursorStack([]);
     setCursor(null);
   };
@@ -862,20 +867,6 @@ export function AgentRelayPanel({ rpc, openSession }: PanelProps) {
               "div",
               { className: "row" },
               filterSelect(
-                "Agent 筛选",
-                filter.agent,
-                (v) => setFilterField("agent", v),
-                [
-                  ["", "全部 Agent"],
-                  ["claude", "Claude"],
-                  ["codex", "Codex"],
-                  ["agy", "Antigravity"],
-                  ["hermes", "Hermes"],
-                  ["grok", "Grok"],
-                  ["doubao", "豆包"],
-                ],
-              ),
-              filterSelect(
                 "类型筛选",
                 filter.type,
                 (v) => setFilterField("type", v),
@@ -893,6 +884,9 @@ export function AgentRelayPanel({ rpc, openSession }: PanelProps) {
               }, "清除筛选"),
             ),
           ),
+          agentFilter({ selected: subscriptionAgents, onChange: agents => {
+            setSubscriptionAgents(agents); setCursorStack([]); setCursor(null);
+          } }),
           !loading && !error && !items.length
             ? h(
                 "div",
@@ -963,6 +957,12 @@ export function AgentRelayPanel({ rpc, openSession }: PanelProps) {
           loading: relayLoading,
           error: relayError,
           filter: relayFilter,
+          agents: relayAgents,
+          onChangeAgents: agents => {
+            setRelayAgents(agents); setRelayPage(1); setRelayCursors([null]);
+            setExpandedRelayGroups([]); setRelayRecords([]);
+            if (panelRef.current) panelRef.current.scrollTop = 0;
+          },
           expanded: expandedRelayGroups,
           counts: relayCounts,
           page: relayPage,
@@ -1092,6 +1092,12 @@ export function AgentRelayPanel({ rpc, openSession }: PanelProps) {
         error: relayError,
         loading: relayLoading,
         onRefresh: () => void refreshRelayRecords(),
+        onCheck: async id => {
+          setRelayLoading(true); setRelayError("");
+          try { await call("relay_check_progress", { id }); await refreshRelayRecords(); }
+          catch (error) { setRelayError((error as Error).message); }
+          finally { setRelayLoading(false); }
+        },
         onClose: closeDrawer,
       }),
     drawer === "stop" &&

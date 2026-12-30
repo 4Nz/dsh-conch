@@ -1,3 +1,4 @@
+import type { RelayProgressMonitor } from "./progress-monitor.js";
 import type { BridgeService } from "../bridge.js";
 import type { TeamRelayService } from "../team-relay/index.js";
 import type { AdapterRegistry } from "../../adapters/registry.js";
@@ -37,6 +38,7 @@ export const endpoints = [
   "agent_aliases",
   "agent_aliases_save",
   "relay_records",
+  "relay_check_progress",
   "sessions",
   "resolve_session",
   "create_session",
@@ -84,6 +86,7 @@ export type Endpoint = (typeof endpoints)[number];
 export type RelayEndpoint = Endpoint | "message_progress" | "start_visible_session";
 
 export interface RelayServiceOptions {
+  progressMonitor?: RelayProgressMonitor;
   teamRelay?: TeamRelayService;
   agentAliases?: AgentAliasStore;
   bridge?: BridgeService;

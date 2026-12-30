@@ -1,3 +1,4 @@
+import { agentFilter } from "./agent-filter.js";
 import { createElement as h, type ChangeEvent } from "react";
 import { agentMark, panelIcon } from "./panel-icons.js";
 import { ConchGlyph } from "./notifications.js";
@@ -238,7 +239,7 @@ function relayPagination(
 }
 
 export function renderRelayTab({
-  records, loading, error, filter, expanded, counts, onChangeFilter, onToggleGroup, onSelectBranch, ...pagination
+  records, loading, error, filter, expanded, counts, agents, onChangeAgents, onChangeFilter, onToggleGroup, onSelectBranch, ...pagination
 }: {
   records: RelayRecord[];
   loading: boolean;
@@ -246,6 +247,8 @@ export function renderRelayTab({
   filter: RelayFilterState;
   expanded: string[];
   counts?: RelayCounts;
+  agents: string[];
+  onChangeAgents: (agents: string[]) => void;
   onChangeFilter: (next: RelayFilterState) => void;
   onToggleGroup: (groupKey: string) => void;
   onSelectBranch: (group: RelayGroup, branch: RelayRecord | null) => void;
@@ -266,7 +269,7 @@ export function renderRelayTab({
   function row(group: RelayGroup, item: RelayRecord | null, depth = -1, guides: number[] = []) {
     const child = depth >= 0;
     const title = item ? taskTitle(item) : groupTitle(group);
-    const updated = child ? item!.updated_at : group.updated_at;
+    const created = child ? item!.created_at : group.created_at;
     const warning = !child && group.records.some(record => !group.roots.includes(record) && recordStatus(record).bucket === "warn");
     const status = item ? recordStatus(item) : groupStatus(group);
     const shown = warning && status.dot !== "warn" ? { dot: "warn", label: "下游异常" } : status;
@@ -280,7 +283,7 @@ export function renderRelayTab({
     taskCell(title, item ? taskMeta(item, title, (titles.get(titleKey(item, title)) ?? 0) > 1) : groupMeta(group)),
     item ? agentDirection(item.source_agent, item.target_agent, item.orphan_reply) : destinations(group),
     statusBadge(shown),
-    h("time", { title: date(updated) }, updated ? relAgo(updated) : "—"),
+    h("time", { title: date(created) }, created ? relAgo(created) : "—"),
     h("span", { className: "chev" }, panelIcon("next")));
   }
 
@@ -294,15 +297,16 @@ export function renderRelayTab({
       pagination.page > 1
         ? h("button", { type: "button", className: "btn-subtle", disabled: loading,
             title: "回到第一页并恢复自动刷新", onClick: () => pagination.onPage(1) }, "回到最新")
-        : h("span", { className: "small muted row", title: "任一分支符合时展示整个任务" }, panelIcon("history", 16), loading ? "加载中…" : "最近更新优先")),
+        : h("span", { className: "small muted row", title: "任一分支符合时展示整个任务" }, panelIcon("history", 16), loading ? "加载中…" : "最近创建优先")),
+    agentFilter({ selected: agents, onChange: onChangeAgents, relay: true }),
     error && h("div", { className: "error small", role: "alert" }, error),
     !loading && !error && !groups.length && h("div", { className: "list-box empty-minimal" },
       h("span", { className: "empty-conch-logo", "aria-hidden": true }, ConchGlyph({ size: 40 })),
-      h("strong", null, totals.all ? "没有符合条件的接力" : "暂无接力记录"),
-      filter !== "all" && h("button", { type: "button", onClick: () => onChangeFilter("all") }, "清除筛选")),
+      h("strong", null, totals.all || agents.length || filter !== "all" ? "没有符合条件的接力" : "暂无接力记录"),
+      (filter !== "all" || agents.length > 0) && h("button", { type: "button", onClick: () => { onChangeFilter("all"); onChangeAgents([]); } }, "清除筛选")),
     groups.length > 0 && h("div", { className: "list-box" },
       h("div", { className: "relay-grid list-head" }, h("span", null, "任务"), h("span", null, "接力方向"),
-        h("span", null, "状态"), h("span", null, "更新于")),
+        h("span", null, "状态"), h("span", null, "创建于")),
       ...groups.map(group => {
         if (group.records.length === 1) return row(group, group.roots[0]);
         const open = expanded.includes(group.key);
@@ -340,7 +344,7 @@ function timeline(group: RelayGroup, selected: RelayRecord | null) {
 }
 
 export function renderRelayDetailDrawer({
-  group, branch, records, error, loading, onRefresh, onClose,
+  group, branch, records, error, loading, onRefresh, onCheck, onClose,
 }: {
   group: RelayGroup;
   branch: RelayRecord | null;
@@ -348,6 +352,7 @@ export function renderRelayDetailDrawer({
   error: string;
   loading: boolean;
   onRefresh: () => void;
+  onCheck: (id: string) => void;
   onClose: () => void;
 }) {
   const current = groupRelayRecords(records).find(entry => entry.key === group.key);
@@ -383,6 +388,8 @@ export function renderRelayDetailDrawer({
       item.delivery_error && section("投递说明", item.delivery_error),
       item.reply_summary && section(sameResult ? "执行与回传结果" : replySent(item.reply_status) ? "回传结果" : "执行 / 确认摘要", item.reply_summary, replySent(item.reply_status) ? item : undefined),
       item.error && section("状态说明", item.error),
+      item.check_note && section("进度核对", item.check_note),
+      item.last_checked_at && section("上次核对", date(item.last_checked_at)),
       item.reply_error && section("回传说明", item.reply_error),
     ] : origin.roots.map(child => {
       const name = taskTitle(child);
@@ -406,6 +413,8 @@ export function renderRelayDetailDrawer({
         item.cwd && h("dt", null, "工作目录"), item.cwd && h("dd", null, item.cwd),
         item.cli_command && h("dt", null, "终端命令"), item.cli_command && h("dd", null, item.cli_command))),
     h("footer", null,
+      item?.can_check_progress && !["completed", "failed", "rejected", "needs_attention", "cancelled"].includes(item.execution_status ?? item.status) &&
+        h("button", { type: "button", disabled: loading, onClick: () => onCheck(item.id) }, "手动核对进度"),
       h("button", { type: "button", disabled: loading, onClick: onRefresh }, loading ? "刷新中…" : "只读刷新"),
       h("button", { type: "button", className: "primary", onClick: onClose }, "关闭")));
 }

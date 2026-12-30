@@ -145,7 +145,7 @@ export interface Page<T> {
   next_cursor: PageCursor | null;
 }
 export type SubscriptionFilter = PageOptions &
-  Partial<Pick<Subscription, "owner" | "agent" | "type" | "status">>;
+  Partial<Pick<Subscription, "owner" | "agent" | "type" | "status">> & { agents?: Agent[] };
 export type MessageFilter = PageOptions &
   Partial<Pick<Message, "agent" | "external_session_id" | "subscription_id">>;
 export type RecordOutcome =

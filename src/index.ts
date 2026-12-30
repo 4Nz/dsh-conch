@@ -1,4 +1,5 @@
 import { migrateTeamDefault } from "./services/migrate-team-default.js";
+import { createRelayProgressMonitor } from "./services/relay/progress-monitor.js";
 import { createNotificationStatusRoutes } from "./services/notification-status.js";
 import { createSessionTitleSync } from "./services/session-title-sync.js";
 import { createBridgeService } from "./services/bridge.js";
@@ -438,7 +439,11 @@ function startFullRuntime(
       await bridge.drain();
     },
   };
+  const progressMonitor = createRelayProgressMonitor({ dataDir, store, adapters,
+    onError: error => ctx.logger.warn("[agent-relay] progress monitor failed: %s", error),
+  });
   const service = createRelayService({
+    progressMonitor,
     teamRelay,
     agentAliases,
     observeTitle: titleSync.observe,
@@ -469,6 +474,7 @@ function startFullRuntime(
       ctx.logger.warn("[agent-relay] reconciliation failed: %s", error),
     beforeClose: async () => {
       teamBootstrap.stop();
+      await progressMonitor.stop();
       await Promise.allSettled([...operations]);
       await titleSync.drain();
 
@@ -562,6 +568,7 @@ function startFullRuntime(
   const stopChannel = channel.start();
   const stop = async () => {
     teamBootstrap.stop();
+    await progressMonitor.stop();
     stopCleanup();
     stopAliasWatch();
     stopChannel();
@@ -576,6 +583,7 @@ function startFullRuntime(
   };
   try {
     registerTools(ctx, store, relay, teamRelay, agentAliases, adapters);
+    void runtime.ready.then(() => { if (!isStopping()) progressMonitor.start(); }).catch(() => {});
     stopCleanup = startHistoryCleanup({
       store,
       dataDir,

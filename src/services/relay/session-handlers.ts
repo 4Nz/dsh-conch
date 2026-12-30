@@ -4,10 +4,10 @@ import {
   formatAgentAliasSummary,
 } from "../agent-aliases.js";
 import { DEFAULT_CLEANUP_SETTINGS } from "../cleanup-settings.js";
-import { listRelayRecords, refreshDesktopJobs } from "./relay-records.js";
+import { listRelayRecords } from "./relay-records.js";
 import { fail, type EndpointHandler, type RelayContext } from "./types.js";
 import { relayFilters, type RelayFilterState } from "../../relay-history.js";
-import { integer, text, object } from "./validators.js";
+import { parseAgent, agentFilters, integer, text, object } from "./validators.js";
 
 export function createSessionHandlers(
   ctx: RelayContext,
@@ -18,6 +18,7 @@ export function createSessionHandlers(
   | "cleanup_settings"
   | "cleanup_settings_save"
   | "relay_records"
+  | "relay_check_progress"
   | "create_session"
   | "resolve_session"
   | "sessions"
@@ -103,13 +104,18 @@ export function createSessionHandlers(
       const raw = args.cursor == null ? null : object(args.cursor);
       const cursor = raw ? {
         key: text(raw.key, "cursor.key", 4096),
-        updated_at: integer(raw.updated_at, "cursor.updated_at", 0, Number.MAX_SAFE_INTEGER),
+        created_at: integer(raw.created_at, "cursor.created_at", 0, Number.MAX_SAFE_INTEGER),
       } : undefined;
-      await refreshDesktopJobs({ dataDir, store, adapters });
+      const agents = agentFilters(args.agents, value => value === "dsh" || value === "unknown" ? value : parseAgent(value, agentAliases));
       return listRelayRecords({
-        store, dataDir, limit, filter, cursor,
+        store, dataDir, limit, filter, cursor, agents,
         includePageCursors: args.include_page_cursors === true,
       });
+    },
+    async relay_check_progress(args) {
+      if (!ctx.progressMonitor) throw new Error("进度调度器未就绪");
+      await ctx.progressMonitor.check(text(args.id, "id", 4096));
+      return { checked: true };
     },
     runtime_retry: () => ({ active: true }),
     async create_session(args) {
