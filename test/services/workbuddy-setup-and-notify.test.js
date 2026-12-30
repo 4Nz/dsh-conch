@@ -450,7 +450,7 @@ test("WorkBuddy 本地 Skill 目录双向安装、幂等性、缓存原地更新
     workbuddyAccess,
     homeDir,
     env: { XAI_API_KEY: "test-key" },
-    platform: "darwin",
+    platform: process.platform,
     stateFile: join(dataDir, "setup-state.json"),
   });
 
