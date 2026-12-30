@@ -1,3 +1,4 @@
+import { join } from "node:path";
 import {
   createWorkBuddyCredentialStore,
   type WorkBuddyCredentialStore,
@@ -5,9 +6,23 @@ import {
 import { createWorkBuddyOAuth, type WorkBuddyOAuthService } from "./oauth.js";
 import { createWorkBuddyClient, type WorkBuddyClient } from "./client.js";
 import {
+  createWorkBuddyModeStore,
+  parseWorkBuddyMode,
+  type WorkBuddyModeStore,
+} from "./mode.js";
+import {
+  createDingTalkWorkBuddyChannelPlaceholder,
+  createFeishuWorkBuddyChannel,
+  type CliRunner,
+  type WorkBuddyChannelTransport,
+} from "./channels/index.js";
+import {
   WorkBuddyApiError,
   type WorkBuddyAccessState,
+  type WorkBuddyChannelDiscovery,
   type WorkBuddyConfigInput,
+  type WorkBuddyConnectionTestResult,
+  type WorkBuddyMode,
   type WorkBuddyStatusView,
 } from "./types.js";
 
@@ -16,10 +31,58 @@ export interface WorkBuddyAccessOptions {
   fetchImpl?: typeof fetch;
   now?: () => number;
   platform?: NodeJS.Platform;
+  homeDir?: string;
+  env?: NodeJS.ProcessEnv;
+  existsFile?: (path: string) => boolean;
+  workbuddySettingsFile?: string;
+  runCli?: CliRunner;
+  feishuChannel?: WorkBuddyChannelTransport;
+  dingtalkChannel?: WorkBuddyChannelTransport;
+  probeTimeoutMs?: number;
+  probePollIntervalMs?: number;
   pendingTtlMs?: number;
   timeoutMs?: number;
   refreshSkewMs?: number;
   rateLimitBackoffsMs?: readonly number[];
+}
+
+function mapRemoteDiscoveryToAccessState(
+  discovery: WorkBuddyChannelDiscovery | null,
+): { state: WorkBuddyAccessState; message: string; online: boolean | null } {
+  if (!discovery) {
+    return {
+      state: "unconfigured",
+      message:
+        "尚未检测本机 WorkBuddy 远程通道，请点击「重新检测」自动发现已打通的飞书通道",
+      online: null,
+    };
+  }
+  if (discovery.ready) {
+    return {
+      state: "authorized",
+      message: discovery.message,
+      online: true,
+    };
+  }
+  if (discovery.state === "channel_not_configured") {
+    return {
+      state: "unconfigured",
+      message: discovery.message,
+      online: false,
+    };
+  }
+  if (discovery.state === "chat_not_found") {
+    return {
+      state: "offline",
+      message: discovery.message,
+      online: false,
+    };
+  }
+  return {
+    state: "unauthorized",
+    message: discovery.message,
+    online: false,
+  };
 }
 
 export function createWorkBuddyAccess(options: WorkBuddyAccessOptions) {
@@ -28,6 +91,25 @@ export function createWorkBuddyAccess(options: WorkBuddyAccessOptions) {
     options.directory,
     { now, platform: options.platform },
   );
+  const modeStore: WorkBuddyModeStore = createWorkBuddyModeStore(
+    join(options.directory, "mode.json"),
+    { now, platform: options.platform },
+  );
+  const feishuChannel: WorkBuddyChannelTransport =
+    options.feishuChannel ??
+    createFeishuWorkBuddyChannel({
+      homeDir: options.homeDir,
+      workbuddySettingsFile: options.workbuddySettingsFile,
+      env: options.env,
+      platform: options.platform,
+      existsFile: options.existsFile,
+      runCli: options.runCli,
+      now,
+      probeTimeoutMs: options.probeTimeoutMs,
+      probePollIntervalMs: options.probePollIntervalMs,
+    });
+  const dingtalkChannel: WorkBuddyChannelTransport =
+    options.dingtalkChannel ?? createDingTalkWorkBuddyChannelPlaceholder(now);
 
   let runtimeState: {
     overrideState: WorkBuddyAccessState | null;
@@ -40,6 +122,9 @@ export function createWorkBuddyAccess(options: WorkBuddyAccessOptions) {
     online: null,
     checkedAt: null,
   };
+
+  let lastRemoteDiscovery: WorkBuddyChannelDiscovery | null = null;
+  let lastTestResult: WorkBuddyConnectionTestResult | null = null;
 
   function clearRuntimeState(): void {
     runtimeState = {
@@ -58,7 +143,7 @@ export function createWorkBuddyAccess(options: WorkBuddyAccessOptions) {
     onAuthorized: () => {
       runtimeState = {
         overrideState: "authorized",
-        message: "已完成 OAuth 2.1 授权，可点击「检测连通性」核对 PC 本地助理在线状态",
+        message: "已完成 OAuth 2.1 授权，可点击「连通测试」核对 PC 本地助理在线状态",
         online: null,
         checkedAt: now(),
       };
@@ -91,7 +176,14 @@ export function createWorkBuddyAccess(options: WorkBuddyAccessOptions) {
     },
   });
 
-  function status(): WorkBuddyStatusView {
+  function openApiState(): {
+    state: WorkBuddyAccessState;
+    message: string;
+    online: boolean | null;
+    checkedAt: number | null;
+    safe: ReturnType<WorkBuddyCredentialStore["readSafe"]>;
+    pending: ReturnType<WorkBuddyOAuthService["pending"]>;
+  } {
     const safe = store.readSafe();
     const pending = oauth.pending();
 
@@ -141,29 +233,155 @@ export function createWorkBuddyAccess(options: WorkBuddyAccessOptions) {
     return {
       state,
       message,
-      config: {
-        configured: safe.configured,
-        client_id: safe.client_id,
-        has_client_secret: safe.has_client_secret,
-        redirect_uri: safe.redirect_uri,
-        api_base_url: safe.api_base_url,
-      },
-      scope: safe.scope,
-      open_id: safe.open_id,
-      expires_at: safe.expires_at,
-      has_refresh_token: safe.has_refresh_token,
       online: runtimeState.online,
-      authorize_url: pending?.authorizeUrl ?? null,
-      callback_listening: pending?.callbackListening ?? false,
-      checked_at: runtimeState.checkedAt,
+      checkedAt: runtimeState.checkedAt,
+      safe,
+      pending,
     };
+  }
+
+  function status(): WorkBuddyStatusView {
+    const activeMode = modeStore.mode();
+    const api = openApiState();
+
+    if (activeMode === "remote-channel") {
+      const remoteMapped = mapRemoteDiscoveryToAccessState(lastRemoteDiscovery);
+      return {
+        mode: activeMode,
+        state: remoteMapped.state,
+        message: remoteMapped.message,
+        config: {
+          configured: api.safe.configured,
+          client_id: api.safe.client_id,
+          has_client_secret: api.safe.has_client_secret,
+          redirect_uri: api.safe.redirect_uri,
+          api_base_url: api.safe.api_base_url,
+        },
+        scope: api.safe.scope,
+        open_id: api.safe.open_id,
+        expires_at: api.safe.expires_at,
+        has_refresh_token: api.safe.has_refresh_token,
+        online: remoteMapped.online,
+        authorize_url: api.pending?.authorizeUrl ?? null,
+        callback_listening: api.pending?.callbackListening ?? false,
+        checked_at: lastRemoteDiscovery?.checked_at ?? null,
+        remote: lastRemoteDiscovery,
+        last_test: lastTestResult?.mode === "remote-channel" ? lastTestResult : null,
+      };
+    }
+
+    return {
+      mode: activeMode,
+      state: api.state,
+      message: api.message,
+      config: {
+        configured: api.safe.configured,
+        client_id: api.safe.client_id,
+        has_client_secret: api.safe.has_client_secret,
+        redirect_uri: api.safe.redirect_uri,
+        api_base_url: api.safe.api_base_url,
+      },
+      scope: api.safe.scope,
+      open_id: api.safe.open_id,
+      expires_at: api.safe.expires_at,
+      has_refresh_token: api.safe.has_refresh_token,
+      online: api.online,
+      authorize_url: api.pending?.authorizeUrl ?? null,
+      callback_listening: api.pending?.callbackListening ?? false,
+      checked_at: api.checkedAt,
+      remote: lastRemoteDiscovery,
+      last_test: lastTestResult?.mode === "openapi" ? lastTestResult : null,
+    };
+  }
+
+  async function discoverRemote(fresh = true): Promise<WorkBuddyStatusView> {
+    lastRemoteDiscovery = await feishuChannel.discover({ fresh });
+    return status();
+  }
+
+  async function checkOpenApi(): Promise<WorkBuddyStatusView> {
+    const safe = store.readSafe();
+    if (!safe.configured || !safe.has_access_token) {
+      clearRuntimeState();
+      return status();
+    }
+    try {
+      const result = await client.checkOnline();
+      runtimeState = {
+        overrideState: result.online ? "authorized" : "offline",
+        message: result.online
+          ? "WorkBuddy 开放平台授权有效，PC 本地助理在线"
+          : "OAuth 授权有效，但 PC 本地助理当前离线；请确认 WorkBuddy 桌面端已启动并登录",
+        online: result.online,
+        checkedAt: now(),
+      };
+    } catch (error) {
+      if (error instanceof WorkBuddyApiError) {
+        if (error.code === "expired") {
+          runtimeState = {
+            overrideState: "expired",
+            message: store.sanitize(error.message),
+            online: null,
+            checkedAt: now(),
+          };
+        } else if (error.code === "offline") {
+          runtimeState = {
+            overrideState: "offline",
+            message: store.sanitize(error.message),
+            online: false,
+            checkedAt: now(),
+          };
+        } else if (error.code === "not_configured" || error.code === "unauthorized") {
+          clearRuntimeState();
+        } else {
+          runtimeState = {
+            overrideState: "unavailable",
+            message: store.sanitize(error.message),
+            online: null,
+            checkedAt: now(),
+          };
+        }
+      } else {
+        runtimeState = {
+          overrideState: "unavailable",
+          message: store.sanitize(
+            error instanceof Error ? error.message : "WorkBuddy 连通性检测失败",
+          ),
+          online: null,
+          checkedAt: now(),
+        };
+      }
+    }
+    return status();
   }
 
   return {
     store,
+    modeStore,
     oauth,
     client,
+    channels: {
+      feishu: feishuChannel,
+      dingtalk: dingtalkChannel,
+    },
+    channel(): WorkBuddyChannelTransport {
+      return feishuChannel;
+    },
+    mode(): WorkBuddyMode {
+      return modeStore.mode();
+    },
     status,
+
+    setMode(nextMode: WorkBuddyMode): WorkBuddyStatusView {
+      const validated = parseWorkBuddyMode(nextMode);
+      if (validated !== "openapi") {
+        oauth.cancel();
+      }
+      modeStore.write(validated);
+      return status();
+    },
+
+    discoverRemote,
 
     saveConfig(input: WorkBuddyConfigInput): WorkBuddyStatusView {
       oauth.cancel();
@@ -176,6 +394,7 @@ export function createWorkBuddyAccess(options: WorkBuddyAccessOptions) {
       oauth.cancel();
       store.reset();
       clearRuntimeState();
+      if (lastTestResult?.mode === "openapi") lastTestResult = null;
       return status();
     },
 
@@ -197,62 +416,34 @@ export function createWorkBuddyAccess(options: WorkBuddyAccessOptions) {
     },
 
     async check(): Promise<WorkBuddyStatusView> {
-      const safe = store.readSafe();
-      if (!safe.configured) {
-        clearRuntimeState();
+      if (modeStore.mode() === "remote-channel") {
+        return await discoverRemote(true);
+      }
+      return await checkOpenApi();
+    },
+
+    async testConnection(opts?: {
+      timeoutMs?: number;
+      pollIntervalMs?: number;
+      signal?: AbortSignal;
+    }): Promise<WorkBuddyStatusView> {
+      if (modeStore.mode() === "remote-channel") {
+        const result = await feishuChannel.testConnection(opts);
+        lastRemoteDiscovery = await feishuChannel.discover({ fresh: false });
+        lastTestResult = result;
         return status();
       }
-      if (!safe.has_access_token) {
-        clearRuntimeState();
-        return status();
-      }
-      try {
-        const result = await client.checkOnline();
-        runtimeState = {
-          overrideState: result.online ? "authorized" : "offline",
-          message: result.online
-            ? "WorkBuddy 开放平台授权有效，PC 本地助理在线"
-            : "OAuth 授权有效，但 PC 本地助理当前离线；请确认 WorkBuddy 桌面端已启动并登录",
-          online: result.online,
-          checkedAt: now(),
-        };
-      } catch (error) {
-        if (error instanceof WorkBuddyApiError) {
-          if (error.code === "expired") {
-            runtimeState = {
-              overrideState: "expired",
-              message: store.sanitize(error.message),
-              online: null,
-              checkedAt: now(),
-            };
-          } else if (error.code === "offline") {
-            runtimeState = {
-              overrideState: "offline",
-              message: store.sanitize(error.message),
-              online: false,
-              checkedAt: now(),
-            };
-          } else if (error.code === "not_configured" || error.code === "unauthorized") {
-            clearRuntimeState();
-          } else {
-            runtimeState = {
-              overrideState: "unavailable",
-              message: store.sanitize(error.message),
-              online: null,
-              checkedAt: now(),
-            };
-          }
-        } else {
-          runtimeState = {
-            overrideState: "unavailable",
-            message: store.sanitize(
-              error instanceof Error ? error.message : "WorkBuddy 连通性检测失败",
-            ),
-            online: null,
-            checkedAt: now(),
-          };
-        }
-      }
+      const startedAt = now();
+      const view = await checkOpenApi();
+      const ok = view.state === "authorized" && view.online === true;
+      lastTestResult = {
+        ok,
+        mode: "openapi",
+        channel: null,
+        duration_ms: Math.max(0, now() - startedAt),
+        message: view.message,
+        checked_at: now(),
+      };
       return status();
     },
 
@@ -260,6 +451,7 @@ export function createWorkBuddyAccess(options: WorkBuddyAccessOptions) {
       oauth.cancel();
       store.clearTokens();
       clearRuntimeState();
+      if (lastTestResult?.mode === "openapi") lastTestResult = null;
       return status();
     },
 

@@ -19,7 +19,11 @@ import type {
 } from "../adapters/doubao/mode-types.js";
 import type {
   WorkBuddyAccessState,
+  WorkBuddyChannelDiscovery,
+  WorkBuddyChannelKind,
   WorkBuddyConfigInput,
+  WorkBuddyConnectionTestResult,
+  WorkBuddyMode,
   WorkBuddySafeConfig,
   WorkBuddyStatusView,
 } from "../providers/workbuddy/types.js";
@@ -36,7 +40,11 @@ export type {
   SessionInfo,
   Snapshot,
   WorkBuddyAccessState,
+  WorkBuddyChannelDiscovery,
+  WorkBuddyChannelKind,
   WorkBuddyConfigInput,
+  WorkBuddyConnectionTestResult,
+  WorkBuddyMode,
   WorkBuddySafeConfig,
   WorkBuddyStatusView,
 };
@@ -146,6 +154,8 @@ export interface SetupDoubaoOverview {
 }
 
 export interface SetupWorkBuddyOverview {
+  mode?: WorkBuddyMode;
+  channel?: WorkBuddyChannelKind | null;
   configured: boolean;
   state: WorkBuddyAccessState;
   message: string;

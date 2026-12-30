@@ -6,6 +6,58 @@ export const WORKBUDDY_OAUTH_SCOPES = [
 ] as const;
 export const WORKBUDDY_OAUTH_SCOPE = WORKBUDDY_OAUTH_SCOPES.join(" ");
 
+export type WorkBuddyMode = "remote-channel" | "openapi";
+
+export type WorkBuddyChannelKind = "feishu" | "dingtalk";
+
+export type WorkBuddyRemoteDiscoveryState =
+  | "channel_not_configured"
+  | "cli_missing"
+  | "cli_not_logged_in"
+  | "app_mismatch"
+  | "chat_not_found"
+  | "ready";
+
+export interface WorkBuddyChannelDiscovery {
+  channel: WorkBuddyChannelKind;
+  channel_label: string;
+  ready: boolean;
+  state: WorkBuddyRemoteDiscoveryState;
+  message: string;
+  workbuddy_channel: {
+    found: boolean;
+    enabled: boolean;
+    connection_mode: string | null;
+    app_id: string | null;
+  };
+  cli_tool: {
+    name: string;
+    installed: boolean;
+    command: string | null;
+    logged_in: boolean;
+    token_status: string | null;
+    app_id: string | null;
+    user_name: string | null;
+    login_command: string;
+  };
+  target: {
+    bot_name: string | null;
+    bot_open_id: string | null;
+    chat_id: string | null;
+  };
+  checked_at: number;
+}
+
+export interface WorkBuddyConnectionTestResult {
+  ok: boolean;
+  mode: WorkBuddyMode;
+  channel?: WorkBuddyChannelKind | null;
+  duration_ms: number;
+  reply_preview?: string | null;
+  message: string;
+  checked_at: number;
+}
+
 export type WorkBuddyAccessState =
   | "unconfigured"
   | "unauthorized"
@@ -55,6 +107,7 @@ export interface WorkBuddySafeConfig {
 }
 
 export interface WorkBuddyStatusView {
+  mode: WorkBuddyMode;
   state: WorkBuddyAccessState;
   message: string;
   config: WorkBuddySafeConfig;
@@ -66,6 +119,8 @@ export interface WorkBuddyStatusView {
   authorize_url: string | null;
   callback_listening: boolean;
   checked_at: number | null;
+  remote: WorkBuddyChannelDiscovery | null;
+  last_test: WorkBuddyConnectionTestResult | null;
 }
 
 export interface WorkBuddyContentBlock {

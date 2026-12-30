@@ -16,6 +16,7 @@ import {
   type SetupOverview,
   type SetupReport,
   type WorkBuddyConfigInput,
+  type WorkBuddyMode,
   type WorkBuddyStatusView,
 } from "./types.js";
 
@@ -98,6 +99,7 @@ export function useSetupDrawer({
     callback_input: "",
   });
   const [workbuddyBusy, setWorkbuddyBusy] = useState(false);
+  const [workbuddyTesting, setWorkbuddyTesting] = useState(false);
   const [workbuddyError, setWorkbuddyError] = useState("");
   const [workbuddyDistributing, setWorkbuddyDistributing] = useState<string | null>(
     null,
@@ -690,6 +692,80 @@ export function useSetupDrawer({
     }
   }
 
+  async function setWorkBuddyMode(mode: WorkBuddyMode) {
+    if (workbuddyRequest.current) return;
+    workbuddyRequest.current = true;
+    setWorkbuddyBusy(true);
+    setWorkbuddyError("");
+    setSetupMessage("");
+    try {
+      const view = await call<WorkBuddyStatusView>("setup_workbuddy", {
+        action: "set_mode",
+        mode,
+      });
+      setWorkbuddyStatus(view);
+      setSetupMessage(
+        mode === "remote-channel"
+          ? "已切换为「复用远程通道」，原开放平台配置已保留。"
+          : "已切换为「手动配置开放平台 API」，原远程通道设置不受影响。",
+      );
+      void refreshSetupOverview(true);
+    } catch (e) {
+      setWorkbuddyError((e as Error).message);
+    } finally {
+      workbuddyRequest.current = false;
+      setWorkbuddyBusy(false);
+    }
+  }
+
+  async function discoverWorkBuddy() {
+    if (workbuddyRequest.current) return;
+    workbuddyRequest.current = true;
+    setWorkbuddyBusy(true);
+    setWorkbuddyError("");
+    setSetupMessage("");
+    try {
+      const view = await call<WorkBuddyStatusView>("setup_workbuddy", {
+        action: "discover",
+      });
+      setWorkbuddyStatus(view);
+      setSetupMessage(view.message || "WorkBuddy 远程通道检测完成。");
+      void refreshSetupOverview(true);
+    } catch (e) {
+      setWorkbuddyError((e as Error).message);
+    } finally {
+      workbuddyRequest.current = false;
+      setWorkbuddyBusy(false);
+    }
+  }
+
+  async function testWorkBuddyConnection() {
+    if (workbuddyRequest.current) return;
+    workbuddyRequest.current = true;
+    setWorkbuddyTesting(true);
+    setWorkbuddyError("");
+    setSetupMessage("");
+    try {
+      const view = await call<WorkBuddyStatusView>("setup_workbuddy", {
+        action: "test_connection",
+      });
+      setWorkbuddyStatus(view);
+      const test = view.last_test;
+      if (test) {
+        if (test.ok) setSetupMessage(test.message);
+        else setWorkbuddyError(test.message);
+      } else {
+        setSetupMessage(view.message || "WorkBuddy 连通测试完成。");
+      }
+      void refreshSetupOverview(true);
+    } catch (e) {
+      setWorkbuddyError((e as Error).message);
+    } finally {
+      workbuddyRequest.current = false;
+      setWorkbuddyTesting(false);
+    }
+  }
+
   async function runWorkBuddyAction(
     action: "auth_start" | "auth_cancel" | "check" | "disconnect",
   ) {
@@ -784,7 +860,11 @@ export function useSetupDrawer({
     endpoint: "setup_check" | "setup_install" | "setup_uninstall",
   ) {
     if (installAgent === "workbuddy") {
-      await runWorkBuddyAction(endpoint === "setup_check" ? "check" : "auth_start");
+      if (workbuddyStatus?.mode === "openapi") {
+        await runWorkBuddyAction(endpoint === "setup_check" ? "check" : "auth_start");
+      } else {
+        await discoverWorkBuddy();
+      }
       return;
     }
     if (installAgent === "doubao" && activeDoubaoMode === "web") {
@@ -919,6 +999,7 @@ export function useSetupDrawer({
     workbuddyStatus,
     workbuddyDraft,
     workbuddyBusy,
+    workbuddyTesting,
     workbuddyError,
     workbuddyDistributing,
     installError,
@@ -934,6 +1015,9 @@ export function useSetupDrawer({
     installDoubaoCli,
     launchDoubaoCliLogin,
     installDoubaoSkillToAgent,
+    setWorkBuddyMode,
+    discoverWorkBuddy,
+    testWorkBuddyConnection,
     updateWorkBuddyDraft,
     saveWorkBuddyConfig,
     resetWorkBuddyConfig,
@@ -1026,7 +1110,9 @@ export function renderSetupBanner(
                 key: "workbuddy",
                 className: workbuddy!.state === "expired" ? "warn" : "muted",
               },
-              `WorkBuddy：${workbuddy!.state === "expired" ? "OAuth 令牌已过期，请重新授权" : workbuddy!.online === true ? "本地助理在线" : "OAuth 已授权"}`,
+              workbuddy!.mode === "remote-channel"
+                ? `WorkBuddy（远程通道）：${workbuddy!.configured ? "飞书通道已就绪" : workbuddy!.message}`
+                : `WorkBuddy：${workbuddy!.state === "expired" ? "OAuth 令牌已过期，请重新授权" : workbuddy!.online === true ? "本地助理在线" : "OAuth 已授权"}`,
             ),
         ),
     nextSteps.length > 0 &&

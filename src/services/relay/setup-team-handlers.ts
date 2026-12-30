@@ -113,6 +113,9 @@ export function createSetupAndTeamHandlers(
         typeof action !== "string" ||
         ![
           "status",
+          "set_mode",
+          "discover",
+          "test_connection",
           "save_config",
           "reset_config",
           "auth_start",

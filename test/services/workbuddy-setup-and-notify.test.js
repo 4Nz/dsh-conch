@@ -46,8 +46,85 @@ test("WorkBuddy 全链路集成：setup_workbuddy、agent-aliases、workbuddy-no
   };
 
   const store = openRelayStore({ dataDir });
+  let remoteReady = false;
+  const fakeFeishuChannel = {
+    kind: "feishu",
+    label: "飞书",
+    async discover() {
+      return {
+        channel: "feishu",
+        channel_label: "飞书",
+        ready: remoteReady,
+        state: remoteReady ? "ready" : "channel_not_configured",
+        message: remoteReady
+          ? "已自动接通飞书远程通道（助理：藿藿 · 单聊就绪）"
+          : "WorkBuddy 尚未启用飞书远程通道",
+        workbuddy_channel: {
+          found: remoteReady,
+          enabled: remoteReady,
+          connection_mode: remoteReady ? "webhook" : null,
+          app_id: remoteReady ? "cli_a944dd677eb89cca" : null,
+        },
+        cli_tool: {
+          name: "lark-cli",
+          installed: true,
+          command: "/opt/homebrew/bin/lark-cli",
+          logged_in: remoteReady,
+          token_status: remoteReady ? "valid" : null,
+          app_id: remoteReady ? "cli_a944dd677eb89cca" : null,
+          user_name: remoteReady ? "Owner" : null,
+          login_command: "lark-cli auth login",
+        },
+        target: {
+          bot_name: remoteReady ? "藿藿" : null,
+          bot_open_id: remoteReady ? "ou_bot_1" : null,
+          chat_id: remoteReady ? "oc_dm_feishu_e2e" : null,
+        },
+        checked_at: Date.now(),
+      };
+    },
+    async sendMessage() {
+      return {
+        message_id: "om_remote_e2e_1",
+        chat_id: "oc_dm_feishu_e2e",
+        created_at_ms: Date.now(),
+      };
+    },
+    async listMessages() {
+      return [
+        {
+          message_id: "om_remote_reply_1",
+          role: "assistant",
+          content: [{ type: "text", text: "飞书通道回传：OK" }],
+          text: "飞书通道回传：OK",
+          thinking: null,
+          msg_type: "interactive",
+          created_at: new Date().toISOString(),
+          created_at_ms: Date.now(),
+          attachments: [],
+          metadata: { channel: "feishu", chat_id: "oc_dm_feishu_e2e" },
+          is_permission_request: false,
+          is_completed: true,
+        },
+      ];
+    },
+    async testConnection() {
+      return {
+        ok: remoteReady,
+        mode: "remote-channel",
+        channel: "feishu",
+        duration_ms: 88,
+        reply_preview: remoteReady ? "WB_OK_123456" : null,
+        message: remoteReady
+          ? "飞书远程通道连通正常（耗时 0.1 秒）"
+          : "WorkBuddy 尚未启用飞书远程通道",
+        checked_at: Date.now(),
+      };
+    },
+  };
   const workbuddyAccess = createWorkBuddyAccess({
     directory: join(dataDir, "workbuddy"),
+    feishuChannel: fakeFeishuChannel,
   });
   const workbuddyAdapter = createWorkBuddyAdapter({
     access: workbuddyAccess,
@@ -145,7 +222,46 @@ test("WorkBuddy 全链路集成：setup_workbuddy、agent-aliases、workbuddy-no
     rmSync(dir, { recursive: true, force: true });
   });
 
-  // 1) 未配置前 requireReady 拒绝，setup_workbuddy 完整走完配置 -> 授权 -> 连通检测。
+  // 1) 默认远程通道模式：未就绪时 requireReady 拒绝；开启后 discover + test_connection + workbuddy-notify 全链路通过。
+  await assert.rejects(() => setup.requireReady("workbuddy"), /WorkBuddy 远程通道未就绪/);
+
+  remoteReady = true;
+  const discoverRes = await relay.call("setup_workbuddy", { action: "discover" });
+  assert.equal(discoverRes.ok, true);
+  assert.equal(discoverRes.value.mode, "remote-channel");
+  assert.equal(discoverRes.value.state, "authorized");
+  assert.equal(discoverRes.value.remote.target.chat_id, "oc_dm_feishu_e2e");
+
+  const testConnRes = await relay.call("setup_workbuddy", { action: "test_connection" });
+  assert.equal(testConnRes.ok, true);
+  assert.equal(testConnRes.value.last_test.ok, true);
+  assert.match(testConnRes.value.last_test.message, /连通正常/);
+
+  await setup.requireReady("workbuddy");
+
+  const skillEnv = {
+    DSH_HOME: dshHome,
+    CLAUDE_CODE_SESSION_ID: "11111111-1111-4111-8111-111111111111",
+  };
+  const remoteStart = await startWorkBuddySession(
+    { request_id: "wb-remote-start-1", content: "远程通道只读验证" },
+    { env: skillEnv },
+  );
+  assert.equal(remoteStart.ok, true);
+  const remoteStatus = await startWorkBuddySession(
+    { status: true, request_id: "wb-remote-start-1", wait: 5 },
+    { env: skillEnv, pollIntervalMs: 25 },
+  );
+  assert.equal(remoteStatus.status, "completed");
+  assert.equal(remoteStatus.reply, "飞书通道回传：OK");
+
+  // 1b) 切换至 OpenAPI 手动配置模式：完整走完配置 -> 授权 -> 连通检测。
+  const toOpenApi = await relay.call("setup_workbuddy", {
+    action: "set_mode",
+    mode: "openapi",
+  });
+  assert.equal(toOpenApi.ok, true);
+  assert.equal(toOpenApi.value.mode, "openapi");
   await assert.rejects(() => setup.requireReady("workbuddy"), /WorkBuddy 接入未就绪/);
 
   const savedRes = await relay.call("setup_workbuddy", {
@@ -178,14 +294,11 @@ test("WorkBuddy 全链路集成：setup_workbuddy、agent-aliases、workbuddy-no
 
   const overviewRes = await relay.call("setup_overview", { refresh: true });
   assert.equal(overviewRes.ok, true);
+  assert.equal(overviewRes.value.workbuddy.mode, "openapi");
   assert.equal(overviewRes.value.workbuddy.configured, true);
   assert.equal(overviewRes.value.detected_agents.workbuddy.installed, true);
 
   // 2) workbuddy-notify start.mjs 端到端发送、拒绝 --cwd、防重、--status --wait 获取回复。
-  const skillEnv = {
-    DSH_HOME: dshHome,
-    CLAUDE_CODE_SESSION_ID: "11111111-1111-4111-8111-111111111111",
-  };
   await assert.rejects(
     () =>
       startWorkBuddySession(

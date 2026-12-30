@@ -3,6 +3,7 @@ import {
   WorkBuddyApiError,
   type WorkBuddyAccessService,
   type WorkBuddyMessage,
+  type WorkBuddyMode,
 } from "../../providers/workbuddy/index.js";
 import {
   AdapterError,
@@ -131,7 +132,7 @@ function toIncrementalEvent(msg: WorkBuddyMessage, fallbackTs: number): Incremen
   };
 }
 
-function authRejectionReason(state: string, fallback: string): string | null {
+function openApiAuthRejectionReason(state: string, fallback: string): string | null {
   if (state === "unconfigured") {
     return "尚未配置 WorkBuddy 开放平台应用凭据，请先在「Conch 海螺 → 配置 → WorkBuddy」填写 client_id、client_secret 与 redirect_uri";
   }
@@ -180,9 +181,36 @@ export function createWorkBuddyAdapter(
     };
   }
 
+  async function fetchReplyMessages(params: {
+    mode: WorkBuddyMode;
+    remoteMessageId: string;
+    createdAt: number;
+    chatId?: string | null;
+    signal?: AbortSignal;
+  }): Promise<WorkBuddyMessage[]> {
+    if (params.mode === "remote-channel") {
+      return await access.channel().listMessages(
+        {
+          afterMessageId: params.remoteMessageId,
+          afterTimestampMs: params.createdAt - 5_000,
+          chatId: params.chatId ?? null,
+          limit: 20,
+        },
+        { signal: params.signal },
+      );
+    }
+    const res = await access.client.listMessages(
+      { message_id: params.remoteMessageId },
+      { signal: params.signal },
+    );
+    return res.messages;
+  }
+
   async function pollTurnInBackground(
+    mode: WorkBuddyMode,
     turnMessageId: string,
     remoteMessageId: string,
+    chatId: string | null,
     createdAt: number,
     onDone: () => void,
   ): Promise<void> {
@@ -199,6 +227,8 @@ export function createWorkBuddyAdapter(
           turns.upsert({
             message_id: turnMessageId,
             remote_message_id: remoteMessageId,
+            mode,
+            chat_id: chatId,
             status: "unknown",
             reply: null,
             thinking: null,
@@ -223,15 +253,20 @@ export function createWorkBuddyAdapter(
         if (disposeController.signal.aborted) break;
 
         try {
-          const result = await access.client.listMessages(
-            { message_id: remoteMessageId },
-            { signal: disposeController.signal },
-          );
-          const summary = summarizeAssistantMessages(result.messages);
+          const messages = await fetchReplyMessages({
+            mode,
+            remoteMessageId,
+            createdAt,
+            chatId,
+            signal: disposeController.signal,
+          });
+          const summary = summarizeAssistantMessages(messages);
           if (summary.completed) {
             turns.upsert({
               message_id: turnMessageId,
               remote_message_id: remoteMessageId,
+              mode,
+              chat_id: chatId,
               status: "completed",
               reply: summary.reply ? summary.reply.slice(0, MAX_STORED_REPLY) : null,
               thinking: summary.thinking
@@ -249,6 +284,8 @@ export function createWorkBuddyAdapter(
             turns.upsert({
               message_id: turnMessageId,
               remote_message_id: remoteMessageId,
+              mode,
+              chat_id: chatId,
               status: "observed",
               reply: summary.reply ? summary.reply.slice(0, MAX_STORED_REPLY) : null,
               thinking: summary.thinking
@@ -271,6 +308,8 @@ export function createWorkBuddyAdapter(
               turns.upsert({
                 message_id: turnMessageId,
                 remote_message_id: remoteMessageId,
+                mode,
+                chat_id: chatId,
                 status: "unknown",
                 reply: null,
                 thinking: null,
@@ -301,6 +340,8 @@ export function createWorkBuddyAdapter(
           turns.upsert({
             message_id: turnMessageId,
             remote_message_id: remoteMessageId,
+            mode,
+            chat_id: chatId,
             status: "unknown",
             reply: current?.reply ?? null,
             thinking: current?.thinking ?? null,
@@ -338,13 +379,9 @@ export function createWorkBuddyAdapter(
       };
     }
 
-    const view = access.status();
-    const authReason = authRejectionReason(view.state, view.message);
-    if (authReason) {
-      return { status: "rejected", reason: authReason };
-    }
+    const mode = access.mode();
 
-    // 同步占位单飞锁，避免在 checkOnline / sendMessage 的异步间隙并发进入。
+    // 同步占位单飞锁，避免在异步检查/发送间隙并发进入。
     let releaseLock!: () => void;
     const lockDone = new Promise<void>((resolve) => {
       releaseLock = resolve;
@@ -362,6 +399,109 @@ export function createWorkBuddyAdapter(
     };
     currentLock.release = release;
     activeTurn = currentLock;
+
+    if (mode === "remote-channel") {
+      try {
+        const ch = access.channel();
+        let info = await ch.discover({ fresh: false });
+        if (!info.ready) info = await ch.discover({ fresh: true });
+        if (!info.ready) {
+          release();
+          return {
+            status: "rejected",
+            reason:
+              info.message ||
+              "WorkBuddy 远程通道未就绪，请先在「Conch 海螺 → 配置 → WorkBuddy」重新检测",
+          };
+        }
+        const sent = await ch.sendMessage(
+          { content, requestId: turnMessageId },
+          { signal: disposeController.signal },
+        );
+        currentLock.remoteMessageId = sent.message_id;
+        turns.upsert({
+          message_id: turnMessageId,
+          remote_message_id: sent.message_id,
+          mode: "remote-channel",
+          chat_id: sent.chat_id,
+          status: "running",
+          reply: null,
+          thinking: null,
+          reply_message_id: null,
+          permission_request: false,
+          note: "消息已通过飞书远程通道送达 WorkBuddy 助理单聊，正在轮询卡片回复",
+          created_at: sent.created_at_ms,
+          updated_at: sent.created_at_ms,
+        });
+        const pollTask = pollTurnInBackground(
+          "remote-channel",
+          turnMessageId,
+          sent.message_id,
+          sent.chat_id,
+          sent.created_at_ms,
+          release,
+        );
+        trackPoll(pollTask);
+        return { status: "sent", external_ref: sent.message_id };
+      } catch (error) {
+        release();
+        const createdAt = now();
+        if (error instanceof WorkBuddyApiError) {
+          if (
+            ["not_configured", "unauthorized", "expired", "forbidden", "offline"].includes(
+              error.code,
+            )
+          ) {
+            return { status: "rejected", reason: error.message };
+          }
+          turns.upsert({
+            message_id: turnMessageId,
+            remote_message_id: null,
+            mode: "remote-channel",
+            chat_id: null,
+            status: "unknown",
+            reply: null,
+            thinking: null,
+            reply_message_id: null,
+            permission_request: false,
+            note: `通过远程通道发送结果未确认（${error.message}），请勿自动重发，请先在飞书单聊或 WorkBuddy 桌面端核对`,
+            created_at: createdAt,
+            updated_at: now(),
+          });
+          return {
+            status: "unknown",
+            error: `${error.message}；结果未知，请勿自动重发，请先在飞书单聊或 WorkBuddy 桌面端核对`,
+          };
+        }
+        const msg =
+          error instanceof Error
+            ? access.store.sanitize(error.message)
+            : "通过远程通道发送至 WorkBuddy 助理结果未知";
+        turns.upsert({
+          message_id: turnMessageId,
+          remote_message_id: null,
+          mode: "remote-channel",
+          chat_id: null,
+          status: "unknown",
+          reply: null,
+          thinking: null,
+          reply_message_id: null,
+          permission_request: false,
+          note: `${msg}，请勿自动重发`,
+          created_at: createdAt,
+          updated_at: now(),
+        });
+        return { status: "unknown", error: `${msg}，请勿自动重发` };
+      }
+    }
+
+    // OpenAPI 模式
+    const view = access.status();
+    const authReason = openApiAuthRejectionReason(view.state, view.message);
+    if (authReason) {
+      release();
+      return { status: "rejected", reason: authReason };
+    }
 
     try {
       const onlineResult = await access.client.checkOnline({
@@ -406,6 +546,8 @@ export function createWorkBuddyAdapter(
       turns.upsert({
         message_id: turnMessageId,
         remote_message_id: sent.message_id,
+        mode: "openapi",
+        chat_id: null,
         status: "running",
         reply: null,
         thinking: null,
@@ -416,8 +558,10 @@ export function createWorkBuddyAdapter(
         updated_at: createdAt,
       });
       const pollTask = pollTurnInBackground(
+        "openapi",
         turnMessageId,
         sent.message_id,
+        null,
         createdAt,
         release,
       );
@@ -436,10 +580,11 @@ export function createWorkBuddyAdapter(
         if (error.code === "rate_limited") {
           return { status: "failed", error: error.message };
         }
-        // timeout / network / 5xx / invalid_response：请求可能已到达远端并触发高权限本地助理，严禁自动重发。
         turns.upsert({
           message_id: turnMessageId,
           remote_message_id: null,
+          mode: "openapi",
+          chat_id: null,
           status: "unknown",
           reply: null,
           thinking: null,
@@ -461,6 +606,8 @@ export function createWorkBuddyAdapter(
       turns.upsert({
         message_id: turnMessageId,
         remote_message_id: null,
+        mode: "openapi",
+        chat_id: null,
         status: "unknown",
         reply: null,
         thinking: null,
@@ -489,15 +636,42 @@ export function createWorkBuddyAdapter(
     },
 
     async listSessions(): Promise<SessionInfo[]> {
-      const view = access.status();
-      if (!view.config.configured) return [];
+      const mode = access.mode();
       const latest = turns.latest();
       const busy = activeTurn !== null;
+
+      if (mode === "remote-channel") {
+        const discovery = await access.channel().discover({ fresh: false });
+        if (!discovery.workbuddy_channel.found && !discovery.workbuddy_channel.enabled) {
+          return [];
+        }
+        const sendAllowed = !busy && discovery.ready;
+        const sendReason = busy
+          ? "WorkBuddy 本地助理当前有在途任务，单会话串行保护中"
+          : discovery.ready
+            ? undefined
+            : discovery.message;
+        return [
+          {
+            id: WORKBUDDY_LOCAL_SESSION_ID,
+            title: WORKBUDDY_LOCAL_SESSION_TITLE,
+            cwd: null,
+            last_activity_at: latest?.updated_at ?? discovery.checked_at,
+            runtime: busy ? "busy" : discovery.ready ? "idle" : "unknown",
+            held: false,
+            send_allowed: sendAllowed,
+            ...(sendReason ? { send_reason: sendReason } : {}),
+          },
+        ];
+      }
+
+      const view = access.status();
+      if (!view.config.configured) return [];
       let online: boolean | null = view.online;
       let sendAllowed = false;
       let sendReason: string | undefined;
 
-      const authReason = authRejectionReason(view.state, view.message);
+      const authReason = openApiAuthRejectionReason(view.state, view.message);
       if (authReason) {
         sendAllowed = false;
         sendReason = authReason;
@@ -537,7 +711,7 @@ export function createWorkBuddyAdapter(
       ];
     },
 
-    async snapshot(sessionId): Promise<Snapshot> {
+    async snapshot(sessionId, _baseline, snapOpts): Promise<Snapshot> {
       if (!isValidWorkBuddySessionId(sessionId)) {
         return {
           closed: true,
@@ -556,10 +730,96 @@ export function createWorkBuddyAdapter(
         };
       }
 
-      const view = access.status();
+      const mode = access.mode();
       const latestTurn = turns.latest();
       const busy = activeTurn !== null;
-      const authReason = authRejectionReason(view.state, view.message);
+
+      if (mode === "remote-channel") {
+        const discovery = await access.channel().discover({
+          fresh: snapOpts?.fresh === true,
+        });
+        let runtimeError: string | null = discovery.ready ? null : discovery.message;
+        let messages: WorkBuddyMessage[] = [];
+        if (discovery.ready) {
+          try {
+            messages = await access.channel().listMessages({
+              limit: 20,
+              chatId: discovery.target.chat_id,
+            });
+          } catch (error) {
+            runtimeError =
+              error instanceof Error
+                ? access.store.sanitize(error.message)
+                : "读取飞书单聊消息失败";
+          }
+        }
+        const lastMsg = messages.at(-1) ?? null;
+        const lastAssistant =
+          [...messages].reverse().find((m) => m.role === "assistant") ?? null;
+        const tsNow = now();
+        const lastActivity =
+          lastMsg?.created_at_ms ?? latestTurn?.updated_at ?? discovery.checked_at;
+        const sendAllowed = !busy && discovery.ready && !runtimeError;
+        const sendReason = busy
+          ? "WorkBuddy 本地助理当前有在途任务，单会话串行保护中"
+          : runtimeError ?? undefined;
+
+        return {
+          closed: false,
+          title: WORKBUDDY_LOCAL_SESSION_TITLE,
+          cwd: null,
+          cursor: lastMsg
+            ? {
+                uuid: lastMsg.message_id,
+                timestamp: lastMsg.created_at_ms ?? tsNow,
+                turn_status: lastMsg.is_completed ? "completed" : "running",
+              }
+            : latestTurn?.remote_message_id
+              ? {
+                  uuid: latestTurn.remote_message_id,
+                  timestamp: latestTurn.updated_at,
+                  turn_status: latestTurn.status,
+                }
+              : null,
+          last_activity_at: lastActivity,
+          runtime: busy ? "busy" : runtimeError ? "unknown" : "idle",
+          held: false,
+          runtime_error: runtimeError,
+          runtime_note:
+            "WorkBuddy 本地助理为单一共享会话，经已打通的飞书远程通道（单聊）接入",
+          status_context: {
+            runtime_source: "workbuddy_remote_channel",
+            turn_status_source: "persisted_history",
+            turn_status_scope: "historical",
+            note: "WorkBuddy 本地助理为单一共享会话，经飞书单聊通道读写",
+          },
+          observed_at: tsNow,
+          last_activity_age_seconds:
+            lastActivity != null
+              ? Math.max(0, Math.floor((tsNow - lastActivity) / 1000))
+              : null,
+          send_allowed: sendAllowed,
+          ...(sendReason ? { send_reason: sendReason } : {}),
+          check_error: null,
+          finished_turn:
+            lastAssistant && lastAssistant.is_completed
+              ? { result: "completed", external_ref: lastAssistant.message_id }
+              : latestTurn &&
+                  (latestTurn.status === "completed" || latestTurn.status === "failed")
+                ? {
+                    result: latestTurn.status,
+                    external_ref:
+                      latestTurn.reply_message_id ??
+                      latestTurn.remote_message_id ??
+                      latestTurn.message_id,
+                  }
+                : null,
+          last_reply: lastAssistant?.text || latestTurn?.reply || null,
+        };
+      }
+
+      const view = access.status();
+      const authReason = openApiAuthRejectionReason(view.state, view.message);
       if (authReason) {
         return {
           closed: false,
@@ -686,11 +946,20 @@ export function createWorkBuddyAdapter(
         };
       }
       try {
-        const res = baseline?.uuid
-          ? await access.client.listMessages({ message_id: baseline.uuid })
-          : await access.client.listMessages({ limit: 20, offset: 0 });
+        const messages =
+          access.mode() === "remote-channel"
+            ? await access.channel().listMessages({
+                afterMessageId: baseline?.uuid ?? null,
+                afterTimestampMs: baseline?.timestamp ?? null,
+                limit: 20,
+              })
+            : (
+                await (baseline?.uuid
+                  ? access.client.listMessages({ message_id: baseline.uuid })
+                  : access.client.listMessages({ limit: 20, offset: 0 }))
+              ).messages;
         const tsNow = now();
-        const events = res.messages.map((m) => toIncrementalEvent(m, tsNow));
+        const events = messages.map((m) => toIncrementalEvent(m, tsNow));
         const nextCursor = events.at(-1)?.cursor ?? baseline ?? null;
         return {
           title: WORKBUDDY_LOCAL_SESSION_TITLE,
@@ -709,12 +978,15 @@ export function createWorkBuddyAdapter(
       }
     },
 
-    async probeReceive(sessionId): Promise<ReceiveProbeResult> {
+    async probeReceive(sessionId, probeOpts): Promise<ReceiveProbeResult> {
       const checkedAt = now();
       if (!isValidWorkBuddySessionId(sessionId)) {
         return {
           status: "unready",
-          method: "workbuddy_openapi_online",
+          method:
+            access.mode() === "remote-channel"
+              ? "workbuddy_remote_channel"
+              : "workbuddy_openapi_online",
           reason: `WorkBuddy 本地助理仅支持单一共享会话（${WORKBUDDY_LOCAL_SESSION_ID}）`,
           checked_at: checkedAt,
         };
@@ -735,8 +1007,29 @@ export function createWorkBuddyAdapter(
           checked_at: checkedAt,
         };
       }
+
+      if (access.mode() === "remote-channel") {
+        const discovery = await access.channel().discover({
+          fresh: probeOpts?.fresh === true,
+        });
+        if (discovery.ready) {
+          return {
+            status: "ready",
+            method: "workbuddy_remote_channel",
+            checked_at: checkedAt,
+          };
+        }
+        return {
+          status: "unready",
+          method: "workbuddy_remote_channel",
+          reason: discovery.message,
+          hint: "请前往「Conch 海螺 → 配置 → WorkBuddy」检查远程通道状态并点击「重新检测」",
+          checked_at: checkedAt,
+        };
+      }
+
       const view = access.status();
-      const authReason = authRejectionReason(view.state, view.message);
+      const authReason = openApiAuthRejectionReason(view.state, view.message);
       if (authReason) {
         return {
           status: "unready",
@@ -857,16 +1150,23 @@ export function createWorkBuddyAdapter(
         };
       }
 
-      // 若已有远端 message_id 且尚未终态（含超时/重启后的只读核对），主动执行一次只读增量查询。
       const remoteId = localTurn?.remote_message_id ?? message.external_ref;
+      const turnMode: WorkBuddyMode = localTurn?.mode ?? access.mode();
       if (remoteId) {
         try {
-          const res = await access.client.listMessages({ message_id: remoteId });
-          const summary = summarizeAssistantMessages(res.messages);
+          const messages = await fetchReplyMessages({
+            mode: turnMode,
+            remoteMessageId: remoteId,
+            createdAt: localTurn?.created_at ?? message.created_at,
+            chatId: localTurn?.chat_id ?? null,
+          });
+          const summary = summarizeAssistantMessages(messages);
           if (summary.completed) {
             const saved = turns.upsert({
               message_id: message.message_id,
               remote_message_id: remoteId,
+              mode: turnMode,
+              chat_id: localTurn?.chat_id ?? null,
               status: "completed",
               reply: summary.reply ? summary.reply.slice(0, MAX_STORED_REPLY) : null,
               thinking: summary.thinking
@@ -938,7 +1238,7 @@ export function createWorkBuddyAdapter(
     async runPrompt() {
       return {
         status: "rejected",
-        reason: "WorkBuddy 开放平台本地助理 API 不支持 runPrompt 一次性命令行任务",
+        reason: "WorkBuddy 接入不支持 runPrompt 一次性命令行任务",
       };
     },
 

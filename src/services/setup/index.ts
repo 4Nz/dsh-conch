@@ -25,6 +25,7 @@ import {
   type DoubaoModeConfig,
   type DoubaoModePatch,
 } from "../../adapters/doubao/config.js";
+import { parseWorkBuddyMode } from "../../providers/workbuddy/index.js";
 import { INSTRUCTIONS } from "../../channel/server.js";
 import { PLUGIN_VERSION } from "../../version.js";
 import { createNpmCodexInstaller } from "../codex-cli-setup.js";
@@ -349,7 +350,11 @@ export function createSetupService({
     };
   }
 
-  function workbuddyAuthItem(view: { state: string; message: string }): SetupItem {
+  function workbuddyAuthItem(view: {
+    mode?: string;
+    state: string;
+    message: string;
+  }): SetupItem {
     if (view.state === "authorized") {
       return { key: "workbuddy_auth", status: "ok", message: view.message };
     }
@@ -362,7 +367,11 @@ export function createSetupService({
     return {
       key: "workbuddy_auth",
       status: "missing",
-      message: view.message || "尚未完成 WorkBuddy 开放平台 OAuth 2.1 授权；请前往「Conch 海螺 → 配置 → WorkBuddy」配置并授权",
+      message:
+        view.message ||
+        (view.mode === "remote-channel"
+          ? "WorkBuddy 远程通道尚未就绪；请前往「Conch 海螺 → 配置 → WorkBuddy」重新检测"
+          : "尚未完成 WorkBuddy 开放平台 OAuth 2.1 授权；请前往「Conch 海螺 → 配置 → WorkBuddy」配置并授权"),
     };
   }
 
@@ -395,7 +404,10 @@ export function createSetupService({
       selected.includes("workbuddy-notify") &&
       workbuddyAccess
     ) {
-      const wb = workbuddyAccess.status();
+      const wb =
+        workbuddyAccess.mode() === "remote-channel"
+          ? await workbuddyAccess.discoverRemote(false)
+          : workbuddyAccess.status();
       report.workbuddy_auth = wb;
       if (!report.items.some((i) => i.key === "workbuddy_auth")) {
         report.items.push(workbuddyAuthItem(wb));
@@ -435,7 +447,9 @@ export function createSetupService({
       report.workbuddy_auth.state !== "authorized"
     ) {
       steps.push(
-        "使用 workbuddy-notify 需要先完成 WorkBuddy 开放平台 OAuth 2.1 授权并保持 PC 本地助理在线：请切换到左侧「WorkBuddy」页签填写应用凭据并完成授权",
+        report.workbuddy_auth.mode === "remote-channel"
+          ? "使用 workbuddy-notify（远程通道模式）需先在 WorkBuddy 桌面端接通飞书远程通道并登录本机 lark-cli：请切换到左侧「WorkBuddy」页签点击「重新检测」"
+          : "使用 workbuddy-notify（开放平台模式）需要先完成 OAuth 2.1 授权并保持 PC 本地助理在线：请切换到左侧「WorkBuddy」页签填写应用凭据并完成授权",
       );
     }
     if (report.items.some((i) => i.key === "shell" && i.status === "ok")) {
@@ -574,15 +588,21 @@ export function createSetupService({
     };
   }
 
-  function buildWorkBuddyOverview(
+  async function buildWorkBuddyOverview(
     agents: SetupAgentOverview[],
-  ): SetupWorkBuddyOverview | undefined {
+    refresh = false,
+  ): Promise<SetupWorkBuddyOverview | undefined> {
     if (!workbuddyAccess) return undefined;
-    const view = workbuddyAccess.status();
+    const view =
+      workbuddyAccess.mode() === "remote-channel"
+        ? await workbuddyAccess.discoverRemote(refresh)
+        : workbuddyAccess.status();
     const installedOn = agents
       .filter((a) => a.installed_optional_skills.includes("workbuddy-notify"))
       .map((a) => a.agent);
     return {
+      mode: view.mode,
+      channel: view.mode === "remote-channel" ? (view.remote?.channel ?? "feishu") : null,
       configured: view.state === "authorized",
       state: view.state,
       message: view.message,
@@ -643,9 +663,10 @@ export function createSetupService({
   async function composeOverview(
     agents: SetupAgentOverview[],
     state: SetupVersionState,
+    refreshWorkBuddy = false,
   ): Promise<SetupOverview> {
     const doubao = await buildDoubaoOverview(agents);
-    const workbuddy = buildWorkBuddyOverview(agents);
+    const workbuddy = await buildWorkBuddyOverview(agents, refreshWorkBuddy);
     const detectedAgents = buildDetectedAgents(agents, doubao, workbuddy);
     const configuredAgents = agents.filter((a) => a.configured);
     const firstTime =
@@ -693,7 +714,7 @@ export function createSetupService({
   ): Promise<SetupReport> {
     if (agent === "workbuddy") {
       throw new TypeError(
-        "WorkBuddy 通过开放平台本地助理 API（OAuth 2.1）接入，无需本机 CLI 安装；请在「Conch 海螺 → 配置 → WorkBuddy」配置应用凭据并完成授权",
+        "WorkBuddy 无需安装本机 CLI；请在「Conch 海螺 → 配置 → WorkBuddy」选择远程通道自动发现或手动输入开放平台配置",
       );
     }
     if (agent === "doubao") {
@@ -731,7 +752,7 @@ export function createSetupService({
   ): Promise<SetupReport> {
     if (agent === "workbuddy") {
       throw new TypeError(
-        "WorkBuddy 通过开放平台本地助理 API（OAuth 2.1）接入，无需本机 CLI 安装；请在「Conch 海螺 → 配置 → WorkBuddy」配置应用凭据并完成授权",
+        "WorkBuddy 无需安装本机 CLI；请在「Conch 海螺 → 配置 → WorkBuddy」选择远程通道自动发现或手动输入开放平台配置",
       );
     }
     if (agent === "doubao") {
@@ -804,7 +825,7 @@ export function createSetupService({
     return { report: after, updated };
   }
 
-  async function inspectOverview(): Promise<SetupOverview> {
+  async function inspectOverview(refresh = false): Promise<SetupOverview> {
     const state = common.readState();
     const agents: SetupAgentOverview[] = [];
     for (const agent of ALL_AGENTS) {
@@ -814,7 +835,7 @@ export function createSetupService({
         toAgentOverview(report, startupUpdatedByAgent.get(agent) ?? []),
       );
     }
-    const overview = await composeOverview(agents, state);
+    const overview = await composeOverview(agents, state, refresh);
     cachedOverview = overview;
     return overview;
   }
@@ -930,6 +951,18 @@ export function createSetupService({
     if (agent === "doubao") return;
     if (agent === "workbuddy") {
       if (!workbuddyAccess) return;
+      if (workbuddyAccess.mode() === "remote-channel") {
+        let view = await workbuddyAccess.discoverRemote(false);
+        if (view.state !== "authorized") {
+          view = await workbuddyAccess.discoverRemote(true);
+        }
+        if (view.state !== "authorized") {
+          throw new TypeError(
+            `WorkBuddy 远程通道未就绪，请先在「Conch 海螺 → 配置 → WorkBuddy」检查状态并重新检测：${view.message}`,
+          );
+        }
+        return;
+      }
       const view = workbuddyAccess.status();
       if (["unconfigured", "unauthorized", "authorizing", "expired"].includes(view.state)) {
         throw new TypeError(
@@ -986,7 +1019,7 @@ export function createSetupService({
     async overview(options?: { refresh?: boolean }) {
       if (!options?.refresh && cachedOverview) return cachedOverview;
       if (!options?.refresh && startupSyncPromise) return startupSyncPromise;
-      return inspectOverview();
+      return inspectOverview(options?.refresh === true);
     },
     syncOnStartup,
     syncConfigured,
@@ -1020,7 +1053,32 @@ export function createSetupService({
       if (!workbuddyAccess) {
         throw new Error("WorkBuddy 接入服务未就绪");
       }
-      if (action === "status") return workbuddyAccess.status();
+      if (action === "status") {
+        const current = workbuddyAccess.status();
+        if (current.mode === "remote-channel" && !current.remote) {
+          return await workbuddyAccess.discoverRemote(false);
+        }
+        return current;
+      }
+      if (action === "set_mode") {
+        const nextMode = parseWorkBuddyMode(payload.mode);
+        let view = workbuddyAccess.setMode(nextMode);
+        if (nextMode === "remote-channel" && !view.remote) {
+          view = await workbuddyAccess.discoverRemote(false);
+        }
+        cachedOverview = null;
+        return view;
+      }
+      if (action === "discover") {
+        const view = await workbuddyAccess.discoverRemote(true);
+        cachedOverview = null;
+        return view;
+      }
+      if (action === "test_connection") {
+        const view = await workbuddyAccess.testConnection();
+        cachedOverview = null;
+        return view;
+      }
       if (action === "save_config") {
         const view = workbuddyAccess.saveConfig({
           client_id: typeof payload.client_id === "string" ? payload.client_id : "",

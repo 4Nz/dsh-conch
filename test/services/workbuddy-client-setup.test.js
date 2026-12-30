@@ -58,11 +58,12 @@ function clientHarness(rpc) {
   return { nodes, render, flush };
 }
 
-test("Conch 海螺 → 配置 → WorkBuddy 页签：应用凭据表单、OAuth 授权流、连通性检测、断开授权与技能分发", async () => {
+test("Conch 海螺 → 配置 → WorkBuddy 双模式：默认零手填远程通道 + 连通测试 + 切换开放平台 API 凭据与 OAuth 授权", async () => {
   const calls = [];
   let wbState = {
-    state: "unconfigured",
-    message: "尚未配置 WorkBuddy 开放平台应用凭据",
+    mode: "remote-channel",
+    state: "authorized",
+    message: "已自动接通飞书远程通道（助理：藿藿 · 单聊就绪）",
     config: {
       configured: false,
       client_id: "",
@@ -74,10 +75,40 @@ test("Conch 海螺 → 配置 → WorkBuddy 页签：应用凭据表单、OAuth 
     open_id: null,
     expires_at: null,
     has_refresh_token: false,
-    online: null,
+    online: true,
     authorize_url: null,
     callback_listening: false,
-    checked_at: null,
+    checked_at: Date.now(),
+    remote: {
+      channel: "feishu",
+      channel_label: "飞书",
+      ready: true,
+      state: "ready",
+      message: "已自动接通飞书远程通道（助理：藿藿 · 单聊就绪）",
+      workbuddy_channel: {
+        found: true,
+        enabled: true,
+        connection_mode: "webhook",
+        app_id: "cli_a944dd677eb89cca",
+      },
+      cli_tool: {
+        name: "lark-cli",
+        installed: true,
+        command: "/opt/homebrew/bin/lark-cli",
+        logged_in: true,
+        token_status: "valid",
+        app_id: "cli_a944dd677eb89cca",
+        user_name: "JoDva",
+        login_command: "lark-cli auth login",
+      },
+      target: {
+        bot_name: "藿藿",
+        bot_open_id: "ou_bot_1",
+        chat_id: "oc_dm_feishu_ui",
+      },
+      checked_at: Date.now(),
+    },
+    last_test: null,
   };
   const installedSkills = { claude: [], codex: [] };
 
@@ -96,6 +127,8 @@ test("Conch 海螺 → 配置 → WorkBuddy 页签：应用凭据表单、OAuth 
       { agent: "codex", configured: true, detected: true, overall: "ok", version: "0.99.0", installed_optional_skills: installedSkills.codex, outdated: [], missing: [], conflict: [], updated_items: [], next_steps: [] },
     ],
     workbuddy: {
+      mode: wbState.mode,
+      channel: wbState.mode === "remote-channel" ? "feishu" : null,
       configured: wbState.state === "authorized",
       state: wbState.state,
       message: wbState.message,
@@ -118,6 +151,33 @@ test("Conch 海螺 → 配置 → WorkBuddy 页签：应用凭据表单、OAuth 
       if (endpoint === "setup_overview") return { ok: true, value: makeOverview() };
       if (endpoint === "setup_workbuddy") {
         if (args.action === "status") return { ok: true, value: wbState };
+        if (args.action === "discover") {
+          return { ok: true, value: wbState };
+        }
+        if (args.action === "test_connection") {
+          wbState = {
+            ...wbState,
+            last_test: {
+              ok: true,
+              mode: "remote-channel",
+              channel: "feishu",
+              duration_ms: 1200,
+              reply_preview: "WB_OK_123456",
+              message: "飞书远程通道连通正常（耗时 1.2 秒）",
+              checked_at: Date.now(),
+            },
+          };
+          return { ok: true, value: wbState };
+        }
+        if (args.action === "set_mode") {
+          wbState = {
+            ...wbState,
+            mode: args.mode,
+            state: args.mode === "openapi" ? (wbState.config.configured ? "unauthorized" : "unconfigured") : "authorized",
+            message: args.mode === "openapi" ? "尚未配置 WorkBuddy 开放平台应用凭据" : wbState.remote.message,
+          };
+          return { ok: true, value: wbState };
+        }
         if (args.action === "save_config") {
           wbState = {
             ...wbState,
@@ -207,13 +267,38 @@ test("Conch 海螺 → 配置 → WorkBuddy 页签：应用凭据表单、OAuth 
   wbTab.props.onClick();
   tree = ui.render(); await ui.flush(); tree = ui.render();
 
+  const buttonByText = (text) => ui.nodes(tree).find((n) => n.type === "button" && n.children.includes(text));
+  const inputByLabel = (label) => ui.nodes(tree).find((n) => n.type === "input" && n.props?.["aria-label"] === label);
+
+  // 1) 默认处于「复用已打通的远程通道」：零手填表单，显示自动检测状态与「重新检测」「连通测试」按钮。
+  assert.ok(ui.nodes(tree).find((n) => n.props?.["data-dsh-part"] === "workbuddy-mode-switch"));
+  assert.ok(ui.nodes(tree).find((n) => n.props?.["data-dsh-part"] === "workbuddy-remote-status"));
+  assert.equal(ui.nodes(tree).find((n) => n.props?.["data-dsh-part"] === "workbuddy-config-form"), undefined);
+  assert.equal(ui.nodes(tree).filter((n) => n.type === "input").length, 0);
+  assert.ok(buttonByText("重新检测"));
+  assert.ok(buttonByText("连通测试"));
+
+  buttonByText("重新检测").props.onClick();
+  await ui.flush(); tree = ui.render(); await ui.flush(); tree = ui.render();
+  assert.ok(calls.some((c) => c.endpoint === "setup_workbuddy" && c.args?.action === "discover"));
+
+  buttonByText("连通测试").props.onClick();
+  await ui.flush(); tree = ui.render(); await ui.flush(); tree = ui.render();
+  assert.ok(calls.some((c) => c.endpoint === "setup_workbuddy" && c.args?.action === "test_connection"));
+  assert.ok(ui.nodes(tree).find((n) => n.props?.["data-dsh-part"] === "workbuddy-last-test"));
+
+  // 2) 切换到「手动输入配置（开放平台 API）」模式，测试凭据保存、OAuth 授权、检测与断开。
+  const openApiOption = ui.nodes(tree).find(
+    (n) => n.props?.["data-dsh-part"] === "workbuddy-mode-option" && n.props?.["data-workbuddy-mode"] === "openapi",
+  );
+  assert.ok(openApiOption);
+  openApiOption.props.onClick();
+  await ui.flush(); tree = ui.render(); await ui.flush(); tree = ui.render();
+  assert.ok(calls.some((c) => c.endpoint === "setup_workbuddy" && c.args?.action === "set_mode" && c.args?.mode === "openapi"));
+
   assert.ok(ui.nodes(tree).find((n) => n.props?.["data-dsh-part"] === "workbuddy-config-form"));
   assert.ok(ui.nodes(tree).find((n) => n.props?.["data-dsh-part"] === "workbuddy-auth-card"));
   assert.ok(ui.nodes(tree).find((n) => n.props?.["data-dsh-part"] === "workbuddy-distribution"));
-
-  // 填写并保存开放平台凭据
-  const inputByLabel = (label) => ui.nodes(tree).find((n) => n.type === "input" && n.props?.["aria-label"] === label);
-  const buttonByText = (text) => ui.nodes(tree).find((n) => n.type === "button" && n.children.includes(text));
 
   inputByLabel("WorkBuddy Client ID").props.onChange({ target: { value: "wb_ui_app" } });
   inputByLabel("WorkBuddy Client Secret").props.onChange({ target: { value: "sk_ui_never_echo" } });
@@ -222,11 +307,9 @@ test("Conch 海螺 → 配置 → WorkBuddy 页签：应用凭据表单、OAuth 
   await ui.flush(); tree = ui.render(); await ui.flush(); tree = ui.render();
 
   assert.ok(calls.some((c) => c.endpoint === "setup_workbuddy" && c.args?.action === "save_config" && c.args?.client_id === "wb_ui_app"));
-  // 保存后密码框自动清空，界面绝不回显明文 secret
   assert.equal(inputByLabel("WorkBuddy Client Secret").props.value, "");
   assert.equal(JSON.stringify(tree).includes("sk_ui_never_echo"), false);
 
-  // 发起 OAuth 授权 -> 展示授权链接与手动回调兜底 -> 完成授权
   buttonByText("发起 OAuth 授权").props.onClick();
   await ui.flush(); tree = ui.render();
   assert.ok(ui.nodes(tree).find((n) => n.props?.["data-dsh-part"] === "workbuddy-authorize-url"));
@@ -240,7 +323,6 @@ test("Conch 海螺 → 配置 → WorkBuddy 页签：应用凭据表单、OAuth 
   await ui.flush(); tree = ui.render(); await ui.flush(); tree = ui.render();
   assert.ok(calls.some((c) => c.endpoint === "setup_workbuddy" && c.args?.action === "auth_complete"));
 
-  // 检测连通性
   buttonByText("检测连通性").props.onClick();
   await ui.flush(); tree = ui.render(); await ui.flush(); tree = ui.render();
   assert.ok(calls.some((c) => c.endpoint === "setup_workbuddy" && c.args?.action === "check"));
@@ -253,7 +335,6 @@ test("Conch 海螺 → 配置 → WorkBuddy 页签：应用凭据表单、OAuth 
   await ui.flush(); tree = ui.render(); await ui.flush(); tree = ui.render();
   assert.ok(calls.some((c) => c.endpoint === "setup_install" && c.args?.agent === "claude" && c.args?.optional_skills?.includes("workbuddy-notify")));
 
-  // 断开授权
   buttonByText("断开授权").props.onClick();
   await ui.flush(); tree = ui.render(); await ui.flush(); tree = ui.render();
   assert.ok(calls.some((c) => c.endpoint === "setup_workbuddy" && c.args?.action === "disconnect"));

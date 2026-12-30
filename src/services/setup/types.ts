@@ -22,11 +22,16 @@ import type { AgyBridgeService } from "../agy-bridge.js";
 import type {
   WorkBuddyAccessService,
   WorkBuddyAccessState,
+  WorkBuddyChannelKind,
+  WorkBuddyMode,
   WorkBuddyStatusView,
 } from "../../providers/workbuddy/index.js";
 
 export type WorkBuddySetupAction =
   | "status"
+  | "set_mode"
+  | "discover"
+  | "test_connection"
   | "save_config"
   | "reset_config"
   | "auth_start"
@@ -137,6 +142,8 @@ export interface SetupDoubaoOverview {
 }
 
 export interface SetupWorkBuddyOverview {
+  mode: WorkBuddyMode;
+  channel?: WorkBuddyChannelKind | null;
   configured: boolean;
   state: WorkBuddyAccessState;
   message: string;

@@ -25,6 +25,8 @@ export type WorkBuddyTurnStatus =
 export interface WorkBuddyTurnRecord {
   message_id: string;
   remote_message_id: string | null;
+  mode?: "remote-channel" | "openapi";
+  chat_id?: string | null;
   status: WorkBuddyTurnStatus;
   reply: string | null;
   thinking: string | null;
@@ -67,6 +69,10 @@ export function createWorkBuddyTurnStore(
           message_id: item.message_id,
           remote_message_id:
             typeof item.remote_message_id === "string" ? item.remote_message_id : null,
+          ...(item.mode === "remote-channel" || item.mode === "openapi"
+            ? { mode: item.mode }
+            : {}),
+          ...(typeof item.chat_id === "string" ? { chat_id: item.chat_id } : {}),
           status: ["running", "observed", "completed", "failed", "unknown"].includes(item.status)
             ? item.status
             : "unknown",

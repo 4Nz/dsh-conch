@@ -20,6 +20,7 @@ async function setupAuthorizedWorkBuddy(t, serverOptions = {}, adapterOptions = 
     ...serverOptions,
   });
   const access = createWorkBuddyAccess({ directory: dir });
+  access.setMode("openapi");
   access.saveConfig({
     client_id: "wb_adapter_client",
     client_secret: "wb_adapter_secret",
@@ -252,4 +253,147 @@ test("WorkBuddy Adapter：本地助理离线拒绝发送；POST 服务端异常�
   });
   assert.equal(unknownSend.status, "unknown");
   assert.match(unknownSend.error, /请勿自动重发/);
+});
+
+test("WorkBuddy Adapter（remote-channel 飞书模式）：单飞锁、卡片轮询完成、超时 unknown 不重发", async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), "wb-adapter-remote-"));
+  let sendCount = 0;
+  let pollCount = 0;
+  let replyReadyAtPoll = 2;
+  let failSend = false;
+
+  const feishuChannel = {
+    kind: "feishu",
+    label: "飞书",
+    async discover() {
+      return {
+        channel: "feishu",
+        channel_label: "飞书",
+        ready: true,
+        state: "ready",
+        message: "已自动接通飞书远程通道（助理：藿藿 · 单聊就绪）",
+        workbuddy_channel: {
+          found: true,
+          enabled: true,
+          connection_mode: "webhook",
+          app_id: "cli_a944dd677eb89cca",
+        },
+        cli_tool: {
+          name: "lark-cli",
+          installed: true,
+          command: "/opt/homebrew/bin/lark-cli",
+          logged_in: true,
+          token_status: "valid",
+          app_id: "cli_a944dd677eb89cca",
+          user_name: "Owner",
+          login_command: "lark-cli auth login",
+        },
+        target: {
+          bot_name: "藿藿",
+          bot_open_id: "ou_bot_1",
+          chat_id: "oc_dm_feishu_1",
+        },
+        checked_at: Date.now(),
+      };
+    },
+    async sendMessage() {
+      sendCount++;
+      if (failSend) {
+        throw new Error("lark-cli timeout");
+      }
+      return {
+        message_id: `om_user_${sendCount}`,
+        chat_id: "oc_dm_feishu_1",
+        created_at_ms: Date.now(),
+      };
+    },
+    async listMessages() {
+      pollCount++;
+      if (pollCount < replyReadyAtPoll) return [];
+      return [
+        {
+          message_id: `om_bot_${pollCount}`,
+          role: "assistant",
+          content: [{ type: "text", text: "飞书远程通道卡片回复完成" }],
+          text: "飞书远程通道卡片回复完成",
+          thinking: null,
+          msg_type: "interactive",
+          created_at: new Date().toISOString(),
+          created_at_ms: Date.now(),
+          attachments: [],
+          metadata: { channel: "feishu", chat_id: "oc_dm_feishu_1" },
+          is_permission_request: false,
+          is_completed: true,
+        },
+      ];
+    },
+    async testConnection() {
+      return {
+        ok: true,
+        mode: "remote-channel",
+        channel: "feishu",
+        duration_ms: 25,
+        reply_preview: "WB_OK",
+        message: "飞书远程通道连通正常",
+        checked_at: Date.now(),
+      };
+    },
+  };
+
+  const access = createWorkBuddyAccess({
+    directory: dir,
+    feishuChannel,
+  });
+  const adapter = createWorkBuddyAdapter({
+    access,
+    turnsFile: join(dir, "turns.json"),
+    pollBackoffsMs: [15, 25],
+    pollTimeoutMs: 400,
+  });
+  t.after(async () => {
+    await adapter.dispose?.();
+    access.dispose();
+    rmSync(dir, { recursive: true, force: true });
+  });
+
+  const probe = await adapter.probeReceive(WORKBUDDY_LOCAL_SESSION_ID);
+  assert.equal(probe.status, "ready");
+  assert.equal(probe.method, "workbuddy_remote_channel");
+
+  const first = await adapter.sendMessage(WORKBUDDY_LOCAL_SESSION_ID, "发到飞书单聊", {
+    messageId: "msg-rc-1",
+  });
+  assert.equal(first.status, "sent");
+
+  // 单飞锁在途拦截
+  const blocked = await adapter.sendMessage(WORKBUDDY_LOCAL_SESSION_ID, "并发第二条", {
+    messageId: "msg-rc-2",
+  });
+  assert.equal(blocked.status, "rejected");
+  assert.equal(sendCount, 1);
+
+  let prog;
+  for (let i = 0; i < 30; i++) {
+    prog = await adapter.messageProgress(WORKBUDDY_LOCAL_SESSION_ID, {
+      message_id: "msg-rc-1",
+      content: "发到飞书单聊",
+      external_ref: first.external_ref,
+      created_at: Date.now(),
+    });
+    if (prog.status === "completed") break;
+    await new Promise((r) => setTimeout(r, 15));
+  }
+  assert.equal(prog.status, "completed");
+  assert.equal(prog.reply, "飞书远程通道卡片回复完成");
+
+  const snap = await adapter.snapshot(WORKBUDDY_LOCAL_SESSION_ID);
+  assert.equal(snap.status_context.runtime_source, "workbuddy_remote_channel");
+
+  // 发送异常收敛为 unknown，绝不自动重发
+  failSend = true;
+  const unk = await adapter.sendMessage(WORKBUDDY_LOCAL_SESSION_ID, "触发超时", {
+    messageId: "msg-rc-unk",
+  });
+  assert.equal(unk.status, "unknown");
+  assert.match(unk.error, /请勿自动重发/);
 });

@@ -111,6 +111,7 @@ test("WorkBuddy OAuth 2.1：PKCE S256、本机回环回调自动换 token、stat
     redirectUri,
   });
   const access = createWorkBuddyAccess({ directory: dir });
+  access.setMode("openapi");
   t.after(async () => {
     access.dispose();
     await mock.close();
@@ -183,6 +184,7 @@ test("WorkBuddy OpenAPI 客户端：在线状态、自动 refresh_token、401 �
     refreshSkewMs: 60_000,
     rateLimitBackoffsMs: [10, 20],
   });
+  access.setMode("openapi");
   t.after(async () => {
     access.dispose();
     await mock.close();
