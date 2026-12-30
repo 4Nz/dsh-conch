@@ -1,3 +1,4 @@
+import { createRelayProgressMonitor } from "../../lib/services/relay/progress-monitor.js";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, utimesSync, writeFileSync } from "node:fs";
@@ -5,7 +6,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { openRelayStore } from "../../lib/storage/index.js";
 import { startHistoryCleanup } from "../../lib/services/cleanup.js";
-import { listRelayRecords, refreshDesktopJobs, clearDesktopRefreshThrottle } from "../../lib/services/relay/relay-records.js";
+import { listRelayRecords } from "../../lib/services/relay/relay-records.js";
 import {
   CLI_JOB_STALE_MS,
   DESKTOP_JOB_STALE_MS,
@@ -136,7 +137,6 @@ test("清理保留异常状态、无更新时间和刚创建的后台任务", t 
 
 test("陈旧 Desktop/CLI running 任务展示为 unknown，并通过 Adapter 进度自动落盘终态", async t => {
   const { store, dataDir, add } = fixture(t);
-  clearDesktopRefreshThrottle();
   const baseNow = Date.UTC(2026, 11, 20, 12, 0, 0);
 
   // 1. 超过阈值的 Desktop running 与 CLI running 展示为 unknown，而非永久执行中
@@ -177,10 +177,10 @@ test("陈旧 Desktop/CLI running 任务展示为 unknown，并通过 Adapter 进
 
   // 2. 通过 Adapter messageProgress 自动刷新终态并回写 state.json（不依赖外部调用 --status）
   const probed = [];
-  const updated = await refreshDesktopJobs({
+  const monitor = createRelayProgressMonitor({
     dataDir,
     store,
-    now: baseNow,
+    now: () => baseNow,
     adapters: {
       has: agent => agent === "codex",
       get: () => ({
@@ -194,7 +194,8 @@ test("陈旧 Desktop/CLI running 任务展示为 unknown，并通过 Adapter 进
       }),
     },
   });
-  assert.equal(updated, 1);
+  await monitor.tick();
+  await monitor.stop();
   assert.ok(probed.includes("sid-live"));
   const persisted = JSON.parse(readFileSync(join(liveDesktop, "state.json"), "utf8"));
   assert.equal(persisted.status, "completed");

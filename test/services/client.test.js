@@ -848,12 +848,12 @@ test("接力分页按页替换，跳页、刷新、筛选与更改每页条数�
     calls.push(args);
     if (fail) return { ok: false, error: { message: "加载记录失败" } };
     const count = args.filter === "warn" ? 2 : total;
-    const start = args.cursor?.updated_at ?? 0;
+    const start = args.cursor?.created_at ?? 0;
     const following = [];
-    for (let i = start + args.limit; i < count; i += args.limit) following.push({ key: "k" + i, updated_at: i });
+    for (let i = start + args.limit; i < count; i += args.limit) following.push({ key: "k" + i, created_at: i });
     const items = Array.from({ length: Math.min(args.limit, count - start) }, (_, i) => ({
       id: "message-" + (start + i), kind: "message", source_agent: "dsh", target_agent: "codex",
-      summary: "接力任务 " + (start + i + 1), updated_at: 5000 - start - i,
+      summary: "接力任务 " + (start + i + 1), created_at: 5000 - start - i, updated_at: 9000 + i,
       status: args.filter === "warn" ? "failed" : "sent",
     }));
     return { ok: true, value: {
@@ -1498,7 +1498,8 @@ test('Grok 前置安装页：展示专属详情文案、未登录不误报安装
   ui.nodes(tree).find(n => n.props?.['data-dsh-part'] === 'panel-tab' && n.props['data-tab'] === 'relay').props.onClick();
   tree = ui.render(); await ui.flush(); tree = ui.render();
   assert.ok(allText().includes('Grok'));
-  assert.equal(allText().includes('来源未知'), false);
+  const grokRow = ui.nodes(tree).find(n => n.props?.['data-dsh-part'] === 'relay-row');
+  assert.equal(ui.nodes(grokRow).some(n => n.children.includes('来源未知')), false);
 
   // 切到配置页 -> Grok 标签
   ui.nodes(tree).find(n => n.props?.['data-dsh-part'] === 'panel-tab' && n.props['data-tab'] === 'setup').props.onClick();
@@ -1578,14 +1579,14 @@ test("接力分组进行中不显示 0/N 已回传，且轮询按运行态退避
   const parentText = ui.nodes(parentRow).flatMap(n => n.children.filter(c => typeof c === "string")).join("");
   assert.ok(parentText.includes("进行中"), `应显示进行中，实际: ${parentText}`);
   assert.equal(parentText.includes("已回传"), false, "无结果时不得显示 0/2 已回传");
-  assert.equal(ui.timerIntervals.at(-1), 5_000, "存在进行中任务时按 5 秒轮询");
+  assert.equal(ui.timerIntervals.at(-1), 15_000, "存在进行中任务时按 15 秒轮询");
 
   // 打开接力详情抽屉后不再新增后台轮询定时器
   const countBeforeDrawer = ui.timers.length;
   parentRow.props.onClick();
   tree = ui.render(); await ui.flush(); tree = ui.render();
   assert.equal(ui.timers.length, countBeforeDrawer, "打开详情抽屉时应暂停自动轮询");
-  // 关闭抽屉并切换到无进行中任务的列表，验证文案与 15 秒退避
+  // 关闭抽屉并切换到无进行中任务的列表，验证文案与 60 秒退避
   runningMode = false;
   ui.nodes(tree).find(n => n.type === "button" && n.children.includes("关闭")).props.onClick();
   tree = ui.render(); await ui.flush(); tree = ui.render();
@@ -1595,5 +1596,70 @@ test("接力分组进行中不显示 0/N 已回传，且轮询按运行态退避
   const sentText = ui.nodes(sentRow).flatMap(n => n.children.filter(c => typeof c === "string")).join("");
   assert.ok(sentText.includes("0/2 有结果"), `已送达但无结果应显示 0/2 有结果，实际: ${sentText}`);
   assert.equal(sentText.includes("已回传"), false);
-  assert.equal(ui.timerIntervals.at(-1), 15_000, "空闲无进行中任务时退避至 15 秒");
+  assert.equal(ui.timerIntervals.at(-1), 60_000, "空闲无进行中任务时退避至 60 秒");
+});
+
+
+test("订阅和接力支持独立 Agent 多选、取消和清除，并重置分页", async () => {
+  const calls = [];
+  const ui = clientHarness({ async call(_, method, args) {
+    calls.push({ method: method.split("/").at(-1), args });
+    if (method.endsWith("/list")) return { ok: true, value: { items: [], next_cursor: { id: "next", created_at: 100 } } };
+    if (method.endsWith("/relay_records")) return { ok: true, value: {
+      items: [], counts: { all: 0, running: 0, sent: 0, done: 0, warn: 0 }, next_cursor: null,
+    } };
+    return { ok: true, value: method.endsWith("/agents") ? [] : { items: [] } };
+  } });
+  let tree;
+  const settle = async () => { tree = ui.render(); await ui.flush(); tree = ui.render(); };
+  const click = async label => {
+    ui.nodes(tree).find(n => n.type === "button" && n.children.includes(label)).props.onClick();
+    await settle();
+  };
+  const last = method => calls.filter(c => c.method === method).at(-1).args;
+  await settle();
+  await click("下一页");
+  assert.ok(last("list").cursor);
+  await click("Claude");
+  await click("Codex");
+  assert.deepEqual(Array.from(last("list").agents), ["claude", "codex"]);
+  assert.equal(last("list").cursor, null);
+  await click("Claude");
+  assert.deepEqual(Array.from(last("list").agents), ["codex"]);
+  ui.nodes(tree).find(n => n.props["data-tab"] === "relay").props.onClick();
+  await settle();
+  await click("Antigravity");
+  await click("Codex");
+  assert.deepEqual(Array.from(last("relay_records").agents), ["agy", "codex"]);
+  assert.equal(last("relay_records").cursor, null);
+  await click("全部 Agent");
+  assert.deepEqual(Array.from(last("relay_records").agents), []);
+  ui.nodes(tree).find(n => n.props["data-tab"] === "subscriptions").props.onClick();
+  await settle();
+  assert.equal(ui.nodes(tree).find(n => n.type === "button" && n.children.includes("Codex")).props["aria-pressed"], true);
+  await click("清除筛选");
+  assert.deepEqual(Array.from(last("list").agents), []);
+});
+
+test("接力详情手动核对走独立接口，普通刷新仅读取列表", async () => {
+  const calls = [];
+  const ui = clientHarness({ async call(_, method, args) {
+    const endpoint = method.split("/").at(-1); calls.push({ endpoint, args });
+    if (endpoint === "relay_records") return { ok: true, value: { items: [{
+      id: "m-check", kind: "message", source_agent: "dsh", target_agent: "codex", summary: "核对任务",
+      status: "sent", execution_status: "unknown", check_stopped: "请手动核对", can_check_progress: true,
+      created_at: 100, updated_at: 100,
+    }], counts: { all: 1, running: 0, sent: 0, done: 0, warn: 1 }, next_cursor: null } };
+    return { ok: true, value: endpoint === "agents" ? [] : { items: [] } };
+  } });
+  let tree;
+  const settle = async () => { tree = ui.render(); await ui.flush(); tree = ui.render(); };
+  await settle();
+  ui.nodes(tree).find(n => n.props["data-tab"] === "relay").props.onClick(); await settle();
+  ui.nodes(tree).find(n => n.props["data-dsh-part"] === "relay-row").props.onClick(); await settle();
+  ui.nodes(tree).find(n => n.type === "button" && n.children.includes("只读刷新")).props.onClick(); await settle();
+  assert.equal(calls.filter(c => c.endpoint === "relay_check_progress").length, 0);
+  await ui.nodes(tree).find(n => n.type === "button" && n.children.includes("手动核对进度")).props.onClick(); await settle();
+  assert.equal(calls.filter(c => c.endpoint === "relay_check_progress").length, 1);
+  assert.equal(calls.find(c => c.endpoint === "relay_check_progress").args.id, "m-check");
 });

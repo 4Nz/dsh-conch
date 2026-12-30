@@ -101,3 +101,9 @@ export function isConflict(error: unknown): boolean {
     (error as { code: unknown }).code === "conflict"
   );
 }
+
+export function agentFilters<T extends string>(value: unknown, parse: (value: unknown) => T): T[] {
+  if (value === undefined) return [];
+  if (!Array.isArray(value) || value.length > 32) throw new TypeError("agents 必须为最多 32 项的数组");
+  return [...new Set(value.map(parse))];
+}

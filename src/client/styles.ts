@@ -1,4 +1,7 @@
 export const panelCss = `
+.ar .agent-filter { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 12px; align-items: center; }
+.ar .agent-filter .filter-pill { display: inline-flex; align-items: center; gap: 6px; }
+
 .ar{
   --base:var(--dsw-alias-bg-base,Canvas);
   --layer:var(--dsw-alias-bg-layer-1,light-dark(#fff,#202124));

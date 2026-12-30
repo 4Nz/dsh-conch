@@ -1,5 +1,10 @@
 export interface RelayRecord {
   id: string;
+  last_checked_at?: number | null;
+  next_check_at?: number | null;
+  check_stopped?: string | null;
+  check_note?: string | null;
+  can_check_progress?: boolean;
   trace_id?: string | null;
   trace_title?: string | null;
   parent_request_id?: string | null;
@@ -34,7 +39,7 @@ export interface RelayRecord {
 export const relayFilters = ["all", "running", "sent", "done", "warn"] as const;
 export type RelayFilterState = typeof relayFilters[number];
 export type RelayCounts = Record<RelayFilterState, number>;
-export interface RelayCursor { updated_at: number; key: string }
+export interface RelayCursor { created_at: number; key: string }
 export interface RelayPage {
   items: RelayRecord[];
   counts: RelayCounts;
@@ -47,7 +52,7 @@ export function classifyRelayStatus(status: string) {
   switch (status) {
     case "replied": return { bucket: "done", dot: "ok", label: "已回传" };
     case "completed": return { bucket: "done", dot: "ok", label: "已完成" };
-    case "acked": return { bucket: "done", dot: "ok", label: "已确认" };
+    case "acked": return { bucket: "sent", dot: "ok", label: "已确认" };
     case "sent":
     case "delivered": return { bucket: "sent", dot: "sent", label: "已送达" };
     case "running":
@@ -74,6 +79,7 @@ export function recordStatus(record: RelayRecord) {
   if (record.delivery_status === "failed" || record.delivery_status === "rejected")
     return classifyRelayStatus(record.delivery_status);
   if (!record.reply_status || status.bucket === "warn" && (record.execution_status ?? record.status) !== "unknown") return status;
+  if (record.check_stopped || record.execution_status && !["completed", "failed"].includes(record.execution_status)) return status;
   if (replySent(record.reply_status)) return classifyRelayStatus("replied");
   const reply = classifyRelayStatus(record.reply_status);
   return { ...reply, label: reply.bucket === "running" ? "回传中" :
@@ -84,11 +90,12 @@ export interface RelayGroup {
   key: string;
   roots: RelayRecord[];
   records: RelayRecord[];
+  created_at: number;
   updated_at: number;
 }
 
 export function compareGroups(a: RelayCursor, b: RelayCursor) {
-  return b.updated_at - a.updated_at || (a.key < b.key ? -1 : a.key > b.key ? 1 : 0);
+  return b.created_at - a.created_at || (a.key < b.key ? -1 : a.key > b.key ? 1 : 0);
 }
 
 // 只信任能唯一定位且上下游会话吻合的父请求。缺失、冲突、循环都保留独立行。
@@ -124,10 +131,12 @@ export function groupRelayRecords(items: RelayRecord[]): RelayGroup[] {
       : "single:" + root.id;
     let group = groups.get(key);
     if (!group) {
-      group = { key, roots: [], records: [], updated_at: item.updated_at };
+      group = { key, roots: [], records: [], created_at: root.created_at, updated_at: item.updated_at };
       groups.set(key, group);
     }
     if (root === item) group.roots.push(item);
+    // 以最早根任务的发起时间固定组位置，下游进展不改变排序。
+    group.created_at = Math.min(group.created_at, root.created_at);
     group.records.push(item);
     group.updated_at = Math.max(group.updated_at, item.updated_at);
   }

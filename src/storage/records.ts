@@ -70,6 +70,7 @@ export function list<T extends { id: string; created_at: number }>(
   table: string,
   options: PageOptions,
   filters: string[],
+  multiFilters: Record<string, string[]> = {},
 ): Page<T> {
   const { limit = 50, cursor = null, ...query } = options;
   integer(limit, "limit", 1);
@@ -81,6 +82,12 @@ export function list<T extends { id: string; created_at: number }>(
     text(value, key);
     where.push(`${key}=?`);
     params.push(text(value, key));
+  }
+  for (const [key, values] of Object.entries(multiFilters)) {
+    if (!filters.includes(key) || !Array.isArray(values)) throw new TypeError(`不支持筛选 ${key}`);
+    if (!values.length) continue;
+    where.push(`${key} IN (${values.map(() => "?").join(",")})`);
+    params.push(...values.map(value => text(value, key)));
   }
   if (cursor) {
     integer(cursor.created_at, "cursor.created_at");

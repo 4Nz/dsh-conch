@@ -34,13 +34,13 @@ export function createSubscriptions(db: DatabaseSync) {
   };
   return {
     get,
-    list: (options: SubscriptionFilter = {}) =>
+    list: ({ agents = [], ...options }: SubscriptionFilter = {}) =>
       list<Subscription>(db, table, options, [
         "owner",
         "agent",
         "type",
         "status",
-      ]),
+      ], { agent: agents }),
     create(input: SubscriptionInput) {
       if (input.status && input.status !== "active")
         throw new TypeError("新订阅必须 active");

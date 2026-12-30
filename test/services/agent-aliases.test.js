@@ -606,4 +606,28 @@ test("relay_records 保留多目标任务、下游父子关系与未匹配回传
   const exact = (await relay.call("relay_records", { ...options, limit: 3 })).value;
   assert.deepEqual(exact.following_cursors, []);
   assert.equal(exact.items.length, 5, "一个任务的所有分支只占一个分页名额");
+
+  const filtered = (await relay.call("relay_records", { agents: ["claude", "agy"], limit: 1 })).value;
+  assert.equal(filtered.counts.all, 2, "多个 Agent 取或，计数在分页前筛选");
+  const filteredNext = (await relay.call("relay_records", { agents: ["claude", "agy"], limit: 1, cursor: filtered.next_cursor })).value;
+  assert.equal(filteredNext.items.length, 3, "命中下游或一个根分支时保留完整任务树");
+  const sourceOnly = (await relay.call("relay_records", { agents: ["dsh"] })).value;
+  assert.equal(sourceOnly.counts.all, 4, "来源和目标均可命中 Agent 筛选，站内普通消息来源为 DSH");
+  const none = (await relay.call("relay_records", { agents: ["hermes"] })).value;
+  assert.equal(none.items.length, 0);
+  assert.equal(none.counts.all, 0);
+  assert.equal((await relay.call("relay_records", { agents: "codex" })).ok, false);
+
+  assert.equal(tree.created_at, 1000, "多根任务取最早发起时间");
+  assert.equal(indexed.next_cursor.created_at, 3000);
+  // 旧任务的新回传不能越过创建时间游标，也不能改变已生成的分页边界。
+  add("m-reply-new", "dsh", "dsh-a", marker("补充执行结果", {
+    agent: "codex", session_id: "codex-c", request_id: "r2:result", trace_id: "trace-tree",
+  }), 9000);
+  const refreshed = (await relay.call("relay_records", options)).value;
+  assert.deepEqual(refreshed.following_cursors, indexed.following_cursors);
+  assert.equal(refreshed.items[0].id, "m-s1");
+  const refreshedLast = await jump(indexed.following_cursors[1]);
+  assert.deepEqual(new Set(refreshedLast.items.map(item => item.request_id)), new Set(["r1", "r2", "r3"]));
+  assert.ok(groupRelayRecords(refreshedLast.items)[0].updated_at >= 9000, "实际进展仍更新详情时间");
 });

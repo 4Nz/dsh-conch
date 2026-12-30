@@ -1,14 +1,12 @@
 import {
   readBackgroundJobs,
   resolveJobStatus,
-  updateDesktopJobState,
-  type BackgroundJob,
 } from "../../background-jobs.js";
 import { relaySource } from "../../storage/relay-source.js";
 import { field, relayBody } from "../../relay-source.js";
 export { parseRelayMessageContent } from "../../relay-source.js";
 import type { RelayStore, Subscription } from "../../storage/index.js";
-import type { AdapterRegistry } from "../../adapters/registry.js";
+import { readProgressStates } from "./progress-state.js";
 
 import type { Page, PageOptions, Message } from "../../storage/index.js";
 import { compareGroups, replySent, type RelayPage, type RelayCursor, groupRelayRecords, relayCounts, matchesFilter, type RelayRecord, type RelayFilterState } from "../../relay-history.js";
@@ -16,113 +14,10 @@ import { externalMessageId } from "./validators.js";
 
 export type { RelayRecord } from "../../relay-history.js";
 
-const DESKTOP_REFRESH_COOLDOWN_MS = 15_000;
-const DESKTOP_REFRESH_BATCH_LIMIT = 5;
-const MAX_REFRESH_TRACKED = 500;
-const desktopRefreshSeen = new Map<string, number>();
-
-export function clearDesktopRefreshThrottle(): void {
-  desktopRefreshSeen.clear();
-}
-
 function clip(text: string | null | undefined, max = 360): string {
   if (!text) return "";
   const cleaned = text.replace(/\s+/g, " ").trim();
   return cleaned.length > max ? `${cleaned.slice(0, max - 1)}…` : cleaned;
-}
-
-export async function refreshDesktopJobs({
-  dataDir,
-  store,
-  adapters,
-  now = Date.now(),
-}: {
-  dataDir?: string;
-  store: RelayStore;
-  adapters?: Pick<AdapterRegistry, "has" | "get">;
-  now?: number;
-}): Promise<number> {
-  if (!dataDir || !adapters) return 0;
-  const jobs = readBackgroundJobs(dataDir);
-  const candidates: BackgroundJob[] = [];
-  for (const job of jobs) {
-    if (!job.readable || job.terminal) continue;
-    const isDesktop =
-      job.state.mode === "desktop" || job.state.visibility === "desktop";
-    if (!isDesktop) continue;
-    const rawStatus = field(job.state.status);
-    if (rawStatus !== "running" && rawStatus !== "starting") continue;
-    const lastChecked = desktopRefreshSeen.get(job.directory);
-    if (lastChecked !== undefined && now - lastChecked < DESKTOP_REFRESH_COOLDOWN_MS) {
-      continue;
-    }
-    candidates.push(job);
-  }
-  candidates.sort((a, b) => (b.activityAt ?? 0) - (a.activityAt ?? 0));
-  let updated = 0;
-  for (const job of candidates.slice(0, DESKTOP_REFRESH_BATCH_LIMIT)) {
-    desktopRefreshSeen.delete(job.directory);
-    desktopRefreshSeen.set(job.directory, now);
-    while (desktopRefreshSeen.size > MAX_REFRESH_TRACKED) {
-      const oldest = desktopRefreshSeen.keys().next().value;
-      if (oldest === undefined) break;
-      desktopRefreshSeen.delete(oldest);
-    }
-    const dbMessage = job.requestId
-      ? store.messages.get(externalMessageId(job.requestId))
-      : null;
-    const sessionId =
-      field(job.state.session_id) ??
-      (dbMessage && !dbMessage.external_session_id.startsWith("pending:")
-        ? dbMessage.external_session_id
-        : null);
-    if (dbMessage && (dbMessage.status === "failed" || dbMessage.status === "rejected")) {
-      if (
-        updateDesktopJobState(job, {
-          status: "failed",
-          session_id: sessionId,
-          error: dbMessage.error ?? "桌面任务投递失败",
-          now,
-        })
-      ) {
-        updated++;
-      }
-      continue;
-    }
-    if (!sessionId || !adapters.has(job.agent)) continue;
-    const adapter = adapters.get(job.agent);
-    if (!adapter?.messageProgress) continue;
-    try {
-      const createdAt =
-        dbMessage?.created_at ??
-        (typeof job.state.created_at === "number" && Number.isFinite(job.state.created_at)
-          ? job.state.created_at
-          : job.activityAt ?? now);
-      const progress = await adapter.messageProgress(sessionId, {
-        message_id: dbMessage?.id ?? job.requestId ?? job.name,
-        content: dbMessage?.content ?? field(job.state.title, 16000) ?? "",
-        external_ref: dbMessage?.external_ref ?? null,
-        created_at: createdAt,
-      });
-      if (progress.status === "completed" || progress.status === "failed") {
-        if (
-          updateDesktopJobState(job, {
-            status: progress.status,
-            session_id: sessionId,
-            result: progress.reply,
-            result_truncated: progress.truncated,
-            error: progress.status === "failed" ? (progress.note ?? null) : null,
-            now,
-          })
-        ) {
-          updated++;
-        }
-      }
-    } catch {
-      /* 只读刷新失败不影响列表返回，由陈旧判定兜底 */
-    }
-  }
-  return updated;
 }
 
 function launchRecords(dataDir: string, now: number): RelayRecord[] {
@@ -212,12 +107,13 @@ function attachReply(task: RelayRecord, status: string, at: number, summary: str
 }
 
 export function listRelayRecords({
-  store, dataDir, limit = 50, filter = "all", cursor, includePageCursors = false, now = Date.now(),
+  store, dataDir, limit = 50, filter = "all", cursor, agents = [], includePageCursors = false, now = Date.now(),
 }: {
   store: RelayStore;
   dataDir?: string;
   limit?: number;
   filter?: RelayFilterState;
+  agents?: string[];
   cursor?: RelayCursor;
   includePageCursors?: boolean;
   now?: number;
@@ -314,15 +210,35 @@ export function listRelayRecords({
     attachReply(task, reply.status === "acked" ? "sent" : reply.status, reply.updated_at, reply.summary, reply.error);
   }
 
-  const groups = groupRelayRecords(tasks);
+  const progressStates = dataDir ? readProgressStates(dataDir) : {};
+  for (const task of tasks) {
+    task.can_check_progress = !task.orphan_reply && (task.kind === "message" || task.mode === "desktop");
+    const progress = progressStates[task.id];
+    if (!progress || ["completed", "failed", "rejected", "needs_attention", "cancelled"].includes(task.execution_status ?? task.status)) continue;
+    task.last_checked_at = progress.checked_at;
+    task.next_check_at = progress.next_check_at;
+    task.check_stopped = progress.stopped;
+    task.check_note = progress.stopped ?? progress.note;
+    if (progress.status === "completed" || progress.status === "failed" || progress.status === "observed") {
+      task.execution_status = progress.status === "observed" ? "running" : progress.status;
+      task.execution_summary = progress.reply;
+      task.error = progress.status === "failed" ? progress.note : null;
+      if (progress.changed_at) task.updated_at = Math.max(task.updated_at, progress.changed_at);
+    }
+    if (progress.stopped) task.execution_status = "unknown";
+  }
+
+  const groups = groupRelayRecords(tasks).filter(group => !agents.length || group.records.some(
+    item => agents.includes(item.source_agent) || agents.includes(item.target_agent),
+  ));
   const remaining = groups.filter(group => matchesFilter(group, filter) && (!cursor || compareGroups(group, cursor) > 0));
   const pageSize = Math.max(1, Math.min(100, Math.floor(limit)));
   const page = remaining.slice(0, pageSize);
   // 当前位置之后的分页边界可直接从已排序的组取得，跳页无需逐页读取消息。
   const following: RelayCursor[] = [];
   for (let i = pageSize; i < remaining.length; i += pageSize) {
-    const { key, updated_at } = remaining[i - 1];
-    following.push({ key, updated_at });
+    const { key, created_at } = remaining[i - 1];
+    following.push({ key, created_at });
     if (!includePageCursors) break;
   }
   const items = page.flatMap(group => group.records);

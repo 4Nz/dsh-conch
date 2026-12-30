@@ -1,3 +1,4 @@
+import { agentFilters } from "./validators.js";
 import type {
   Subscription,
   SubscriptionFilter,
@@ -318,6 +319,7 @@ export function createSubscriptionHandlers(
           args.limit === undefined ? 50 : integer(args.limit, "limit", 1, 100),
       };
       if (args.agent !== undefined) options.agent = agent(args.agent);
+      if (args.agents !== undefined) options.agents = agentFilters(args.agents, agent);
       if (args.type !== undefined) {
         if (args.type !== "poll" && args.type !== "push")
           throw new TypeError("订阅类型无效");
