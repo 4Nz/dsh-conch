@@ -335,13 +335,27 @@ function clientHarness(rpc, extra = {}) {
   useEffect(run, deps) { const i = cursor++; if (!states[i] || deps.some((d, j) => d !== states[i][j])) { states[i] = deps; effects.push(run); } },
  };
  runInNewContext(readFileSync(new URL('../../lib/client.js', import.meta.url), 'utf8'), {
-  window: { __ModuleLoader__: { load(e) { plugin = e.factory(() => react); } } },
+  window: { confirm: extra.confirm, __ModuleLoader__: { load(e) { plugin = e.factory(() => react); } } },
   setInterval(run) { timers.push(run); return timers.length; }, clearInterval() {}, ...extra,
  });
  const nodes = tree => [tree, ...tree.children.filter(x => typeof x === 'object').flatMap(nodes)];
  const render = () => { cursor = 0; return plugin.AgentRelayPanel({ rpc, openSession(id) { opened.push(id); } }); };
  const flush = async () => { for (const run of effects.splice(0)) run(); await new Promise(r => setImmediate(r)); };
- return { nodes, render, flush, timers, opened, mountIcon(iconProps = {}) {
+ return { nodes, render, flush, timers, opened, mountSettings() {
+  let settings;
+  plugin.apply({
+   slots: {
+    inject(_name, run) { return run(); },
+    register(options, component) {
+     if (options.name === 'settings.section' && options.id === 'agent-relay-settings')
+       settings = () => component(options.inject());
+     return () => {};
+    },
+   },
+   connection: { rpc }, uiWorkspace: { openSession() {} },
+  });
+  return () => { cursor = 0; return settings(); };
+ }, mountIcon(iconProps = {}) {
   let icon;
   let notifyWatcher;
   plugin.apply({
@@ -984,7 +998,177 @@ test("接力树在最后一个分支处终止主干，点击下游只展示一�
     assert.ok(ui.nodes(stages).some(n => n.children.includes(label)), label);
 });
 
-test('极简三页签面板：展示大肥鱼吹海螺与外链点个 star，接力页支持 1 拖多树状分组，配置页支持昵称保存', async () => {
+test('原生 Conch 设置提供项目外链，清理开关和保留期仅在保存后生效', async () => {
+  const saved = { format: 1, auto_cleanup: true, relay_retention_days: 30, subscription_retention_days: 7 };
+  const writes = [];
+  const ui = clientHarness({ async call(_channel, method, payload) {
+    if (method === 'agent-relay/agent_aliases') return { ok: true, value: { agents: {} } };
+    if (method === 'agent-relay/cleanup_settings') return { ok: true, value: saved };
+    writes.push({ method, payload });
+    return { ok: true, value: { ...saved, ...payload } };
+  } });
+  const render = ui.mountSettings();
+  const links = ui.nodes(render()).filter(n => n.type === 'a');
+  assert.deepEqual(links.map(n => n.props.href), [
+    'https://github.com/4Nz/dsh-conch', 'https://github.com/4Nz/dsh-conch/issues/new',
+  ]);
+  for (const link of links) {
+    assert.equal(link.props.target, '_blank');
+    assert.equal(link.props.rel, 'noopener noreferrer');
+  }
+  await ui.flush();
+  const node = predicate => ui.nodes(render()).find(predicate);
+  const field = label => node(n => n.props['aria-label'] === label);
+  const save = () => node(n => n.children.includes('保存清理设置'));
+  assert.equal(field('自动清理历史').props.role, 'switch');
+  assert.equal(save().props.disabled, true);
+  field('自动清理历史').props.onChange({ target: { checked: false } });
+  assert.equal(save().props.disabled, false);
+  field('自动清理历史').props.onChange({ target: { checked: true } });
+  assert.equal(save().props.disabled, true);
+  field('接力记录保留期').props.onChange({ target: { value: '60' } });
+  field('订阅记录保留期').props.onChange({ target: { value: '14' } });
+  assert.ok(node(n => n.children.some(c => typeof c === 'string' && c.includes('仍按已保存的 7 天'))));
+  assert.equal(writes.length, 0);
+  save().props.onClick();
+  await ui.flush();
+  assert.deepEqual(writes.map(({ method }) => method), ['agent-relay/cleanup_settings_save']);
+  assert.deepEqual({ ...writes[0].payload }, { auto_cleanup: true, relay_retention_days: 60, subscription_retention_days: 14 });
+  assert.equal(save().props.disabled, true);
+});
+
+test('昵称在变更行提示重名，保留内置名称，只有有效改动才能保存', async () => {
+  const { defaultAgentAliasConfig } = await import('../../lib/services/agent-aliases.js');
+  const saves = [];
+  const ui = clientHarness({ async call(_channel, method, payload) {
+    if (method === 'agent-relay/agent_aliases') return { ok: true, value: defaultAgentAliasConfig() };
+    if (method === 'agent-relay/agent_aliases_save') {
+      saves.push(payload);
+      return { ok: true, value: payload };
+    }
+    return { ok: false, error: { message: '未配置' } };
+  } });
+  const render = ui.mountSettings();
+  render(); await ui.flush();
+  const nodes = () => ui.nodes(render());
+  const field = label => nodes().find(n => n.props['aria-label'] === label);
+  const save = () => nodes().find(n => n.children.includes('保存昵称'));
+  const edit = (label, value) => field(label).props.onChange({ target: { value }, nativeEvent: {} });
+  const errors = label => {
+    const row = nodes().find(n => n.props.className === 'alias-editor-row' &&
+      n.children.some(c => c.props?.['aria-label'] === label + ' 主昵称'));
+    return ui.nodes(row).filter(n => n.props.role === 'alert').map(n => n.children[0]);
+  };
+  assert.equal(save().props.disabled, true);
+  edit('DSH 主昵称', '哈基米');
+  assert.deepEqual(errors('DSH'), ['“哈基米”已由 Antigravity 使用']);
+  assert.deepEqual(errors('Antigravity'), []);
+  assert.equal(save().props.disabled, true);
+  edit('DSH 主昵称', ' 大肥鱼 ');
+  assert.deepEqual(errors('DSH'), []);
+  assert.equal(save().props.disabled, true);
+  edit('Codex 主昵称', 'hERmes');
+  assert.deepEqual(errors('Codex'), ['“hERmes”已由 Hermes 使用']);
+  assert.equal(save().props.disabled, true);
+  edit('Codex 主昵称', 'Codex');
+  nodes().find(n => n.props['aria-label']?.startsWith('编辑 DSH 别名')).props.onClick();
+  edit('DSH 别名', 'Antigravity');
+  assert.deepEqual(errors('DSH'), ['“Antigravity”已由 Antigravity 使用']);
+  assert.equal(save().props.disabled, true);
+  edit('DSH 别名', '蓝鲸');
+  assert.equal(save().props.disabled, true);
+  edit('DSH 别名', '泡泡鱼');
+  assert.equal(save().props.disabled, false);
+  edit('Codex 主昵称', '泡泡鱼');
+  assert.equal(errors('DSH').length, 1);
+  assert.equal(errors('Codex').length, 1);
+  assert.equal(save().props.disabled, true);
+  edit('Codex 主昵称', 'Codex');
+  save().props.onClick(); await ui.flush();
+  assert.equal(saves.length, 1);
+  assert.equal(saves[0].agents.dsh.aliases.at(-1), '泡泡鱼');
+  assert.equal(save().props.disabled, true);
+});
+
+test('跨窗口手动清理在弹窗前及确认后都核对保留期，保留本地草稿，不自动重试', async t => {
+  const { mkdtempSync, rmSync } = await import('node:fs');
+  const { tmpdir } = await import('node:os');
+  const { join } = await import('node:path');
+  const { openRelayStore } = await import('../../lib/storage/index.js');
+  const { subscription } = await import('../storage/helpers.js');
+  const { createCleanupSettingsStore } = await import('../../lib/services/cleanup-settings.js');
+  const { createRelayService } = await import('../../lib/services/relay.js');
+  const dataDir = mkdtempSync(join(tmpdir(), 'conch-cleanup-ui-'));
+  const store = openRelayStore({ dataDir });
+  t.after(() => { store.close(); rmSync(dataDir, { recursive: true, force: true }); });
+  const settings = createCleanupSettingsStore(join(dataDir, 'cleanup-settings.json'));
+  const changeDays = days => settings.save({ subscription_retention_days: days });
+  changeDays(14);
+  const time = Date.now() - 10 * 86400000;
+  store.subscriptions.create({ ...subscription('old', 'push'), created_at: time, updated_at: time });
+  const relay = createRelayService({ store, cleanupSettings: settings });
+  const attempts = [], confirmations = [];
+  let confirm = () => false;
+  const ui = clientHarness({ async call(_channel, method, payload) {
+    if (method === 'agent-relay/cleanup_subscriptions') attempts.push(payload.retention_days);
+    return relay.call(method.slice('agent-relay/'.length), payload);
+  } }, { confirm(text) { confirmations.push(text); return confirm(); } });
+  const render = ui.mountSettings();
+  render(); await ui.flush();
+  const nodes = () => ui.nodes(render());
+  const field = label => nodes().find(n => n.props['aria-label'] === label);
+  const clean = async () => {
+    nodes().find(n => n.children.includes('立即清理订阅')).props.onClick();
+    await ui.flush();
+  };
+  field('自动清理历史').props.onChange({ target: { checked: false } });
+  changeDays(7);
+  await clean();
+  assert.equal(confirmations.length, 0);
+  assert.equal(field('订阅记录保留期').props.value, '7');
+  assert.equal(field('自动清理历史').props.checked, false);
+  assert.equal(settings.read().auto_cleanup, true);
+  assert.ok(nodes().some(n => n.props.role === 'alert' && n.children[0].includes('未清理')));
+  await clean(); // 取消
+  assert.match(confirmations[0], /满 7 天/);
+  assert.deepEqual(attempts, []);
+  confirm = () => { changeDays(14); return true; };
+  await clean();
+  assert.deepEqual(attempts, [7]);
+  assert.equal(field('订阅记录保留期').props.value, '14');
+  assert.ok(nodes().some(n => n.props.role === 'alert' && n.children[0].includes('重新确认')));
+  confirm = () => { changeDays(7); return true; };
+  await clean();
+  assert.match(confirmations.at(-1), /满 14 天/);
+  assert.deepEqual(attempts, [7, 14]);
+  assert.equal((await relay.call('cleanup_subscriptions', {})).ok, false);
+  assert.ok(store.subscriptions.get('old'));
+  field('订阅记录保留期').props.onChange({ target: { value: '60' } });
+  confirm = () => true;
+  await clean();
+  assert.match(confirmations.at(-1), /满 7 天/);
+  assert.deepEqual(attempts, [7, 14, 7]);
+  assert.equal(store.subscriptions.get('old'), null);
+  assert.equal(field('订阅记录保留期').props.value, '60');
+});
+
+test('原生设置中清理选项加载失败仍可展开别名，不显示不可用的手动清理操作', async () => {
+  const ui = clientHarness({ async call(_channel, method) {
+    if (method === 'agent-relay/agent_aliases')
+      return { ok: true, value: { agents: { dsh: { display_name: 'DSH', aliases: ['鲸鱼'] } } } };
+    return { ok: false, error: { message: '读取维护设置失败' } };
+  } });
+  const render = ui.mountSettings();
+  render();
+  await ui.flush();
+  const nodes = ui.nodes(render());
+  assert.ok(nodes.some(n => n.props.role === 'alert' && n.children.includes('读取维护设置失败')));
+  assert.ok(!nodes.some(n => n.children.includes('立即清理订阅')));
+  nodes.find(n => n.props.className === 'alias-preview').props.onClick();
+  assert.ok(ui.nodes(render()).some(n => n.props['aria-label'] === 'DSH 别名'));
+});
+
+test('极简三页签面板：展示项目外链，接力页支持 1 拖多树状分组，配置页支持昵称保存', async () => {
   const calls = [];
   const aliasSnapshot = {
     format: 1,
@@ -1145,7 +1329,7 @@ test('极简三页签面板：展示大肥鱼吹海螺与外链点个 star，接
   tree = ui.render();
   assert.equal(ui.nodes(tree).filter(node => node.props['data-dsh-part'] === 'relay-row').length, 1);
 
-  // 切到「配置 -> 昵称与维护」，读取并保存六方昵称
+  // 切到「配置 -> 昵称与维护」，读取并保存昵称
   ui.nodes(tree).find(n => n.props?.['data-dsh-part'] === 'panel-tab' && n.props['data-tab'] === 'setup').props.onClick();
   tree = ui.render(); await ui.flush(); tree = ui.render();
   assert.equal(
@@ -1157,6 +1341,8 @@ test('极简三页签面板：展示大肥鱼吹海螺与外链点个 star，接
   tree = ui.render(); await ui.flush(); tree = ui.render();
   assert.equal(calls.some(c => c.endpoint === 'agent_aliases'), true);
   const editor = ui.nodes(tree).find(node => node.props.className === 'alias-editor-list');
+  for (const part of ['star-link', 'issue-link'])
+    assert.equal(ui.nodes(tree).filter(n => n.props['data-dsh-part'] === part).length, 1);
   assert.deepEqual(logos(editor), ['dsh', 'agy', 'claude', 'codex', 'hermes', 'grok', 'doubao']);
   for (const icon of ui.nodes(editor).filter(node => node.props['data-agent-logo'])) {
     assert.equal(icon.props['aria-hidden'], true);

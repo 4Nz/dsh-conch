@@ -4,6 +4,7 @@ import type {
   SubscriptionStatus,
 } from "../../storage/index.js";
 import { fail, type EndpointHandler, type RelayContext } from "./types.js";
+import { DEFAULT_CLEANUP_SETTINGS } from "../cleanup-settings.js";
 import { integer, object, text } from "./validators.js";
 
 const AGENT_DISPLAY: Record<string, string> = {
@@ -425,10 +426,15 @@ export function createSubscriptionHandlers(
       return { deleted: true };
     },
     async cleanup_subscriptions(args) {
-      const retentionDays =
-        args.retention_days === undefined
-          ? (cleanupSettings?.read().subscription_retention_days ?? 7)
-          : integer(args.retention_days, "retention_days", 1, 3650);
+      // 旧页面不传确认天数，不能按可能已被其他窗口缩短的期限直接删除。
+      if (args.retention_days === undefined) {
+        return fail("invalid_input", "未确认订阅保留期，请刷新页面后重新确认清理。");
+      }
+      const retentionDays = integer(args.retention_days, "retention_days", 1, 3650);
+      const current = cleanupSettings?.read() ?? DEFAULT_CLEANUP_SETTINGS;
+      if (retentionDays !== current.subscription_retention_days) {
+        return fail("retention_changed", "订阅保留期已变更，未清理任何记录。请重新确认。");
+      }
       const value = store.cleanupSubscriptions({
         now: Date.now(),
         retention_days: retentionDays,

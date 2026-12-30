@@ -1,5 +1,15 @@
 import { createElement as h, type ChangeEvent, type ClipboardEvent, type KeyboardEvent, type MouseEvent } from "react";
 import { agentMark, panelIcon } from "./panel-icons.js";
+import { projectLinks } from "./project-links.js";
+import {
+  KNOWN_ALIAS_AGENTS,
+  MAX_ALIASES_PER_AGENT as ALIAS_LIMIT,
+  builtinAliasOwner,
+  findAgentAliasConflicts,
+  isUnsafeMarkdownAlias,
+  normalizeKey as nameKey,
+  type KnownAliasAgent,
+} from "../agent-alias-rules.js";
 
 export interface AliasAgentDraft {
   display_name: string;
@@ -29,18 +39,19 @@ export interface CleanupSettingsView {
 }
 
 const PREVIEW_COUNT = 3;
-const ALIAS_LIMIT = 20;
-const CLEANUP_RETENTION_OPTIONS = [7, 14, 30, 60, 90];
+export const CLEANUP_RETENTION_OPTIONS = [7, 14, 30, 60, 90];
 
-const ALIAS_ORDER: readonly { id: string; label: string }[] = [
-  { id: "dsh", label: "DSH" },
-  { id: "agy", label: "Antigravity" },
-  { id: "claude", label: "Claude Code" },
-  { id: "codex", label: "Codex" },
-  { id: "hermes", label: "Hermes" },
-  { id: "grok", label: "Grok" },
-  { id: "doubao", label: "豆包" },
-];
+export function hasCleanupChanges(draft: CleanupSettingsView | null, saved: CleanupSettingsView | null) {
+  return draft?.auto_cleanup !== saved?.auto_cleanup ||
+    draft?.relay_retention_days !== saved?.relay_retention_days ||
+    draft?.subscription_retention_days !== saved?.subscription_retention_days;
+}
+
+const AGENT_LABELS: Record<KnownAliasAgent, string> = {
+  dsh: "DSH", agy: "Antigravity", claude: "Claude Code", codex: "Codex",
+  hermes: "Hermes", grok: "Grok", doubao: "豆包",
+};
+const ALIAS_ORDER = KNOWN_ALIAS_AGENTS.map((id) => ({ id, label: AGENT_LABELS[id] }));
 
 export function snapshotToDraft(
   snapshot: AliasSnapshotView,
@@ -58,7 +69,6 @@ export function snapshotToDraft(
 }
 
 const cleanName = (name: string) => name.replace(/\s+/g, " ").trim();
-const nameKey = (name: string) => cleanName(name).toLowerCase();
 
 function mergeAliases(row: AliasAgentDraft, text: string) {
   const seen = new Set([nameKey(row.display_name)]);
@@ -70,16 +80,24 @@ function mergeAliases(row: AliasAgentDraft, text: string) {
   });
 }
 
-function prepareAliases(draft: Record<string, AliasAgentDraft>) {
+export function prepareAliases(
+  draft: Record<string, AliasAgentDraft>,
+  snapshot: AliasSnapshotView | null,
+) {
   const agents: AliasSnapshotView["agents"] = {};
   const errors: Record<string, string> = {};
-  const owners = new Map<string, string>();
-  for (const { id, label } of ALIAS_ORDER) {
+  let dirty = false;
+  for (const id of KNOWN_ALIAS_AGENTS) {
     const row = draft[id];
     if (!row) continue;
     const display = cleanName(row.display_name);
     const aliases = mergeAliases(row, row.pending);
     agents[id] = { display_name: display, aliases };
+    const saved = snapshot?.agents[id];
+    if (
+      !saved || display !== saved.display_name || aliases.length !== saved.aliases.length ||
+      aliases.some((name, i) => name !== saved.aliases[i])
+    ) dirty = true;
     if (!display) errors[id] = "请输入主昵称";
     if (aliases.length > ALIAS_LIMIT) {
       errors[id] = `最多 ${ALIAS_LIMIT} 个别名，超出 ${aliases.length - ALIAS_LIMIT} 个。请精简输入或移除已有别名。`;
@@ -87,15 +105,27 @@ function prepareAliases(draft: Record<string, AliasAgentDraft>) {
     }
     for (const name of [display, ...aliases]) {
       if (!name) continue;
-      if (name.length > 32 || name.startsWith("@") || name.includes("`")) {
+      if (name.length > 32 || isUnsafeMarkdownAlias(name)) {
         errors[id] = "名称限 32 字，不能以 @ 开头或包含反引号";
       }
-      const owner = owners.get(nameKey(name));
-      if (owner && owner !== label) errors[id] = `“${name}”已由 ${owner} 使用`;
-      owners.set(nameKey(name), label);
     }
   }
-  return { agents, errors };
+  // 内置名称和仍在使用的原有名称优先，两行同时新增同名时都提示。
+  for (const { alias, agents: ids } of findAgentAliasConflicts({ agents })) {
+    const key = nameKey(alias);
+    const original = ids.filter((id) => {
+      const saved = snapshot?.agents[id];
+      return saved && [saved.display_name, ...saved.aliases].some((name) => nameKey(name) === key);
+    });
+    const owner = builtinAliasOwner(key) ?? (original.length === 1 ? original[0] : undefined);
+    for (const id of ids) {
+      if (id === owner) continue;
+      errors[id] ??= owner
+        ? `“${alias}”已由 ${AGENT_LABELS[owner]} 使用`
+        : `“${alias}”与 ${ids.filter((other) => other !== id).map((other) => AGENT_LABELS[other]).join("、")} 重复`;
+    }
+  }
+  return { agents, errors, dirty };
 }
 
 function aliasPreview(label: string, aliases: string[], disabled: boolean, expand: () => void) {
@@ -207,6 +237,8 @@ function aliasInput(
 }
 
 export function renderGeneralSettingsPane({
+  showProjectLinks = false,
+  prepared,
   snapshot,
   draft,
   editingAliases,
@@ -224,12 +256,13 @@ export function renderGeneralSettingsPane({
   savedCleanupSettings,
   cleanupLoading,
   cleanupSaving,
-  cleanupDirty,
   cleanupError,
   cleanupMessage,
   onChangeCleanupSettings,
   onSaveCleanupSettings,
 }: {
+  showProjectLinks?: boolean;
+  prepared: ReturnType<typeof prepareAliases>;
   snapshot: AliasSnapshotView | null;
   draft: Record<string, AliasAgentDraft>;
   editingAliases: string | null;
@@ -247,61 +280,53 @@ export function renderGeneralSettingsPane({
   savedCleanupSettings: CleanupSettingsView | null;
   cleanupLoading: boolean;
   cleanupSaving: boolean;
-  cleanupDirty: boolean;
   cleanupError: string;
   cleanupMessage: string;
   onChangeCleanupSettings: (patch: Partial<CleanupSettingsView>) => void;
   onSaveCleanupSettings: () => void;
 }) {
-  const { agents, errors } = prepareAliases(draft);
-  const disabled = loading || saving;
-  const cleanupDisabled = cleanupLoading || cleanupSaving;
-  const savedSubscriptionRetention =
-    savedCleanupSettings?.subscription_retention_days ?? 7;
+  const { agents, errors, dirty } = prepared;
+  const disabled = loading || saving || !snapshot;
+  const cleanupDisabled = cleanupLoading || cleanupSaving || busy;
+  const cleanupDirty = hasCleanupChanges(cleanupSettings, savedCleanupSettings);
+
+  function retentionRow(
+    field: "relay_retention_days" | "subscription_retention_days",
+    title: string,
+    help: string,
+  ) {
+    return h("label", { className: "cleanup-setting-row" },
+      h("span", { className: "cleanup-setting-copy" },
+        h("span", { className: "cleanup-setting-title" }, title),
+        h("span", { className: "cleanup-setting-help" }, help),
+      ),
+      h("select", {
+        "aria-label": title,
+        value: String(cleanupSettings?.[field]),
+        disabled: cleanupDisabled,
+        onChange: (event: ChangeEvent<HTMLSelectElement>) =>
+          onChangeCleanupSettings({ [field]: Number(event.target.value) }),
+      }, ...CLEANUP_RETENTION_OPTIONS.map((days) =>
+        h("option", { key: days, value: String(days) }, `${days} 天`),
+      )),
+    );
+  }
+
   return h(
     "div",
     { className: "setup-pane", "data-dsh-part": "general-settings-pane" },
     h(
       "div",
-      { className: "setup-scroll" },
+      { className: "setup-scroll general-settings" },
       h(
-        "div",
+        "section",
         { className: "setup-card" },
-        h(
-          "div",
-          { className: "setup-card-head" },
-          h("h3", { className: "setup-card-title" }, "六方 Agent 昵称与别名"),
-          h(
-            "div",
-            { className: "row" },
-            h(
-              "button",
-              {
-                type: "button",
-                className: "small",
-                disabled,
-                onClick: () => {
-                  if (window.confirm("恢复六方默认昵称并立即同步？未保存的修改将丢失。")) onReset();
-                },
-              },
-              "恢复默认",
-            ),
-            h(
-              "button",
-              {
-                type: "button",
-                className: "primary small",
-                disabled: disabled || !snapshot || Object.keys(errors).length > 0,
-                onClick: () => onSave(agents),
-              },
-              saving ? "保存中…" : "保存昵称",
-            ),
-          ),
+        h("div", { className: "settings-heading" },
+          h("h3", { className: "setup-card-title" }, "昵称与别名"),
+          showProjectLinks && h("div", { className: "row project-links" }, ...projectLinks()),
         ),
-        h(
-          "p",
-          { className: "muted small" },
-          `每个 Agent 最多 ${ALIAS_LIMIT} 个别名。点击别名展开编辑，支持用逗号、顿号或换行批量粘贴。`,
+        h("p", { className: "settings-hint" },
+          `点击标签编辑，每个 Agent 最多 ${ALIAS_LIMIT} 个别名。批量粘贴可用逗号、顿号或换行分隔。`,
         ),
         snapshot?.conflicts &&
           snapshot.conflicts.length > 0 &&
@@ -342,162 +367,72 @@ export function renderGeneralSettingsPane({
                 );
               }),
             ),
-        snapshot?.file && h("details", { className: "small muted" },
-          h("summary", null, "配置文件"), h("span", { className: "mono" }, snapshot.file),
+        h("div", { className: "settings-footer" },
+          snapshot?.file && h("details", { className: "alias-file" },
+            h("summary", null, "配置文件"),
+            h("span", { className: "mono" }, snapshot.file),
+          ),
+          h("div", { className: "row" },
+            h("button", {
+              type: "button",
+              className: "btn-subtle",
+              disabled,
+              onClick: () => {
+                if (window.confirm("恢复所有 Agent 的默认昵称和别名并立即同步？未保存的修改将丢失。")) onReset();
+              },
+            }, "恢复默认"),
+            h("button", {
+              type: "button",
+              className: "primary",
+              disabled: disabled || !dirty || Object.keys(errors).length > 0,
+              onClick: () => onSave(agents),
+            }, saving ? "保存中…" : "保存昵称"),
+          ),
         ),
         message && h("p", { className: "good small", role: "status" }, message),
         error && h("p", { className: "error small", role: "alert" }, error),
       ),
-      h(
-        "div",
-        { className: "setup-card" },
-        h(
-          "div",
-          { className: "setup-card-head" },
-          h(
-            "div",
-            { className: "setup-card-heading" },
-            h("h3", { className: "setup-card-title" }, "历史数据维护"),
-            h(
-              "p",
-              { className: "muted small" },
-              "按保留期自动整理已结束记录。链路中有未决任务时，整条链路保留。",
+      h("section", { className: "setup-card" },
+        h("h3", { className: "setup-card-title" }, "历史数据维护"),
+        cleanupLoading && h("p", { className: "settings-hint" }, "正在读取清理设置…"),
+        cleanupSettings && h("div", { className: "cleanup-settings" },
+          h("label", { className: "cleanup-setting-row" },
+            h("span", { className: "cleanup-setting-copy" },
+              h("span", { className: "cleanup-setting-title" }, "自动清理历史"),
+              h("span", { className: "cleanup-setting-help" }, "插件启动时清理一次，此后每 24 小时清理一次。"),
             ),
-            h(
-              "p",
-              { className: "muted small" },
-              "接力记录与正在执行的任务不会因为清理设置被删除。",
-            ),
+            h("input", {
+              type: "checkbox",
+              role: "switch",
+              "aria-label": "自动清理历史",
+              checked: cleanupSettings.auto_cleanup,
+              disabled: cleanupDisabled,
+              onChange: (event: ChangeEvent<HTMLInputElement>) =>
+                onChangeCleanupSettings({ auto_cleanup: event.target.checked }),
+            }),
           ),
-          cleanupSettings &&
-            h(
-              "span",
-              {
-                className: `setup-pill ${cleanupSettings.auto_cleanup ? "ok" : "idle"}`,
-              },
-              cleanupSettings.auto_cleanup ? "自动运行" : "已暂停",
-            ),
+          retentionRow("relay_retention_days", "接力记录保留期", "按最后活动时间计算。有未决任务时，保留整条接力链。"),
+          retentionRow("subscription_retention_days", "订阅记录保留期", "仅用于手动清理。按创建时间计算，只清理已结束或到期的订阅。"),
         ),
-        cleanupLoading &&
-          h("p", { className: "muted small" }, "正在读取清理设置…"),
-        cleanupSettings &&
-          h(
-            "div",
-            { className: "cleanup-settings-grid" },
-            h(
-              "label",
-              { className: "cleanup-setting-card cleanup-setting-toggle" },
-              h(
-                "span",
-                { className: "cleanup-setting-copy" },
-                h("span", { className: "cleanup-setting-title" }, "自动清理历史"),
-                h(
-                  "span",
-                  { className: "cleanup-setting-help" },
-                  "每天执行一次，仅清理达到保留期的终态记录",
-                ),
-              ),
-              h("input", {
-                type: "checkbox",
-                checked: cleanupSettings.auto_cleanup,
-                disabled: cleanupDisabled,
-                onChange: (event: ChangeEvent<HTMLInputElement>) =>
-                  onChangeCleanupSettings({ auto_cleanup: event.target.checked }),
-              }),
-            ),
-            h(
-              "label",
-              { className: "cleanup-setting-card" },
-              h(
-                "span",
-                { className: "cleanup-setting-copy" },
-                h("span", { className: "cleanup-setting-title" }, "接力记录保留"),
-                h("span", { className: "cleanup-setting-help" }, "接力完成后仍保留链路与回传摘要"),
-              ),
-              h(
-                "select",
-                {
-                  value: String(cleanupSettings.relay_retention_days),
-                  disabled: cleanupDisabled,
-                  onChange: (event: ChangeEvent<HTMLSelectElement>) =>
-                    onChangeCleanupSettings({
-                      relay_retention_days: Number(event.target.value),
-                    }),
-                },
-                ...CLEANUP_RETENTION_OPTIONS.map((days) =>
-                  h("option", { key: days, value: String(days) }, `${days} 天`),
-                ),
-              ),
-            ),
-            h(
-              "label",
-              { className: "cleanup-setting-card" },
-              h(
-                "span",
-                { className: "cleanup-setting-copy" },
-                h("span", { className: "cleanup-setting-title" }, "订阅记录保留"),
-                h("span", { className: "cleanup-setting-help" }, "结束或到期后，连同关联通知与普通消息清理"),
-              ),
-              h(
-                "select",
-                {
-                  value: String(cleanupSettings.subscription_retention_days),
-                  disabled: cleanupDisabled,
-                  onChange: (event: ChangeEvent<HTMLSelectElement>) =>
-                    onChangeCleanupSettings({
-                      subscription_retention_days: Number(event.target.value),
-                    }),
-                },
-                ...CLEANUP_RETENTION_OPTIONS.map((days) =>
-                  h("option", { key: days, value: String(days) }, `${days} 天`),
-                ),
-              ),
-            ),
-          ),
-        h(
-          "div",
-          { className: "cleanup-setting-footer" },
-          h(
-            "span",
-            { className: "muted small" },
-            cleanupSettings?.auto_cleanup
-              ? "保存后从下一次每日清理开始生效"
-              : "自动清理已暂停，手动清理仍可使用",
-          ),
-          h(
-            "div",
-            { className: "row" },
-            h(
-              "button",
-              {
-                type: "button",
-                className: "danger-btn",
-                disabled: busy,
-                onClick: () => {
-                  if (
-                    window.confirm(
-                      `删除创建满 ${savedSubscriptionRetention} 天且已结束或到期的订阅及其关联通知和普通消息？接力记录将保留。此操作不可恢复。`,
-                    )
-                  )
-                    onCleanupOld();
-                },
-              },
-              "立即清理订阅",
-            ),
-            h(
-              "button",
-              {
-                type: "button",
-                className: "primary",
-                disabled: cleanupDisabled || !cleanupSettings || !cleanupDirty,
-                onClick: onSaveCleanupSettings,
-              },
-              cleanupSaving ? "保存中…" : "保存清理设置",
-            ),
-          ),
-        ),
+        savedCleanupSettings && cleanupSettings?.subscription_retention_days !== savedCleanupSettings.subscription_retention_days &&
+          h("p", { className: "settings-hint", role: "status" },
+            `未保存更改，手动清理仍按已保存的 ${savedCleanupSettings.subscription_retention_days} 天执行。`),
         cleanupMessage && h("p", { className: "good small", role: "status" }, cleanupMessage),
         cleanupError && h("p", { className: "error small", role: "alert" }, cleanupError),
+        cleanupSettings && savedCleanupSettings && h("div", { className: "settings-footer" },
+          h("button", {
+            type: "button",
+            className: "danger-btn",
+            disabled: cleanupDisabled,
+            onClick: onCleanupOld,
+          }, "立即清理订阅"),
+          h("button", {
+            type: "button",
+            className: "primary",
+            disabled: cleanupDisabled || !cleanupDirty,
+            onClick: onSaveCleanupSettings,
+          }, cleanupSaving ? "保存中…" : "保存清理设置"),
+        ),
       ),
     ),
   );

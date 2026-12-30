@@ -1,19 +1,33 @@
-import { createElement as h, useEffect, useRef, useState } from "react";
+import { createElement as h, useEffect, useState } from "react";
 import { panelCss } from "./styles.js";
 import {
+  CLEANUP_RETENTION_OPTIONS,
+  hasCleanupChanges,
+  prepareAliases,
   renderGeneralSettingsPane,
   snapshotToDraft,
   type AliasAgentDraft,
   type AliasSnapshotView,
   type CleanupSettingsView,
 } from "./aliases-pane.js";
+import type { RelayCall } from "./types.js";
 import type { Rpc } from "./format.js";
 
 interface SettingsSectionProps {
   rpc: Rpc;
 }
 
-export function ConchSettingsSection({ rpc }: SettingsSectionProps) {
+interface SettingsPaneOptions {
+  call: RelayCall;
+  active: boolean;
+  showProjectLinks?: boolean;
+  panelBusy?: boolean;
+  onCleaned?: () => void;
+}
+
+export function useConchSettingsPane({
+  call, active, showProjectLinks = false, panelBusy = false, onCleaned,
+}: SettingsPaneOptions) {
   const [snapshot, setSnapshot] = useState<AliasSnapshotView | null>(null);
   const [draft, setDraft] = useState<Record<string, AliasAgentDraft>>({});
   const [editingAliases, setEditingAliases] = useState<string | null>(null);
@@ -30,50 +44,66 @@ export function ConchSettingsSection({ rpc }: SettingsSectionProps) {
   const [cleanupError, setCleanupError] = useState("");
   const [cleanupMessage, setCleanupMessage] = useState("");
   const [busy, setBusy] = useState(false);
-  const aliasDirty = useRef(false);
-  const cleanupDirty = useRef(false);
 
-  const call = async <T,>(
-    endpoint: string,
-    payload: Record<string, unknown> = {},
-  ) => {
-    const response = await rpc.call("/api", `agent-relay/${endpoint}`, payload);
-    if (!response.ok) {
-      throw Object.assign(
-        Error(response.error?.message ?? "操作失败"),
-        response.error,
-      );
+  const prepared = prepareAliases(draft, snapshot);
+
+  async function readCleanupSettings() {
+    const settings = await call<CleanupSettingsView>("cleanup_settings");
+    if (
+      typeof settings?.auto_cleanup !== "boolean" ||
+      !CLEANUP_RETENTION_OPTIONS.includes(settings.relay_retention_days) ||
+      !CLEANUP_RETENTION_OPTIONS.includes(settings.subscription_retention_days)
+    ) {
+      throw new Error("无法核对清理设置，请重新打开设置后再试。");
     }
-    return response.value as T;
-  };
+    return settings;
+  }
 
+  // 切回面板时只重读没有本地改动的表单，两个区域互不阻塞。
   useEffect(() => {
+    if (!active || prepared.dirty) return;
     let live = true;
-    void Promise.all([
-      call<AliasSnapshotView>("agent_aliases", {}),
-      call<CleanupSettingsView>("cleanup_settings", {}),
-    ])
-      .then(([aliases, cleanup]) => {
+    setAliasLoading(true);
+    setAliasMessage("");
+    setAliasError("");
+    void call<AliasSnapshotView>("agent_aliases")
+      .then((aliases) => {
         if (!live) return;
+        if (!aliases?.agents) throw new Error("读取昵称配置失败");
         setSnapshot(aliases);
         setDraft(snapshotToDraft(aliases));
-        setCleanupSettings(cleanup);
-        setSavedCleanupSettings(cleanup);
-        setAliasError("");
-        setCleanupError("");
       })
       .catch((error) => {
         if (live) setAliasError((error as Error).message);
       })
       .finally(() => {
+        if (live) setAliasLoading(false);
+      });
+    return () => { live = false; };
+  }, [active]);
+
+  useEffect(() => {
+    if (!active || hasCleanupChanges(cleanupSettings, savedCleanupSettings)) return;
+    let live = true;
+    setCleanupLoading(true);
+    setCleanupMessage("");
+    setCleanupError("");
+    void readCleanupSettings()
+      .then((cleanup) => {
         if (!live) return;
-        setAliasLoading(false);
-        setCleanupLoading(false);
+        setCleanupSettings(cleanup);
+        setSavedCleanupSettings(cleanup);
+      })
+      .catch((error) => {
+        if (live) setCleanupError((error as Error).message);
+      })
+      .finally(() => {
+        if (live) setCleanupLoading(false);
       });
     return () => {
       live = false;
     };
-  }, []);
+  }, [active]);
 
   async function saveAliases(agents?: AliasSnapshotView["agents"]) {
     setAliasSaving(true);
@@ -84,12 +114,11 @@ export function ConchSettingsSection({ rpc }: SettingsSectionProps) {
         "agent_aliases_save",
         agents ? { agents } : { reset: true },
       );
-      aliasDirty.current = false;
       setEditingAliases(null);
       setSnapshot(saved);
       setDraft(snapshotToDraft(saved));
       setAliasMessage(
-        agents ? "已保存昵称配置并同步规则。" : "已恢复默认六方昵称并同步规则。",
+        agents ? "已保存昵称配置并同步规则。" : "已恢复默认昵称并同步规则。",
       );
     } catch (error) {
       setAliasError((error as Error).message);
@@ -98,21 +127,52 @@ export function ConchSettingsSection({ rpc }: SettingsSectionProps) {
     }
   }
 
+  // 另一入口保存后，更新未编辑的字段，保留本页尚未保存的草稿。
+  function syncCleanupSettings(latest: CleanupSettingsView) {
+    if (!savedCleanupSettings || !cleanupSettings) return;
+    const draft = { ...latest };
+    if (cleanupSettings.auto_cleanup !== savedCleanupSettings.auto_cleanup)
+      draft.auto_cleanup = cleanupSettings.auto_cleanup;
+    for (const field of ["subscription_retention_days", "relay_retention_days"] as const) {
+      if (cleanupSettings[field] !== savedCleanupSettings[field]) draft[field] = cleanupSettings[field];
+    }
+    setSavedCleanupSettings(latest);
+    setCleanupSettings(draft);
+  }
+
   async function cleanupOld() {
+    if (!savedCleanupSettings) return;
     setBusy(true);
     setCleanupError("");
     setCleanupMessage("");
     try {
+      const latest = await readCleanupSettings();
+      syncCleanupSettings(latest);
+      const days = latest.subscription_retention_days;
+      if (days !== savedCleanupSettings.subscription_retention_days) {
+        setCleanupError(`订阅保留期已变为 ${days} 天，未清理任何记录。请重新确认。`);
+        return;
+      }
+      if (!window.confirm(
+        `删除创建满 ${days} 天且已结束或到期的订阅及其关联通知和普通消息？接力记录将保留。此操作不可恢复。`,
+      )) return;
       const result = await call<{
         subscriptions: number;
         notifications: number;
         messages: number;
-      }>("cleanup_subscriptions", {});
+      }>("cleanup_subscriptions", { retention_days: days });
+      onCleaned?.();
       setCleanupMessage(
         `已清理订阅 ${result.subscriptions} 条、通知 ${result.notifications} 条、消息 ${result.messages} 条。`,
       );
     } catch (error) {
       setCleanupError((error as Error).message);
+      if ((error as { code?: string }).code === "retention_changed") {
+        // 确认框打开期间发生变化。仅更新显示，不自动重试删除。
+        await readCleanupSettings().then(syncCleanupSettings).catch(() => {
+          setCleanupError("保留期已变更，未清理任何记录。请重新打开设置核对。");
+        });
+      }
     } finally {
       setBusy(false);
     }
@@ -129,10 +189,9 @@ export function ConchSettingsSection({ rpc }: SettingsSectionProps) {
         relay_retention_days: cleanupSettings.relay_retention_days,
         subscription_retention_days: cleanupSettings.subscription_retention_days,
       });
-      cleanupDirty.current = false;
       setCleanupSettings(saved);
       setSavedCleanupSettings(saved);
-      setCleanupMessage("清理设置已保存。现有记录不会立即删除。");
+      setCleanupMessage("清理设置已保存，现有记录未删除。");
     } catch (error) {
       setCleanupError((error as Error).message);
     } finally {
@@ -140,7 +199,9 @@ export function ConchSettingsSection({ rpc }: SettingsSectionProps) {
     }
   }
 
-  const pane = renderGeneralSettingsPane({
+  return renderGeneralSettingsPane({
+    showProjectLinks,
+    prepared,
     snapshot,
     draft,
     editingAliases,
@@ -149,9 +210,8 @@ export function ConchSettingsSection({ rpc }: SettingsSectionProps) {
     saving: aliasSaving,
     error: aliasError,
     message: aliasMessage,
-    busy,
+    busy: busy || panelBusy,
     onChangeDraft: (id, patch) => {
-      aliasDirty.current = true;
       setAliasError("");
       setAliasMessage("");
       setDraft((previous) => ({
@@ -166,11 +226,9 @@ export function ConchSettingsSection({ rpc }: SettingsSectionProps) {
     savedCleanupSettings,
     cleanupLoading,
     cleanupSaving,
-    cleanupDirty: cleanupDirty.current,
     cleanupError,
     cleanupMessage,
     onChangeCleanupSettings: (patch) => {
-      cleanupDirty.current = true;
       setCleanupError("");
       setCleanupMessage("");
       setCleanupSettings((previous) =>
@@ -179,7 +237,21 @@ export function ConchSettingsSection({ rpc }: SettingsSectionProps) {
     },
     onSaveCleanupSettings: () => void saveCleanupSettings(),
   });
+}
 
+export function ConchSettingsSection({ rpc }: SettingsSectionProps) {
+  const call: RelayCall = async (endpoint, payload = {}) => {
+    const response = await rpc.call("/api", `agent-relay/${endpoint}`, payload);
+    if (!response.ok) {
+      throw Object.assign(
+        Error(response.error?.message ?? "操作失败"),
+        response.error,
+      );
+    }
+    return response.value;
+  };
+
+  const pane = useConchSettingsPane({ call, active: true, showProjectLinks: true });
   return h(
     "div",
     { className: "ar conch-settings-page", "data-dsh-part": "conch-settings" },

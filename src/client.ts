@@ -25,6 +25,7 @@ import {
   relAgo,
   type Rpc,
 } from "./client/format.js";
+import { projectLinks } from "./client/project-links.js";
 import { panelCss } from "./client/styles.js";
 import { agentMark, panelIcon } from "./client/panel-icons.js";
 import { filterSelect } from "./client/drawer.js";
@@ -42,13 +43,6 @@ import type {
   RelayRecord, RelayGroup, RelayPage, RelayCounts, RelayCursor, RelayFilterState,
 } from "./relay-history.js";
 import {
-  renderGeneralSettingsPane,
-  snapshotToDraft,
-  type AliasAgentDraft,
-  type AliasSnapshotView,
-  type CleanupSettingsView,
-} from "./client/aliases-pane.js";
-import {
   renderConflictDrawer,
   renderCreateDrawer,
   renderDetailDrawer,
@@ -57,7 +51,7 @@ import {
   renderSendDrawer,
   renderStopDrawer,
 } from "./client/panel-drawers.js";
-import { ConchSettingsSection } from "./client/settings-section.js";
+import { ConchSettingsSection, useConchSettingsPane } from "./client/settings-section.js";
 import {
   hasCapability,
   isLockConflictError,
@@ -130,27 +124,6 @@ export function AgentRelayPanel({ rpc, openSession }: PanelProps) {
     group: RelayGroup;
     branch: RelayRecord | null;
   } | null>(null);
-  const [aliasSnapshot, setAliasSnapshot] = useState<AliasSnapshotView | null>(
-    null,
-  );
-  const [aliasDraft, setAliasDraft] = useState<Record<string, AliasAgentDraft>>(
-    {},
-  );
-  const [aliasLoading, setAliasLoading] = useState(false);
-  const [aliasSaving, setAliasSaving] = useState(false);
-  const [aliasError, setAliasError] = useState("");
-  const [aliasMessage, setAliasMessage] = useState("");
-  const [editingAliases, setEditingAliases] = useState<string | null>(null);
-  const aliasDirty = useRef(false);
-  const [cleanupSettings, setCleanupSettings] =
-    useState<CleanupSettingsView | null>(null);
-  const [savedCleanupSettings, setSavedCleanupSettings] =
-    useState<CleanupSettingsView | null>(null);
-  const [cleanupLoading, setCleanupLoading] = useState(false);
-  const [cleanupSaving, setCleanupSaving] = useState(false);
-  const [cleanupError, setCleanupError] = useState("");
-  const [cleanupMessage, setCleanupMessage] = useState("");
-  const cleanupDirty = useRef(false);
   const revision = useRef(0);
   const [refreshVersion, setRefreshVersion] = useState(0);
 
@@ -369,78 +342,6 @@ export function AgentRelayPanel({ rpc, openSession }: PanelProps) {
   }, [tab, relayLoading, relayPage, relayPageSize, relayFilter]);
 
   useEffect(() => {
-    if (tab !== "setup" || setup.installAgent !== "general" || aliasDirty.current) return;
-    let live = true;
-    setAliasLoading(true);
-    setAliasError("");
-    setAliasMessage("");
-    void call<AliasSnapshotView>("agent_aliases", {})
-      .then((value) => {
-        if (!live || !value || aliasDirty.current) return;
-        setAliasSnapshot(value);
-        setAliasDraft(snapshotToDraft(value));
-      })
-      .catch((e) => {
-        if (live) setAliasError((e as Error).message);
-      })
-      .finally(() => {
-        if (live) setAliasLoading(false);
-      });
-    return () => {
-      live = false;
-    };
-  }, [tab, setup.installAgent]);
-
-  useEffect(() => {
-    if (tab !== "setup" || setup.installAgent !== "general" || cleanupDirty.current) return;
-    let live = true;
-    setCleanupLoading(true);
-    setCleanupError("");
-    setCleanupMessage("");
-    void call<CleanupSettingsView>("cleanup_settings", {})
-      .then((value) => {
-        if (!live || !value || typeof value.auto_cleanup !== "boolean") return;
-        cleanupDirty.current = false;
-        setCleanupSettings(value);
-        setSavedCleanupSettings(value);
-      })
-      .catch((e) => {
-        if (live) setCleanupError((e as Error).message);
-      })
-      .finally(() => {
-        if (live) setCleanupLoading(false);
-      });
-    return () => {
-      live = false;
-    };
-  }, [tab, setup.installAgent]);
-
-  async function saveAliases(agents?: AliasSnapshotView["agents"]) {
-    setAliasSaving(true);
-    setAliasError("");
-    setAliasMessage("");
-    try {
-      const saved = await call<AliasSnapshotView>(
-        "agent_aliases_save",
-        agents ? { agents } : { reset: true },
-      );
-      if (saved) {
-        aliasDirty.current = false;
-        setEditingAliases(null);
-        setAliasSnapshot(saved);
-        setAliasDraft(snapshotToDraft(saved));
-      }
-      setAliasMessage(
-        agents ? "已保存昵称配置并同步规则。" : "已恢复默认六方昵称并同步规则。",
-      );
-    } catch (e) {
-      setAliasError((e as Error).message);
-    } finally {
-      setAliasSaving(false);
-    }
-  }
-
-  useEffect(() => {
     void call<AgentCapabilityItem[]>("agents")
       .then((value) => {
         setLockConflict(false);
@@ -556,50 +457,6 @@ export function AgentRelayPanel({ rpc, openSession }: PanelProps) {
       setError((e as Error).message);
     } finally {
       setBusy(false);
-    }
-  }
-
-  async function cleanupOld() {
-    setBusy(true);
-    setError("");
-    try {
-      const value = await call<{
-        subscriptions: number;
-        notifications: number;
-        messages: number;
-      }>("cleanup_subscriptions", {});
-      setNotice(
-        `已清理：删除订阅 ${value.subscriptions} 条、通知 ${value.notifications} 条、消息 ${value.messages} 条。`,
-      );
-      setCursorStack([]);
-      setCursor(null);
-      triggerRefresh();
-    } catch (e) {
-      setError((e as Error).message);
-    } finally {
-      setBusy(false);
-    }
-  }
-
-  async function saveCleanupSettings() {
-    if (!cleanupSettings) return;
-    setCleanupSaving(true);
-    setCleanupError("");
-    setCleanupMessage("");
-    try {
-      const saved = await call<CleanupSettingsView>("cleanup_settings_save", {
-        auto_cleanup: cleanupSettings.auto_cleanup,
-        relay_retention_days: cleanupSettings.relay_retention_days,
-        subscription_retention_days: cleanupSettings.subscription_retention_days,
-      });
-      cleanupDirty.current = false;
-      setCleanupSettings(saved);
-      setSavedCleanupSettings(saved);
-      setCleanupMessage("清理设置已保存。现有记录不会立即删除。");
-    } catch (e) {
-      setCleanupError((e as Error).message);
-    } finally {
-      setCleanupSaving(false);
     }
   }
 
@@ -777,109 +634,15 @@ export function AgentRelayPanel({ rpc, openSession }: PanelProps) {
     setCursor(null);
   };
 
-  const starLink = h(
-    "a",
-    {
-      href: "https://github.com/4Nz/dsh-conch",
-      target: "_blank",
-      rel: "noopener noreferrer",
-      className: "btn-star",
-      "data-dsh-part": "star-link",
-      "aria-label": "点个 star",
-      title: "前往 GitHub 为 Conch 海螺点个 Star",
+  const generalPane = useConchSettingsPane({
+    call,
+    active: tab === "setup" && setup.installAgent === "general",
+    panelBusy: busy,
+    onCleaned: () => {
+      setCursorStack([]);
+      setCursor(null);
+      triggerRefresh();
     },
-    h(
-      "span",
-      { className: "star-ico", "aria-hidden": "true" },
-      h(
-        "svg",
-        {
-          viewBox: "0 0 24 24",
-          width: "13",
-          height: "13",
-          fill: "currentColor",
-          xmlns: "http://www.w3.org/2000/svg",
-        },
-        h("path", {
-          d: "M12 2.4l2.92 5.91 6.53.95-4.72 4.6 1.11 6.5L12 17.28l-5.84 3.08 1.11-6.5-4.72-4.6 6.53-.95L12 2.4z",
-        }),
-      ),
-    ),
-    "点个 star",
-  );
-
-  const issueLink = h(
-    "a",
-    {
-      href: "https://github.com/4Nz/dsh-conch/issues/new",
-      target: "_blank",
-      rel: "noopener noreferrer",
-      className: "btn-feedback",
-      "data-dsh-part": "issue-link",
-      "aria-label": "反馈 Issue",
-      title: "前往 GitHub 提交问题或反馈",
-    },
-    h(
-      "span",
-      { className: "issue-ico", "aria-hidden": "true" },
-      h(
-        "svg",
-        {
-          viewBox: "0 0 24 24",
-          width: "14",
-          height: "14",
-          fill: "none",
-          stroke: "currentColor",
-          strokeWidth: "1.8",
-          strokeLinecap: "round",
-          strokeLinejoin: "round",
-          xmlns: "http://www.w3.org/2000/svg",
-        },
-        h("path", { d: "M12 3.5 20 8v8l-8 4.5L4 16V8l8-4.5Z" }),
-        h("path", { d: "M12 8v5m0 3h.01" }),
-      ),
-    ),
-    "反馈 Issue",
-  );
-
-  const generalPane = renderGeneralSettingsPane({
-    snapshot: aliasSnapshot,
-    draft: aliasDraft,
-    editingAliases,
-    onEditAliases: setEditingAliases,
-    loading: aliasLoading,
-    saving: aliasSaving,
-    error: aliasError,
-    message: aliasMessage,
-    busy,
-    onChangeDraft: (id, patch) => {
-      aliasDirty.current = true;
-      setAliasMessage("");
-      setAliasError("");
-      setAliasDraft((prev) => ({
-        ...prev,
-        [id]: { ...prev[id], ...patch },
-      }));
-    },
-    onSave: (agents) => void saveAliases(agents),
-    onReset: () => void saveAliases(),
-    onCleanupOld: () => void cleanupOld(),
-    cleanupSettings,
-    savedCleanupSettings,
-    cleanupLoading,
-    cleanupSaving,
-    cleanupDirty: cleanupDirty.current,
-    cleanupError,
-    cleanupMessage,
-    onChangeCleanupSettings: (patch) => {
-      cleanupDirty.current = true;
-      setCleanupMessage("");
-      setCleanupError("");
-      setCleanupSettings((previous) =>
-        previous ? { ...previous, ...patch } : previous,
-      );
-    },
-    onSaveCleanupSettings: () => void saveCleanupSettings(),
   });
 
   return h(
@@ -955,8 +718,7 @@ export function AgentRelayPanel({ rpc, openSession }: PanelProps) {
       h(
         "div",
         { className: "topbar-actions" },
-        starLink,
-        issueLink,
+        ...projectLinks(),
         tab === "setup"
           ? h(
               "button",
