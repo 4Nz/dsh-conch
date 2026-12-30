@@ -96,10 +96,6 @@ const NAV_AGENTS: readonly {
   { id: "workbuddy", name: "WorkBuddy", sub: "远程通道 · 飞书" },
 ];
 
-const LOCAL_AGENTS = NAV_AGENTS.filter(
-  (a) => a.id !== "doubao" && a.id !== "workbuddy",
-);
-
 function agentDisplayName(agent: string): string {
   return NAV_AGENTS.find((a) => a.id === agent)?.name ?? agent;
 }
@@ -193,7 +189,6 @@ export interface InstallDrawerContext {
   enableAgySandbox: boolean;
   onToggleSandbox: (enabled: boolean) => void;
   setupOverview?: SetupOverview | null;
-  recentInstalledSkills?: Record<string, string[]>;
   setupReport: SetupReport | null;
   probe: ProbeState | null;
   doubaoAuth?: DoubaoAccessView | null;
@@ -201,13 +196,11 @@ export interface InstallDrawerContext {
   doubaoModeBusy?: boolean;
   doubaoBusy?: boolean;
   doubaoError?: string;
-  doubaoDistributing?: string | null;
   onDoubaoAction?: (action: "login" | "check" | "cancel" | "logout") => void;
   onUpdateDoubaoMode?: (patch: DoubaoModePatch) => void;
   cliProgress?: DoubaoInstallProgress | null;
   onInstallDoubaoCli?: () => void;
   onLaunchDoubaoCliLogin?: () => void;
-  onInstallDoubaoToAgent?: (agent: string) => void;
   workbuddyStatus?: WorkBuddyStatusView | null;
   workbuddyDraft?: {
     client_id: string;
@@ -219,7 +212,6 @@ export interface InstallDrawerContext {
   workbuddyBusy?: boolean;
   workbuddyTesting?: boolean;
   workbuddyError?: string;
-  workbuddyDistributing?: string | null;
   onSetWorkBuddyMode?: (mode: WorkBuddyMode) => void;
   onDiscoverWorkBuddy?: () => void;
   onTestWorkBuddyConnection?: () => void;
@@ -238,7 +230,6 @@ export interface InstallDrawerContext {
     action: "auth_start" | "auth_cancel" | "check" | "disconnect",
   ) => void;
   onCompleteWorkBuddyAuth?: () => void;
-  onInstallWorkBuddyToAgent?: (agent: string) => void;
   onSyncAll?: () => void;
   installError: string;
   setupMessage: string;
@@ -264,7 +255,6 @@ export function renderInstallDrawer(ctx: InstallDrawerContext) {
     enableAgySandbox,
     onToggleSandbox,
     setupOverview = null,
-    recentInstalledSkills = {},
     setupReport,
     probe,
     doubaoAuth,
@@ -272,13 +262,11 @@ export function renderInstallDrawer(ctx: InstallDrawerContext) {
     doubaoModeBusy = false,
     doubaoBusy = false,
     doubaoError = "",
-    doubaoDistributing = null,
     onDoubaoAction,
     onUpdateDoubaoMode,
     cliProgress,
     onInstallDoubaoCli,
     onLaunchDoubaoCliLogin,
-    onInstallDoubaoToAgent,
     workbuddyStatus = null,
     workbuddyDraft = {
       client_id: "",
@@ -290,7 +278,6 @@ export function renderInstallDrawer(ctx: InstallDrawerContext) {
     workbuddyBusy = false,
     workbuddyTesting = false,
     workbuddyError = "",
-    workbuddyDistributing = null,
     onSetWorkBuddyMode,
     onDiscoverWorkBuddy,
     onTestWorkBuddyConnection,
@@ -299,7 +286,6 @@ export function renderInstallDrawer(ctx: InstallDrawerContext) {
     onResetWorkBuddyConfig,
     onWorkBuddyAction,
     onCompleteWorkBuddyAuth,
-    onInstallWorkBuddyToAgent,
     onSyncAll,
     installError,
     setupMessage,
@@ -469,82 +455,6 @@ export function renderInstallDrawer(ctx: InstallDrawerContext) {
       "共用本机私有凭证，已正常的项不会覆盖，修改前自动备份。",
     ),
   );
-
-  function renderDoubaoDistributionSection() {
-    return h(
-      "div",
-      { className: "setup-section", "data-dsh-part": "doubao-distribution" },
-      h(
-        "div",
-        { className: "setup-section-head" },
-        h(
-          "span",
-          { className: "setup-section-title" },
-          "其他 Agent → 豆包",
-        ),
-        h(
-          "span",
-          { className: "muted small" },
-          "为需要调用豆包的 Agent 安装通知技能",
-        ),
-      ),
-      h(
-        "div",
-        { className: "setup-dist-grid" },
-        ...LOCAL_AGENTS.map((entry) => {
-          const row = setupOverview?.agents?.find(
-            (a) => a.agent === entry.id,
-          );
-          const hasSkill =
-            (row?.installed_optional_skills?.includes("doubao-notify") ??
-              false) ||
-            (recentInstalledSkills[entry.id]?.includes("doubao-notify") ??
-              false);
-          const detected = row ? Boolean(row.detected || row.configured) : true;
-          const isBusyThis = doubaoDistributing === entry.id;
-          return h(
-            "div",
-            {
-              key: entry.id,
-              className: "setup-dist-row",
-              "data-dsh-part": "doubao-dist-row",
-              "data-target-agent": entry.id,
-            },
-            h(
-              "div",
-              { className: "row" },
-              agentMark(entry.id),
-              h(
-                "span",
-                { className: "small" },
-                entry.name,
-                !detected &&
-                  h("span", { className: "muted" }, "（未检测到）"),
-              ),
-            ),
-            hasSkill
-              ? h("span", { className: "setup-pill ok" }, "已安装")
-              : onInstallDoubaoToAgent &&
-                  h(
-                    "button",
-                    {
-                      type: "button",
-                      "data-dsh-part": "doubao-dist-btn",
-                      "data-target-agent": entry.id,
-                      disabled:
-                        busy ||
-                        installBusy ||
-                        doubaoBusy ||
-                        Boolean(doubaoDistributing),
-                      onClick: () => onInstallDoubaoToAgent(entry.id),
-                    },
-                    isBusyThis ? "安装中…" : "补装",
-                  ),
-          );
-        }),
-      ),
-    );
-  }
 
   function renderDoubaoModeSwitchCard() {
     return h(
@@ -979,7 +889,6 @@ export function renderInstallDrawer(ctx: InstallDrawerContext) {
               ),
             ),
           ),
-        renderDoubaoDistributionSection(),
         setupMessage &&
           h("p", { role: "status", className: "good small" }, setupMessage),
         installError &&
@@ -1072,7 +981,7 @@ export function renderInstallDrawer(ctx: InstallDrawerContext) {
           h(
             "p",
             { className: "muted small" },
-            "浏览器登录后即可使用豆包问答与信息检索，也可通过 doubao-notify 接收其他 Agent 的消息。",
+            "浏览器登录后即可使用豆包问答与信息检索；在其他 Agent 页签勾选 doubao-notify 即可调用豆包。",
           ),
         ),
         h(
@@ -1126,7 +1035,6 @@ export function renderInstallDrawer(ctx: InstallDrawerContext) {
           doubaoError &&
             h("p", { className: "error small", role: "alert" }, doubaoError),
         ),
-        renderDoubaoDistributionSection(),
         setupMessage &&
           h("p", { role: "status", className: "good small" }, setupMessage),
         installError &&
@@ -1335,82 +1243,6 @@ export function renderInstallDrawer(ctx: InstallDrawerContext) {
           ),
         ),
     ];
-  }
-
-  function renderWorkBuddyDistributionSection() {
-    return h(
-      "div",
-      { className: "setup-section", "data-dsh-part": "workbuddy-distribution" },
-      h(
-        "div",
-        { className: "setup-section-head" },
-        h(
-          "span",
-          { className: "setup-section-title" },
-          "其他 Agent → WorkBuddy",
-        ),
-        h(
-          "span",
-          { className: "muted small" },
-          "为需要调用 WorkBuddy 本地助理的 Agent 安装通知技能",
-        ),
-      ),
-      h(
-        "div",
-        { className: "setup-dist-grid" },
-        ...LOCAL_AGENTS.map((entry) => {
-          const row = setupOverview?.agents?.find(
-            (a) => a.agent === entry.id,
-          );
-          const hasSkill =
-            (row?.installed_optional_skills?.includes("workbuddy-notify") ??
-              false) ||
-            (recentInstalledSkills[entry.id]?.includes("workbuddy-notify") ??
-              false);
-          const detected = row ? Boolean(row.detected || row.configured) : true;
-          const isBusyThis = workbuddyDistributing === entry.id;
-          return h(
-            "div",
-            {
-              key: entry.id,
-              className: "setup-dist-row",
-              "data-dsh-part": "workbuddy-dist-row",
-              "data-target-agent": entry.id,
-            },
-            h(
-              "div",
-              { className: "row" },
-              agentMark(entry.id),
-              h(
-                "span",
-                { className: "small" },
-                entry.name,
-                !detected &&
-                  h("span", { className: "muted" }, "（未检测到）"),
-              ),
-            ),
-            hasSkill
-              ? h("span", { className: "setup-pill ok" }, "已安装")
-              : onInstallWorkBuddyToAgent &&
-                  h(
-                    "button",
-                    {
-                      type: "button",
-                      "data-dsh-part": "workbuddy-dist-btn",
-                      "data-target-agent": entry.id,
-                      disabled:
-                        busy ||
-                        installBusy ||
-                        workbuddyBusy ||
-                        Boolean(workbuddyDistributing),
-                      onClick: () => onInstallWorkBuddyToAgent(entry.id),
-                    },
-                    isBusyThis ? "安装中…" : "补装",
-                  ),
-          );
-        }),
-      ),
-    );
   }
 
   function renderWorkBuddyModeSwitchCard() {
@@ -1639,7 +1471,6 @@ export function renderInstallDrawer(ctx: InstallDrawerContext) {
             h("p", { className: "error small", role: "alert" }, workbuddyError),
         ),
         ...renderWorkBuddySkillSection(),
-        renderWorkBuddyDistributionSection(),
         setupMessage &&
           h("p", { role: "status", className: "good small" }, setupMessage),
         installError &&
@@ -1694,8 +1525,7 @@ export function renderInstallDrawer(ctx: InstallDrawerContext) {
                 busy ||
                 installBusy ||
                 workbuddyBusy ||
-                workbuddyTesting ||
-                Boolean(workbuddyDistributing),
+                workbuddyTesting,
               onClick: () => onRunSetup("setup_install"),
             },
             installBusy ? "安装中…" : "安装 / 修复",
@@ -2019,7 +1849,6 @@ export function renderInstallDrawer(ctx: InstallDrawerContext) {
             h("p", { className: "error small", role: "alert" }, workbuddyError),
         ),
         ...renderWorkBuddySkillSection(),
-        renderWorkBuddyDistributionSection(),
         setupMessage &&
           h("p", { role: "status", className: "good small" }, setupMessage),
         installError &&
@@ -2086,8 +1915,7 @@ export function renderInstallDrawer(ctx: InstallDrawerContext) {
               disabled:
                 busy ||
                 installBusy ||
-                workbuddyBusy ||
-                Boolean(workbuddyDistributing),
+                workbuddyBusy,
               onClick: () => onRunSetup("setup_install"),
             },
             installBusy ? "安装中…" : "安装 / 修复",

@@ -188,6 +188,10 @@ test("前置安装抽屉：豆包页签支持 web / cli 二选一互斥切换、
   assert.match(modeText("cli"), /推荐.*豆包官方 CLI.*多 Agent 接力/);
   assert.ok(ui.nodes(tree).find((n) => n.props?.["data-dsh-part"] === "doubao-auth-guide"));
   assert.equal(ui.nodes(tree).some((n) => n.props?.["data-dsh-part"] === "doubao-cli-status"), false);
+  assert.equal(ui.nodes(tree).find((n) => n.props?.["data-dsh-part"] === "doubao-distribution"), undefined);
+  const webText = ui.nodes(tree).flatMap((n) => n.children.filter((c) => typeof c === "string")).join(" ");
+  assert.equal(webText.includes("其他 Agent → 豆包"), false);
+  assert.match(webText, /在其他 Agent 页签勾选 doubao-notify 即可调用豆包/);
 
   // 点击切换到本地 CLI 模式（未安装态）
   ui.nodes(tree).find((n) => n.props?.["data-doubao-mode"] === "cli").props.onClick();
@@ -266,16 +270,34 @@ test("前置安装抽屉：豆包页签支持 web / cli 二选一互斥切换、
   const installBtn = ui.nodes(tree).find((n) => n.type === "button" && n.children.includes("安装 / 修复技能"));
   assert.ok(installBtn);
   assert.equal(installBtn.props.disabled, false);
+  assert.equal(ui.nodes(tree).find((n) => n.props?.["data-dsh-part"] === "doubao-distribution"), undefined);
   installBtn.props.onClick();
   await ui.flush(); tree = ui.render();
   assert.ok(calls.some((c) => c.endpoint === "setup_install" && c.args?.agent === "doubao"));
 });
 
-test("豆包补装 0ms 状态同步：setup_overview 挂起未返回前 Grok 按钮立即变为「已安装」", async () => {
-  const installedSkills = { claude: [], codex: [], agy: [], hermes: [], grok: [] };
+test("豆包页签（网页与 CLI 模式）统一不渲染「其他 Agent → 豆包」分发区块，CLI 技能安装保持 0ms 状态更新", async () => {
+  const installedDoubaoSkills = [];
   let overviewCalls = 0;
   let resolveSlowOverview;
-  let resolveGrokInstall;
+  let resolveDoubaoInstall;
+  const cliStatus = {
+    installed: true,
+    version: "2.42.1",
+    command: "/opt/homebrew/bin/doubao",
+    state: "connected",
+    user_id: "2390787058045556",
+    device_id: "1668383531864904",
+    message: "豆包 CLI 已登录",
+    install_command: "npm i -g @bytedance/doubao-cli",
+    login_command: "doubao login",
+    skills_dir: "/Users/demo/.agents/skills",
+  };
+  const catalog = [
+    { name: "claude-notify", label: "向 Claude 发送消息", target_agent: "claude", available: true, reason: null },
+    { name: "workbuddy-notify", label: "向 WorkBuddy 发送消息", target_agent: "workbuddy", available: true, reason: null },
+    { name: "doubao-notify", label: "向豆包发送消息", target_agent: "doubao", available: true, reason: null },
+  ];
 
   const makeOverview = () => ({
     plugin_version: "0.4.4",
@@ -288,23 +310,33 @@ test("豆包补装 0ms 状态同步：setup_overview 挂起未返回前 Grok 按
     show_banner: false,
     checked_at: Date.now(),
     agents: [
-      { agent: "claude", configured: true, detected: true, overall: "ok", version: "2.1.0", installed_optional_skills: [...installedSkills.claude], outdated: [], missing: [], conflict: [], updated_items: [], next_steps: [] },
-      { agent: "codex", configured: true, detected: true, overall: "ok", version: "0.99.0", installed_optional_skills: [...installedSkills.codex], outdated: [], missing: [], conflict: [], updated_items: [], next_steps: [] },
-      { agent: "agy", configured: true, detected: true, overall: "ok", version: "1.0.0", installed_optional_skills: [...installedSkills.agy], outdated: [], missing: [], conflict: [], updated_items: [], next_steps: [] },
-      { agent: "hermes", configured: true, detected: true, overall: "ok", version: "0.4.0", installed_optional_skills: [...installedSkills.hermes], outdated: [], missing: [], conflict: [], updated_items: [], next_steps: [] },
-      { agent: "grok", configured: true, detected: true, overall: "ok", version: "0.3.0", installed_optional_skills: [...installedSkills.grok], outdated: [], missing: [], conflict: [], updated_items: [], next_steps: [] },
+      { agent: "claude", configured: true, detected: true, overall: "ok", version: "2.1.0", installed_optional_skills: [], outdated: [], missing: [], conflict: [], updated_items: [], next_steps: [] },
     ],
     doubao: {
-      mode: "web",
+      mode: "cli",
       cli_model: null,
       cli_permission_mode: "ask_always",
       configured: true,
-      auth: { state: "connected", message: "豆包已连接" },
+      auth: { state: "connected", message: "豆包 CLI 已连接" },
+      cli: cliStatus,
       installed_on: [],
     },
+    workbuddy: {
+      mode: "remote-channel",
+      channel: "feishu",
+      configured: true,
+      state: "authorized",
+      message: "已就绪",
+      online: true,
+      installed_on: [],
+      skills_dir: "/Users/demo/.workbuddy/skills",
+      core_skills_installed: true,
+      installed_skills: [],
+    },
     detected_agents: {
-      grok: { installed: true, reason: "Grok 0.3.0" },
-      doubao: { installed: true, reason: "豆包已连接" },
+      claude: { installed: true, reason: "Claude 2.1.0" },
+      workbuddy: { installed: true, reason: "WorkBuddy 已就绪" },
+      doubao: { installed: true, reason: "豆包 CLI 已连接" },
     },
   });
 
@@ -313,7 +345,7 @@ test("豆包补装 0ms 状态同步：setup_overview 挂起未返回前 Grok 按
       const endpoint = method.split("/").at(-1);
       if (endpoint === "list") return { ok: true, value: { items: [] } };
       if (endpoint === "agents") return { ok: true, value: [] };
-      if (endpoint === "team_doubao") return { ok: true, value: { state: "connected", message: "豆包已连接" } };
+      if (endpoint === "setup_doubao_cli_install_status") return { ok: true, value: { stage: "idle", message: "", elapsed: 0 } };
       if (endpoint === "setup_overview") {
         overviewCalls += 1;
         if (overviewCalls === 1) return { ok: true, value: makeOverview() };
@@ -321,18 +353,39 @@ test("豆包补装 0ms 状态同步：setup_overview 挂起未返回前 Grok 按
           resolveSlowOverview = () => resolve({ ok: true, value: makeOverview() });
         });
       }
-      if (endpoint === "setup_install" && args.agent === "grok") {
+      if (endpoint === "setup_check" && args.agent === "doubao") {
+        return {
+          ok: true,
+          value: {
+            agent: "doubao",
+            overall: "needs_action",
+            version: cliStatus.version,
+            items: [
+              { key: "doubao_cli", status: "ok", message: cliStatus.message },
+              { key: "doubao_cli_auth", status: "ok", message: cliStatus.message },
+              { key: "skill", status: "missing", message: "未安装" },
+            ],
+            doubao_cli: cliStatus,
+            optional_skills: catalog,
+            installed_optional_skills: [...installedDoubaoSkills],
+            next_steps: [],
+          },
+        };
+      }
+      if (endpoint === "setup_install" && args.agent === "doubao") {
         return await new Promise((resolve) => {
-          resolveGrokInstall = () => {
-            installedSkills.grok = [...(args.optional_skills ?? [])];
+          resolveDoubaoInstall = () => {
+            installedDoubaoSkills.splice(0, installedDoubaoSkills.length, ...(args.optional_skills ?? []));
             resolve({
               ok: true,
               value: {
-                agent: "grok",
+                agent: "doubao",
                 overall: "changed",
-                version: "0.3.0",
-                items: [{ key: "doubao-notify", status: "ok", action: "installed", message: "已安装" }],
-                installed_optional_skills: [...installedSkills.grok],
+                version: cliStatus.version,
+                items: [{ key: "skill", status: "ok", action: "installed", message: "已安装" }],
+                doubao_cli: cliStatus,
+                optional_skills: catalog,
+                installed_optional_skills: [...installedDoubaoSkills],
                 next_steps: [],
               },
             });
@@ -350,32 +403,24 @@ test("豆包补装 0ms 状态同步：setup_overview 挂起未返回前 Grok 按
   ui.nodes(tree).find((n) => n.props?.["data-dsh-part"] === "panel-tab" && n.props["data-tab"] === "setup").props.onClick();
   tree = ui.render(); await ui.flush(); tree = ui.render();
   ui.nodes(tree).find((n) => n.props?.["data-dsh-part"] === "setup-agent-tab" && n.props["data-agent"] === "doubao").props.onClick();
-  tree = ui.render(); await ui.flush(); tree = ui.render();
+  tree = ui.render(); await ui.flush(); tree = ui.render(); await ui.flush(); tree = ui.render();
 
-  const grokBtn = ui.nodes(tree).find((n) => n.props?.["data-dsh-part"] === "doubao-dist-btn" && n.props["data-target-agent"] === "grok");
-  assert.ok(grokBtn);
-  assert.equal(grokBtn.children[0], "补装");
-  grokBtn.props.onClick();
+  assert.equal(ui.nodes(tree).find((n) => n.props?.["data-dsh-part"] === "doubao-distribution"), undefined);
+  assert.equal(textOf(tree).includes("其他 Agent → 豆包"), false);
+  const skillGrid = ui.nodes(tree).find((n) => n.props?.["data-dsh-part"] === "setup-skill-grid");
+  assert.ok(skillGrid);
+
+  const installBtn = ui.nodes(tree).find((n) => n.type === "button" && n.children.includes("安装 / 修复技能"));
+  assert.ok(installBtn);
+  installBtn.props.onClick();
   tree = ui.render();
-  const grokBtnBusy = ui.nodes(tree).find((n) => n.props?.["data-dsh-part"] === "doubao-dist-btn" && n.props["data-target-agent"] === "grok");
-  assert.equal(grokBtnBusy.props.disabled, true);
-  assert.equal(grokBtnBusy.children[0], "安装中…");
-
-  resolveGrokInstall();
+  resolveDoubaoInstall();
   await ui.flush(); tree = ui.render();
 
-  const statusEl = ui.nodes(tree).find((n) => n.props?.role === "status" && String(n.props?.className).includes("good"));
-  assert.ok(statusEl);
-  assert.match(textOf(statusEl), /已为 Grok 安装 doubao-notify 接力 Skill/);
-  const grokRow = ui.nodes(tree).find((n) => n.props?.["data-dsh-part"] === "doubao-dist-row" && n.props["data-target-agent"] === "grok");
-  assert.match(textOf(grokRow), /已安装/, "setup_overview 挂起未返回前，豆包补装的 Grok 按钮应已 0ms 切换为「已安装」");
-  assert.equal(
-    ui.nodes(tree).find((n) => n.props?.["data-dsh-part"] === "doubao-dist-btn" && n.props["data-target-agent"] === "grok"),
-    undefined,
-  );
+  const skillGridAfter = ui.nodes(tree).find((n) => n.props?.["data-dsh-part"] === "setup-skill-grid");
+  assert.match(textOf(skillGridAfter), /已安装/, "setup_overview 挂起未返回前，豆包 CLI 技能卡片应已 0ms 切换为「已安装」");
 
   resolveSlowOverview?.();
   await ui.flush(); tree = ui.render();
-  const grokRowAfter = ui.nodes(tree).find((n) => n.props?.["data-dsh-part"] === "doubao-dist-row" && n.props["data-target-agent"] === "grok");
-  assert.match(textOf(grokRowAfter), /已安装/);
+  assert.equal(ui.nodes(tree).find((n) => n.props?.["data-dsh-part"] === "doubao-distribution"), undefined);
 });

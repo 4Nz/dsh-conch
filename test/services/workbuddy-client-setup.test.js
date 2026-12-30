@@ -440,20 +440,9 @@ test("Conch 海螺 → 配置 → WorkBuddy：双模式 + 标准两列 Skill 勾
   const skillGridAfter = ui.nodes(tree).find((n) => n.props?.["data-dsh-part"] === "setup-skill-grid");
   assert.match(textOf(skillGridAfter), /已安装/);
 
-  // 1a) 校验底部「其他 Agent → WorkBuddy」快捷补装区
-  const distSection = ui.nodes(tree).find((n) => n.props?.["data-dsh-part"] === "workbuddy-distribution");
-  assert.ok(distSection);
-  assert.match(textOf(distSection), /其他 Agent → WorkBuddy/);
-  const distRows = ui.nodes(distSection).filter((n) => n.props?.["data-dsh-part"] === "workbuddy-dist-row");
-  assert.deepEqual(distRows.map((r) => r.props["data-target-agent"]), ["claude", "codex", "agy", "hermes", "grok"]);
-
-  const codexBtn = ui.nodes(distSection).find((n) => n.props?.["data-dsh-part"] === "workbuddy-dist-btn" && n.props["data-target-agent"] === "codex");
-  assert.ok(codexBtn);
-  codexBtn.props.onClick();
-  await ui.flush(); tree = ui.render(); await ui.flush(); tree = ui.render();
-  assert.ok(calls.some((c) => c.endpoint === "setup_install" && c.args?.agent === "codex" && c.args?.optional_skills?.includes("workbuddy-notify")));
-  const codexRowAfter = ui.nodes(tree).find((n) => n.props?.["data-dsh-part"] === "workbuddy-dist-row" && n.props["data-target-agent"] === "codex");
-  assert.match(textOf(codexRowAfter), /已安装/);
+  // 1a) 校验底部不再渲染冗余的「其他 Agent → WorkBuddy」分发区块
+  assert.equal(ui.nodes(tree).find((n) => n.props?.["data-dsh-part"] === "workbuddy-distribution"), undefined);
+  assert.equal(textOf(tree).includes("其他 Agent → WorkBuddy"), false);
 
   buttonByText("重新检测").props.onClick();
   await ui.flush(); tree = ui.render(); await ui.flush(); tree = ui.render();
@@ -477,7 +466,8 @@ test("Conch 海螺 → 配置 → WorkBuddy：双模式 + 标准两列 Skill 勾
   assert.ok(ui.nodes(tree).find((n) => n.props?.["data-dsh-part"] === "workbuddy-auth-card"));
   assert.ok(ui.nodes(tree).find((n) => n.props?.["data-dsh-part"] === "setup-skill-grid"));
   assert.ok(ui.nodes(tree).find((n) => n.props?.["data-dsh-part"] === "workbuddy-install-btn"));
-  assert.ok(ui.nodes(tree).find((n) => n.props?.["data-dsh-part"] === "workbuddy-distribution"));
+  assert.equal(ui.nodes(tree).find((n) => n.props?.["data-dsh-part"] === "workbuddy-distribution"), undefined);
+  assert.equal(textOf(tree).includes("其他 Agent → WorkBuddy"), false);
 
   inputByLabel("WorkBuddy Client ID").props.onChange({ target: { value: "wb_ui_app" } });
   inputByLabel("WorkBuddy Client Secret").props.onChange({ target: { value: "sk_ui_never_echo" } });
@@ -518,11 +508,10 @@ test("Conch 海螺 → 配置 → WorkBuddy：双模式 + 标准两列 Skill 勾
   assertOfficialWorkBuddyLogo(relayRow, "接力历史列表");
 });
 
-test("WorkBuddy 补装与安装/修复 0ms 状态同步：setup_overview 挂起未返回前按钮立即切换为「已安装」且慢响应不回闪", async () => {
+test("WorkBuddy 安装/修复 0ms 状态同步：setup_overview 挂起未返回前技能卡片立即切换为「已安装」且慢响应不回闪", async () => {
   const installedSkills = { claude: [], codex: [], agy: [], hermes: [], grok: [], workbuddy: [] };
   let overviewCalls = 0;
   const deferredOverviews = [];
-  let resolveGrokInstall;
   let resolveWbInstall;
 
   const makeOverview = () => ({
@@ -549,9 +538,9 @@ test("WorkBuddy 补装与安装/修复 0ms 状态同步：setup_overview 挂起�
       state: "authorized",
       message: "已自动接通飞书远程通道",
       online: true,
-      installed_on: ["claude", "codex", "agy", "hermes", "grok"].filter((a) => installedSkills[a].includes("workbuddy-notify")),
+      installed_on: [],
       skills_dir: "/Users/demo/.workbuddy/skills",
-      core_skills_installed: false,
+      core_skills_installed: installedSkills.workbuddy.length > 0,
       installed_skills: [...installedSkills.workbuddy],
     },
     detected_agents: {
@@ -572,7 +561,6 @@ test("WorkBuddy 补装与安装/修复 0ms 状态同步：setup_overview 挂起�
       if (endpoint === "setup_overview") {
         overviewCalls += 1;
         if (overviewCalls === 1) return { ok: true, value: makeOverview() };
-        // 后续所有 setup_overview 全部人为挂起，模拟极慢的后端探测
         return await new Promise((resolve) => {
           deferredOverviews.push(resolve);
         });
@@ -616,24 +604,6 @@ test("WorkBuddy 补装与安装/修复 0ms 状态同步：setup_overview 挂起�
           },
         };
       }
-      if (endpoint === "setup_install" && args.agent === "grok") {
-        return await new Promise((resolve) => {
-          resolveGrokInstall = () => {
-            installedSkills.grok = [...(args.optional_skills ?? [])];
-            resolve({
-              ok: true,
-              value: {
-                agent: "grok",
-                overall: "changed",
-                version: "0.3.0",
-                items: [{ key: "workbuddy-notify", status: "ok", action: "installed", message: "已安装" }],
-                installed_optional_skills: [...installedSkills.grok],
-                next_steps: [],
-              },
-            });
-          };
-        });
-      }
       if (endpoint === "setup_install" && args.agent === "workbuddy") {
         return await new Promise((resolve) => {
           resolveWbInstall = () => {
@@ -672,35 +642,15 @@ test("WorkBuddy 补装与安装/修复 0ms 状态同步：setup_overview 挂起�
   ui.nodes(tree).find((n) => n.props?.["data-dsh-part"] === "setup-agent-tab" && n.props["data-agent"] === "workbuddy").props.onClick();
   tree = ui.render(); await ui.flush(); tree = ui.render(); await ui.flush(); tree = ui.render();
 
-  // 1) 点击 Grok「补装」：请求在途立即显示禁用态「安装中…」
-  const grokBtn = ui.nodes(tree).find((n) => n.props?.["data-dsh-part"] === "workbuddy-dist-btn" && n.props["data-target-agent"] === "grok");
-  assert.ok(grokBtn);
-  assert.equal(grokBtn.children[0], "补装");
-  grokBtn.props.onClick();
-  tree = ui.render();
-  const grokBtnBusy = ui.nodes(tree).find((n) => n.props?.["data-dsh-part"] === "workbuddy-dist-btn" && n.props["data-target-agent"] === "grok");
-  assert.ok(grokBtnBusy);
-  assert.equal(grokBtnBusy.props.disabled, true, "补装进行中按钮应立即禁用防止重复点击");
-  assert.equal(grokBtnBusy.children[0], "安装中…");
+  assert.equal(ui.nodes(tree).find((n) => n.props?.["data-dsh-part"] === "workbuddy-distribution"), undefined);
 
-  // 2) Grok setup_install 返回成功，而后台 setup_overview 仍挂起未返回！
+  // 触发一次挂起的旧 setup_overview（模拟比 setup_install 更早发起、但更晚返回的慢快照）
   const staleSnapshot = makeOverview();
-  resolveGrokInstall();
+  ui.nodes(tree).find((n) => n.type === "button" && n.children.includes("重新检测")).props.onClick();
   await ui.flush(); tree = ui.render();
+  assert.equal(deferredOverviews.length, 1);
 
-  assert.equal(deferredOverviews.length, 1, "后台 setup_overview 仍在挂起未返回");
-  const statusEl = ui.nodes(tree).find((n) => n.props?.role === "status" && String(n.props?.className).includes("good"));
-  assert.ok(statusEl, "绿字提示应已同步展示");
-  assert.match(textOf(statusEl), /已为 Grok 安装 workbuddy-notify 接力 Skill/);
-  const grokRow = ui.nodes(tree).find((n) => n.props?.["data-dsh-part"] === "workbuddy-dist-row" && n.props["data-target-agent"] === "grok");
-  assert.match(textOf(grokRow), /已安装/, "setup_overview 尚未返回前，Grok 按钮必须已 0ms 切换为「已安装」");
-  assert.equal(
-    ui.nodes(tree).find((n) => n.props?.["data-dsh-part"] === "workbuddy-dist-btn" && n.props["data-target-agent"] === "grok"),
-    undefined,
-    "Grok 卡片右侧不应再停留在「补装」按钮",
-  );
-
-  // 3) 紧接着点击「安装 / 修复」（此时第 1 个挂起的 setup_overview 仍未返回）
+  // 点击「安装 / 修复」：请求在途立即进入禁用态「安装中…」
   const installBtn = ui.nodes(tree).find((n) => n.props?.["data-dsh-part"] === "workbuddy-install-btn");
   assert.ok(installBtn);
   installBtn.props.onClick();
@@ -709,21 +659,24 @@ test("WorkBuddy 补装与安装/修复 0ms 状态同步：setup_overview 挂起�
   assert.equal(installBtnBusy.props.disabled, true);
   assert.equal(installBtnBusy.children[0], "安装中…");
 
+  // setup_install 返回成功，而后台 setup_overview 均仍挂起未返回！
   resolveWbInstall();
   await ui.flush(); tree = ui.render();
-  assert.equal(deferredOverviews.length, 2, "两次后台 setup_overview 均仍挂起");
+  assert.equal(deferredOverviews.length, 2, "后台 setup_overview 均仍挂起未返回");
+  const statusEl = ui.nodes(tree).find((n) => n.props?.role === "status" && String(n.props?.className).includes("good"));
+  assert.ok(statusEl, "绿字提示应已同步展示");
   const gridAfterWb = ui.nodes(tree).find((n) => n.props?.["data-dsh-part"] === "setup-skill-grid");
   assert.match(textOf(gridAfterWb), /已安装/, "WorkBuddy 安装 / 修复返回瞬间技能卡片即显示「已安装」");
 
-  // 4) 模拟早先发起的旧 setup_overview 晚到返回过期快照（不含 grok 的 workbuddy-notify）：绝不得回闪成「补装」
+  // 模拟早先发起的旧 setup_overview 晚到返回过期快照：overviewSeq 应将其丢弃，不回闪
   deferredOverviews[0]({ ok: true, value: staleSnapshot });
   await ui.flush(); tree = ui.render();
-  const grokRowAfterStale = ui.nodes(tree).find((n) => n.props?.["data-dsh-part"] === "workbuddy-dist-row" && n.props["data-target-agent"] === "grok");
-  assert.match(textOf(grokRowAfterStale), /已安装/, "过期的后台 setup_overview 返回不得将 Grok 回闪成「补装」");
+  const gridAfterStale = ui.nodes(tree).find((n) => n.props?.["data-dsh-part"] === "setup-skill-grid");
+  assert.match(textOf(gridAfterStale), /已安装/, "过期的后台 setup_overview 返回不得回闪");
 
-  // 5) 最新一次 setup_overview 正常返回后仍保持「已安装」
+  // 最新一次 setup_overview 正常返回后仍保持「已安装」
   deferredOverviews[1]({ ok: true, value: makeOverview() });
   await ui.flush(); tree = ui.render();
-  const grokRowFinal = ui.nodes(tree).find((n) => n.props?.["data-dsh-part"] === "workbuddy-dist-row" && n.props["data-target-agent"] === "grok");
-  assert.match(textOf(grokRowFinal), /已安装/);
+  const gridFinal = ui.nodes(tree).find((n) => n.props?.["data-dsh-part"] === "setup-skill-grid");
+  assert.match(textOf(gridFinal), /已安装/);
 });

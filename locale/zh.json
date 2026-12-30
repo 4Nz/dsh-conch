@@ -1,7 +1,7 @@
 {
   "meta": {
     "title": "大肥鱼吹海螺",
-    "description": "🐚海螺一响，Agent 到场。喊个昵称就能摇人，发句话就能接力。一个干不完就多叫几个，进度随时订阅，结果原路送回。从此告别人肉传话筒。Ps：已支持 Claude Code、Codex、Antigravity、Hermes、Grok、豆包与 WorkBuddy（支持复用远程通道自动发现与开放平台 API 双模式）",
+    "description": "🐚海螺一响，Agent 到场。喊个昵称就能摇人，发句话就能接力。一个干不完就多叫几个，进度随时订阅，结果原路送回。从此告别人肉传话筒。Ps：已支持 Claude Code、Codex、Antigravity、Hermes、Grok、豆包与 WorkBuddy（支持复用远程通道自动发现与开放平台 API 双模式及双向通知技能）",
     "detail": "README.md"
   }
 }

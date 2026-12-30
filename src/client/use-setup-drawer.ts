@@ -47,7 +47,6 @@ function mergeSetupReportIntoOverview(
   prev: SetupOverview | null,
   targetAgent: string,
   report: SetupReport,
-  ensuredSkill?: string,
 ): SetupOverview | null {
   if (!prev) return null;
   if (targetAgent === "workbuddy") {
@@ -96,11 +95,7 @@ function mergeSetupReportIntoOverview(
   const existingSkills = existingRow?.installed_optional_skills ?? [];
   const resolvedSkills = Array.isArray(report.installed_optional_skills)
     ? report.installed_optional_skills
-    : ensuredSkill && report.overall !== "unavailable"
-      ? existingSkills.includes(ensuredSkill)
-        ? existingSkills
-        : [...existingSkills, ensuredSkill]
-      : existingSkills;
+    : existingSkills;
   const items = Array.isArray(report.items) ? report.items : [];
   const nextRow = {
     agent: targetAgent as SetupOverview["agents"][number]["agent"],
@@ -184,9 +179,6 @@ export function useSetupDrawer({
   const [installBusy, setInstallBusy] = useState(false);
   const [setupReport, setSetupReport] = useState<SetupReport | null>(null);
   const [setupOverview, setSetupOverview] = useState<SetupOverview | null>(null);
-  const [recentInstalledSkills, setRecentInstalledSkills] = useState<
-    Record<string, string[]>
-  >({});
   const overviewSeq = useRef(0);
   const [setupSyncBusy, setSetupSyncBusy] = useState(false);
   const [probe, setProbe] = useState<ProbeState | null>(null);
@@ -197,9 +189,6 @@ export function useSetupDrawer({
   const [doubaoModeBusy, setDoubaoModeBusy] = useState(false);
   const [doubaoBusy, setDoubaoBusy] = useState(false);
   const [doubaoError, setDoubaoError] = useState("");
-  const [doubaoDistributing, setDoubaoDistributing] = useState<string | null>(
-    null,
-  );
   const doubaoRequest = useRef(false);
   const [workbuddyStatus, setWorkbuddyStatus] =
     useState<WorkBuddyStatusView | null>(null);
@@ -219,9 +208,6 @@ export function useSetupDrawer({
   const [workbuddyBusy, setWorkbuddyBusy] = useState(false);
   const [workbuddyTesting, setWorkbuddyTesting] = useState(false);
   const [workbuddyError, setWorkbuddyError] = useState("");
-  const [workbuddyDistributing, setWorkbuddyDistributing] = useState<string | null>(
-    null,
-  );
   const workbuddyRequest = useRef(false);
   const [cliProgress, setCliProgress] = useState<DoubaoInstallProgress | null>(null);
   const [cliRevision, setCliRevision] = useState(0);
@@ -251,7 +237,6 @@ export function useSetupDrawer({
       if (seq !== overviewSeq.current) return;
       if (value && Array.isArray(value.agents)) {
         setSetupOverview(value);
-        setRecentInstalledSkills({});
         syncDoubaoModeFromOverview(value);
         if (value.doubao?.auth) {
           setDoubaoAuth((prev) => prev ?? value.doubao!.auth);
@@ -266,19 +251,11 @@ export function useSetupDrawer({
   function recordLocalSkillInstall(
     targetAgent: string,
     report: SetupReport,
-    ensuredSkill?: string,
   ) {
     overviewSeq.current += 1;
     setSetupOverview((prev) =>
-      mergeSetupReportIntoOverview(prev, targetAgent, report, ensuredSkill),
+      mergeSetupReportIntoOverview(prev, targetAgent, report),
     );
-    if (ensuredSkill && report.overall !== "unavailable") {
-      setRecentInstalledSkills((prev) => {
-        const list = prev[targetAgent] ?? [];
-        if (list.includes(ensuredSkill)) return prev;
-        return { ...prev, [targetAgent]: [...list, ensuredSkill] };
-      });
-    }
     emitSetupUpdated();
   }
 
@@ -315,7 +292,6 @@ export function useSetupDrawer({
       if (value && Array.isArray(value.agents)) {
         overviewSeq.current += 1;
         setSetupOverview(value);
-        setRecentInstalledSkills({});
         if (value.doubao?.auth) setDoubaoAuth(value.doubao.auth);
         emitSetupUpdated();
       }
@@ -677,47 +653,6 @@ export function useSetupDrawer({
     }
   }
 
-  async function installDoubaoSkillToAgent(targetAgent: string) {
-    if (doubaoDistributing) return;
-    setDoubaoDistributing(targetAgent);
-    setDoubaoError("");
-    setSetupMessage("");
-    try {
-      const existing =
-        setupOverview?.agents?.find((a) => a.agent === targetAgent)
-          ?.installed_optional_skills ?? [];
-      const nextSkills = existing.includes("doubao-notify")
-        ? existing
-        : [...existing, "doubao-notify"];
-      const report = await call<SetupReport>("setup_install", {
-        agent: targetAgent,
-        optional_skills: nextSkills,
-      });
-      const skillItem = report.items?.find((i) => i.key === "doubao-notify");
-      if (report.overall === "unavailable") {
-        setDoubaoError(
-          `${agentName(targetAgent)} 环境暂不可用，请切换到「${agentName(targetAgent)}」页签查看详情。`,
-        );
-      } else if (
-        skillItem &&
-        ["conflict", "unavailable", "missing"].includes(skillItem.status)
-      ) {
-        setDoubaoError(
-          skillItem.message ||
-            `${agentName(targetAgent)} 的 doubao-notify 安装未完成，请切换到对应页签查看详情。`,
-        );
-      } else {
-        recordLocalSkillInstall(targetAgent, report, "doubao-notify");
-        setSetupMessage(`已为 ${agentName(targetAgent)} 安装 doubao-notify 接力 Skill。`);
-      }
-      void refreshSetupOverview(false);
-    } catch (e) {
-      setDoubaoError((e as Error).message);
-    } finally {
-      setDoubaoDistributing(null);
-    }
-  }
-
   async function updateDoubaoMode(patch: DoubaoModePatch) {
     if (doubaoModeBusy) return;
     setDoubaoModeBusy(true);
@@ -977,49 +912,6 @@ export function useSetupDrawer({
     }
   }
 
-  async function installWorkBuddySkillToAgent(targetAgent: string) {
-    if (workbuddyDistributing) return;
-    setWorkbuddyDistributing(targetAgent);
-    setWorkbuddyError("");
-    setSetupMessage("");
-    try {
-      const existing =
-        setupOverview?.agents?.find((a) => a.agent === targetAgent)
-          ?.installed_optional_skills ?? [];
-      const nextSkills = existing.includes("workbuddy-notify")
-        ? existing
-        : [...existing, "workbuddy-notify"];
-      const report = await call<SetupReport>("setup_install", {
-        agent: targetAgent,
-        optional_skills: nextSkills,
-      });
-      const skillItem = report.items?.find((i) => i.key === "workbuddy-notify");
-      if (report.overall === "unavailable") {
-        setWorkbuddyError(
-          `${agentName(targetAgent)} 环境暂不可用，请切换到「${agentName(targetAgent)}」页签查看详情。`,
-        );
-      } else if (
-        skillItem &&
-        ["conflict", "unavailable", "missing"].includes(skillItem.status)
-      ) {
-        setWorkbuddyError(
-          skillItem.message ||
-            `${agentName(targetAgent)} 的 workbuddy-notify 安装未完成，请切换到对应页签查看详情。`,
-        );
-      } else {
-        recordLocalSkillInstall(targetAgent, report, "workbuddy-notify");
-        setSetupMessage(
-          `已为 ${agentName(targetAgent)} 安装 workbuddy-notify 接力 Skill。`,
-        );
-      }
-      void refreshSetupOverview(false);
-    } catch (e) {
-      setWorkbuddyError((e as Error).message);
-    } finally {
-      setWorkbuddyDistributing(null);
-    }
-  }
-
   async function runSetup(
     endpoint: "setup_check" | "setup_install" | "setup_uninstall",
   ) {
@@ -1163,7 +1055,6 @@ export function useSetupDrawer({
     installBusy,
     setupReport,
     setupOverview,
-    recentInstalledSkills,
     setSetupOverview,
     setupSyncBusy,
     probe,
@@ -1172,13 +1063,11 @@ export function useSetupDrawer({
     doubaoModeBusy,
     doubaoBusy,
     doubaoError,
-    doubaoDistributing,
     workbuddyStatus,
     workbuddyDraft,
     workbuddyBusy,
     workbuddyTesting,
     workbuddyError,
-    workbuddyDistributing,
     installError,
     setupMessage,
     openInstallDrawer,
@@ -1191,7 +1080,6 @@ export function useSetupDrawer({
     cliProgress,
     installDoubaoCli,
     launchDoubaoCliLogin,
-    installDoubaoSkillToAgent,
     setWorkBuddyMode,
     discoverWorkBuddy,
     testWorkBuddyConnection,
@@ -1200,7 +1088,6 @@ export function useSetupDrawer({
     resetWorkBuddyConfig,
     runWorkBuddyAction,
     completeWorkBuddyAuth,
-    installWorkBuddySkillToAgent,
     startProbe,
     changeAgent,
     toggleOptionalSkill,
@@ -1256,7 +1143,7 @@ export function renderSetupBanner(
       ? h(
           "p",
           { className: "muted small" },
-          "尚未检测到已接入的外部 Agent。如需订阅进度、接收主动通知或跨 Agent 接力，请前往「Conch 海螺 → 配置」按需安装 Claude、Codex、Antigravity、Hermes、Grok 或豆包。",
+          "尚未检测到已接入的外部 Agent。如需订阅进度、接收主动通知或跨 Agent 接力，请前往「Conch 海螺 → 配置」按需安装 Claude、Codex、Antigravity、Hermes、Grok、豆包或 WorkBuddy。",
         )
       : h(
           "ul",

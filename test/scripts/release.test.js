@@ -95,15 +95,20 @@ test("package.json 声明同时兼容 DSH 0.2.x、0.3.x 与 0.4.x（含 0.4.0-rc
   }
   assert.ok(!(manifest.dsh?.client?.inject ?? []).includes("@deepseek-ai/dsh-client-ui-settings"));
 });
-test("双语简介与 README 如实说明 WorkBuddy 支持远程通道自动发现与开放平台 API 双模式", () => {
+test("双语简介、package.json 与 README 如实说明 WorkBuddy 支持双模式与双向通知技能", () => {
+  const manifest = JSON.parse(readFileSync(new URL("../../package.json", import.meta.url), "utf8"));
   const zh = JSON.parse(readFileSync(new URL("../../locale/zh.json", import.meta.url), "utf8"));
   const en = JSON.parse(readFileSync(new URL("../../locale/en.json", import.meta.url), "utf8"));
   const readmeZh = readFileSync(new URL("../../README.md", import.meta.url), "utf8");
   const readmeEn = readFileSync(new URL("../../README.en.md", import.meta.url), "utf8");
+  assert.match(String(manifest.description ?? ""), /WorkBuddy/);
+  assert.ok(Array.isArray(manifest.keywords) && manifest.keywords.includes("workbuddy"));
   assert.match(String(zh.meta?.description ?? ""), /WorkBuddy.*远程通道.*开放平台 API/);
   assert.match(String(en.meta?.description ?? ""), /WorkBuddy.*remote channel.*Open Platform API/i);
   assert.match(readmeZh, /复用已打通的远程通道（默认推荐）/);
   assert.match(readmeZh, /手动输入配置（开放平台 API）/);
+  assert.match(readmeZh, /~\/\.workbuddy\/skills/);
   assert.match(readmeEn, /Remote Channel \(default & recommended\)/i);
   assert.match(readmeEn, /Open Platform API/i);
+  assert.match(readmeEn, /~\/\.workbuddy\/skills/);
 });
