@@ -1,5 +1,5 @@
 // 设置页与服务端共用名称归属规则，内置名称始终归原 Agent。
-export const KNOWN_ALIAS_AGENTS = ["dsh", "agy", "claude", "codex", "hermes", "grok", "doubao"] as const;
+export const KNOWN_ALIAS_AGENTS = ["dsh", "agy", "claude", "codex", "hermes", "grok", "doubao", "workbuddy"] as const;
 export type KnownAliasAgent = (typeof KNOWN_ALIAS_AGENTS)[number];
 
 export interface AgentAliasEntry {
@@ -29,6 +29,7 @@ const BUILTIN_SYNONYMS: Record<string, KnownAliasAgent> = {
   grok: "grok",
   doubao: "doubao",
   豆包: "doubao",
+  workbuddy: "workbuddy",
 };
 
 export function builtinAliasOwner(key: string): KnownAliasAgent | undefined {

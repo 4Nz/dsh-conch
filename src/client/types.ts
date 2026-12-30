@@ -17,6 +17,12 @@ import type {
   DoubaoModeConfig,
   DoubaoModePatch,
 } from "../adapters/doubao/mode-types.js";
+import type {
+  WorkBuddyAccessState,
+  WorkBuddyConfigInput,
+  WorkBuddySafeConfig,
+  WorkBuddyStatusView,
+} from "../providers/workbuddy/types.js";
 
 export type {
   AdapterCapabilities,
@@ -29,6 +35,10 @@ export type {
   PageCursor,
   SessionInfo,
   Snapshot,
+  WorkBuddyAccessState,
+  WorkBuddyConfigInput,
+  WorkBuddySafeConfig,
+  WorkBuddyStatusView,
 };
 
 export interface BridgeBatch {
@@ -103,6 +113,7 @@ export interface SetupReport {
   agy_sandbox?: AgySandboxItem;
   doubao_auth?: DoubaoAccessView;
   doubao_cli?: SetupDoubaoCliStatus;
+  workbuddy_auth?: WorkBuddyStatusView;
   optional_skills?: NotifySkillEntry[];
   installed_optional_skills?: string[];
   sessions?: { online: number; need_restart: string[] };
@@ -134,6 +145,14 @@ export interface SetupDoubaoOverview {
   installed_on: Agent[];
 }
 
+export interface SetupWorkBuddyOverview {
+  configured: boolean;
+  state: WorkBuddyAccessState;
+  message: string;
+  online: boolean | null;
+  installed_on: Agent[];
+}
+
 export interface DetectedAgentStatus {
   installed: boolean;
   reason: string;
@@ -151,6 +170,7 @@ export interface SetupOverview {
   checked_at: number;
   agents: SetupAgentOverview[];
   doubao?: SetupDoubaoOverview;
+  workbuddy?: SetupWorkBuddyOverview;
   detected_agents?: Record<string, DetectedAgentStatus>;
 }
 
@@ -265,7 +285,8 @@ export function canSendToTarget(
     sub.agent !== "codex" &&
     sub.agent !== "agy" &&
     sub.agent !== "hermes" &&
-    sub.agent !== "grok"
+    sub.agent !== "grok" &&
+    sub.agent !== "workbuddy"
   )
     return true;
   return (
@@ -283,7 +304,8 @@ export function sendDisabledReason(
     sub.agent !== "codex" &&
     sub.agent !== "agy" &&
     sub.agent !== "hermes" &&
-    sub.agent !== "grok"
+    sub.agent !== "grok" &&
+    sub.agent !== "workbuddy"
   )
     return "该 Agent 不支持发送消息或能力尚未加载";
   return snapshot?.external_session_id === sub.external_session_id
@@ -299,6 +321,7 @@ export function isTargetDetected(
   const detected = overview.detected_agents?.[targetAgent];
   if (detected) return detected.installed;
   if (targetAgent === "doubao") return overview.doubao?.configured === true;
+  if (targetAgent === "workbuddy") return overview.workbuddy?.configured === true;
   const agentRow = overview.agents?.find((a) => a.agent === targetAgent);
   return Boolean(agentRow && (agentRow.detected || agentRow.configured));
 }
@@ -318,8 +341,12 @@ export function recommendOptionalSkills(
   if (overview) {
     for (const entry of catalog) {
       if (!entry.available) continue;
-      // 支持跨本 Agent 其他会话通知（豆包为单向云端接收方，不在本机接入页签中）。
-      if (entry.target_agent === "doubao" && currentAgent === "doubao") continue;
+      // 支持跨本 Agent 其他会话通知（豆包与 WorkBuddy 为独立/开放平台接收方，不在本机接入页签中）。
+      if (
+        (entry.target_agent === "doubao" && currentAgent === "doubao") ||
+        (entry.target_agent === "workbuddy" && currentAgent === "workbuddy")
+      )
+        continue;
       if (isTargetDetected(overview, entry.target_agent)) {
         chosen.add(entry.name);
       }
@@ -346,6 +373,7 @@ export function pickPreferredInstallAgent(
   )?.agent;
   if (needAttention) return needAttention;
   if (overview?.doubao?.auth.state === "expired") return "doubao";
+  if (overview?.workbuddy?.state === "expired") return "workbuddy";
   return (
     overview?.agents?.find((a) => a.detected || a.configured)?.agent ?? "claude"
   );

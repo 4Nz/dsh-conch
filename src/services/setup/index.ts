@@ -59,6 +59,8 @@ import {
   type SetupReport,
   type SetupServiceOptions,
   type SetupVersionState,
+  type SetupWorkBuddyOverview,
+  type WorkBuddySetupAction,
 } from "./types.js";
 
 export {
@@ -79,6 +81,8 @@ export {
   type SetupOverview,
   type SetupReport,
   type SetupServiceOptions,
+  type SetupWorkBuddyOverview,
+  type WorkBuddySetupAction,
 };
 
 export function createSetupService({
@@ -102,7 +106,8 @@ export function createSetupService({
   agyBridgeCredentials,
   pushServerStatus,
   doubaoStatus,
-  supportedNotifyAgents = () => ["claude", "codex", "agy", "hermes", "grok", "doubao"],
+  workbuddyAccess,
+  supportedNotifyAgents = () => ["claude", "codex", "agy", "hermes", "grok", "doubao", "workbuddy"],
   agentAliases,
   homeDir = homedir(),
   env = process.env,
@@ -344,6 +349,23 @@ export function createSetupService({
     };
   }
 
+  function workbuddyAuthItem(view: { state: string; message: string }): SetupItem {
+    if (view.state === "authorized") {
+      return { key: "workbuddy_auth", status: "ok", message: view.message };
+    }
+    if (view.state === "expired") {
+      return { key: "workbuddy_auth", status: "outdated", message: view.message };
+    }
+    if (view.state === "offline" || view.state === "unavailable") {
+      return { key: "workbuddy_auth", status: "unavailable", message: view.message };
+    }
+    return {
+      key: "workbuddy_auth",
+      status: "missing",
+      message: view.message || "尚未完成 WorkBuddy 开放平台 OAuth 2.1 授权；请前往「Conch 海螺 → 配置 → WorkBuddy」配置并授权",
+    };
+  }
+
   async function finish(
     report: SetupReport,
     blocking: boolean,
@@ -366,6 +388,17 @@ export function createSetupService({
         if (!report.items.some((i) => i.key === "doubao_auth")) {
           report.items.push(doubaoAuthItem(auth, "web"));
         }
+      }
+    }
+    if (
+      report.agent !== "workbuddy" &&
+      selected.includes("workbuddy-notify") &&
+      workbuddyAccess
+    ) {
+      const wb = workbuddyAccess.status();
+      report.workbuddy_auth = wb;
+      if (!report.items.some((i) => i.key === "workbuddy_auth")) {
+        report.items.push(workbuddyAuthItem(wb));
       }
     }
     const changed = report.items.some(
@@ -394,6 +427,15 @@ export function createSetupService({
         mode === "cli"
           ? "使用 doubao-notify（本地 CLI 模式）需要本机已安装并扫码登录 doubao CLI：请切换到左侧「豆包」页签查看安装与 doubao login 扫码登录引导"
           : "使用 doubao-notify 需要本机已登录豆包：请切换到左侧「豆包」页签点击「登录豆包」在独立浏览器窗口完成扫码或短信登录",
+      );
+    }
+    if (
+      report.agent !== "workbuddy" &&
+      report.workbuddy_auth &&
+      report.workbuddy_auth.state !== "authorized"
+    ) {
+      steps.push(
+        "使用 workbuddy-notify 需要先完成 WorkBuddy 开放平台 OAuth 2.1 授权并保持 PC 本地助理在线：请切换到左侧「WorkBuddy」页签填写应用凭据并完成授权",
       );
     }
     if (report.items.some((i) => i.key === "shell" && i.status === "ok")) {
@@ -532,9 +574,27 @@ export function createSetupService({
     };
   }
 
+  function buildWorkBuddyOverview(
+    agents: SetupAgentOverview[],
+  ): SetupWorkBuddyOverview | undefined {
+    if (!workbuddyAccess) return undefined;
+    const view = workbuddyAccess.status();
+    const installedOn = agents
+      .filter((a) => a.installed_optional_skills.includes("workbuddy-notify"))
+      .map((a) => a.agent);
+    return {
+      configured: view.state === "authorized",
+      state: view.state,
+      message: view.message,
+      online: view.online,
+      installed_on: installedOn,
+    };
+  }
+
   function buildDetectedAgents(
     agents: SetupAgentOverview[],
     doubao?: SetupDoubaoOverview,
+    workbuddy?: SetupWorkBuddyOverview,
   ): Record<string, DetectedAgentStatus> {
     const map: Record<string, DetectedAgentStatus> = {};
     for (const a of agents) {
@@ -571,6 +631,12 @@ export function createSetupService({
         };
       }
     }
+    if (workbuddy) {
+      map.workbuddy = {
+        installed: workbuddy.configured,
+        reason: workbuddy.message,
+      };
+    }
     return map;
   }
 
@@ -579,9 +645,11 @@ export function createSetupService({
     state: SetupVersionState,
   ): Promise<SetupOverview> {
     const doubao = await buildDoubaoOverview(agents);
-    const detectedAgents = buildDetectedAgents(agents, doubao);
+    const workbuddy = buildWorkBuddyOverview(agents);
+    const detectedAgents = buildDetectedAgents(agents, doubao, workbuddy);
     const configuredAgents = agents.filter((a) => a.configured);
-    const firstTime = configuredAgents.length === 0 && !doubao?.configured;
+    const firstTime =
+      configuredAgents.length === 0 && !doubao?.configured && !workbuddy?.configured;
     const upgraded = Boolean(
       state.previous_version && state.previous_version !== pluginVersion,
     );
@@ -597,7 +665,9 @@ export function createSetupService({
           a.missing.length > 0 ||
           a.conflict.length > 0 ||
           a.overall === "unavailable",
-      ) || doubao?.auth.state === "expired";
+      ) ||
+      doubao?.auth.state === "expired" ||
+      workbuddy?.state === "expired";
     const showBanner =
       needsAttention || (!dismissed && (upgraded || autoSyncedCount > 0 || firstTime));
     return {
@@ -612,6 +682,7 @@ export function createSetupService({
       checked_at: now(),
       agents,
       ...(doubao ? { doubao } : {}),
+      ...(workbuddy ? { workbuddy } : {}),
       detected_agents: detectedAgents,
     };
   }
@@ -620,6 +691,11 @@ export function createSetupService({
     agent: Agent,
     selected: string[] = [],
   ): Promise<SetupReport> {
+    if (agent === "workbuddy") {
+      throw new TypeError(
+        "WorkBuddy 通过开放平台本地助理 API（OAuth 2.1）接入，无需本机 CLI 安装；请在「Conch 海螺 → 配置 → WorkBuddy」配置应用凭据并完成授权",
+      );
+    }
     if (agent === "doubao") {
       if (resolvedDoubaoModeStore.mode() !== "cli") {
         throw new TypeError(
@@ -653,6 +729,11 @@ export function createSetupService({
     agent: Agent,
     selected: string[],
   ): Promise<SetupReport> {
+    if (agent === "workbuddy") {
+      throw new TypeError(
+        "WorkBuddy 通过开放平台本地助理 API（OAuth 2.1）接入，无需本机 CLI 安装；请在「Conch 海螺 → 配置 → WorkBuddy」配置应用凭据并完成授权",
+      );
+    }
     if (agent === "doubao") {
       if (resolvedDoubaoModeStore.mode() !== "cli") {
         throw new TypeError(
@@ -847,6 +928,16 @@ export function createSetupService({
 
   async function requireReady(agent: Agent): Promise<void> {
     if (agent === "doubao") return;
+    if (agent === "workbuddy") {
+      if (!workbuddyAccess) return;
+      const view = workbuddyAccess.status();
+      if (["unconfigured", "unauthorized", "authorizing", "expired"].includes(view.state)) {
+        throw new TypeError(
+          `WorkBuddy 接入未就绪，请先在「Conch 海螺 → 配置 → WorkBuddy」完成配置与 OAuth 授权：${view.message}`,
+        );
+      }
+      return;
+    }
     const report = await checkBase(agent);
     if (report.overall === "needs_action" || report.overall === "unavailable") {
       const missing = report.items
@@ -925,6 +1016,58 @@ export function createSetupService({
     },
     doubaoCliInstallStatus: doubaoInstaller.status,
     launchDoubaoCliLogin: () => doubaoCliProvider.launchCliLogin(),
+    async workbuddy(action: WorkBuddySetupAction, payload: Record<string, unknown> = {}) {
+      if (!workbuddyAccess) {
+        throw new Error("WorkBuddy 接入服务未就绪");
+      }
+      if (action === "status") return workbuddyAccess.status();
+      if (action === "save_config") {
+        const view = workbuddyAccess.saveConfig({
+          client_id: typeof payload.client_id === "string" ? payload.client_id : "",
+          client_secret:
+            typeof payload.client_secret === "string" ? payload.client_secret : undefined,
+          redirect_uri:
+            typeof payload.redirect_uri === "string" ? payload.redirect_uri : "",
+          api_base_url:
+            typeof payload.api_base_url === "string" ? payload.api_base_url : undefined,
+        });
+        cachedOverview = null;
+        return view;
+      }
+      if (action === "reset_config") {
+        const view = workbuddyAccess.resetConfig();
+        cachedOverview = null;
+        return view;
+      }
+      if (action === "auth_start") {
+        return await workbuddyAccess.startAuth();
+      }
+      if (action === "auth_complete") {
+        const raw =
+          typeof payload.callback_input === "string"
+            ? payload.callback_input
+            : typeof payload.code === "string"
+              ? payload.code
+              : "";
+        const view = await workbuddyAccess.completeAuth(raw);
+        cachedOverview = null;
+        return view;
+      }
+      if (action === "auth_cancel") {
+        return workbuddyAccess.cancelAuth();
+      }
+      if (action === "check") {
+        const view = await workbuddyAccess.check();
+        cachedOverview = null;
+        return view;
+      }
+      if (action === "disconnect") {
+        const view = workbuddyAccess.disconnect();
+        cachedOverview = null;
+        return view;
+      }
+      throw new TypeError("WorkBuddy 配置操作无效");
+    },
     requireReady,
     // 供页面展示的规则与说明。
     instructions: INSTRUCTIONS,

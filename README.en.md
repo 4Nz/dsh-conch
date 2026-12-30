@@ -8,7 +8,7 @@
 
 Call an agent by nickname and pass the baton with a single message. Need backup? Bring in a few more. Subscribe to progress updates and get results back in the chat where you asked. No more playing messenger.
 
-P.S. Supports Claude Code, Codex, Antigravity, Hermes, Grok and Doubao.
+P.S. Supports Claude Code, Codex, Antigravity, Hermes, Grok, Doubao and WorkBuddy (via WorkBuddy Open Platform Local Assistant API with OAuth 2.1).
 
 ## One request, two agents
 
@@ -92,6 +92,7 @@ For handoffs between external agents, select the sender on the left and enable t
 | Grok | `grok-notify` | Checks `grok --version` and `~/.grok/auth.json` (or `XAI_API_KEY`), installs skills into `~/.grok/skills/`, checks `~/.grok/active_sessions.json` to prevent concurrent writes with active TUI processes, and preserves local permission policies. |
 | Doubao · 云端网页模式 | `doubao-notify` | Multi-turn continuation is restricted to Relay-created Doubao sessions. Reuse the same `session_id` for follow-ups. No directory is required. |
 | Doubao · 本地 CLI 模式 | `doubao-notify` | `doubao login` · `--cwd` · Session discovery, history subscriptions and multi-turn follow-ups. |
+| WorkBuddy · Open Platform Local Assistant API | `workbuddy-notify` | Connects via the **WorkBuddy Open Platform Local Assistant API (OAuth 2.1 + REST send/poll)**. Configure `client_id`, `client_secret`, and `redirect_uri` under **Conch 海螺 → 配置 → WorkBuddy**, authorize scopes `user.localassistant.readable user.localassistant.invokable`, and keep WorkBuddy Desktop online. Targets the single shared PC assistant session (`local-assistant`) with a single-flight serial lock and `unknown`-on-timeout protection; verified with local mock servers and pending live credential integration. |
 
 ## Starting a handoff from Claude Code
 

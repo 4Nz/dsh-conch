@@ -1,0 +1,12 @@
+{
+  "format": 1,
+  "name": "workbuddy-notify",
+  "label": "向 WorkBuddy 本地助理发送消息",
+  "target_agent": "workbuddy",
+  "status": "ready",
+  "files": [
+    "SKILL.md",
+    "send.mjs",
+    "start.mjs"
+  ]
+}

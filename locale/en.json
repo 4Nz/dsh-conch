@@ -1,7 +1,7 @@
 {
   "meta": {
     "title": "Conch (DSH Agent Relay)",
-    "description": "🐚 Sound the conch! Call agents by nickname, pass the baton and get updates and replies in one chat. No more playing messenger. P.S. Supports Claude Code, Codex, Antigravity, Hermes, Grok and Doubao.",
+    "description": "🐚 Sound the conch! Call agents by nickname, pass the baton and get updates and replies in one chat. No more playing messenger. P.S. Supports Claude Code, Codex, Antigravity, Hermes, Grok, Doubao and WorkBuddy (Open Platform Local Assistant API via OAuth 2.1).",
     "detail": "README.en.md"
   }
 }

@@ -125,6 +125,7 @@ export const panelCss = `
 .ar [data-agent-logo=codex] svg,.ar [data-agent-logo=agy] img{width:100%;height:100%}
 .ar [data-agent-logo=hermes] img{border-radius:25%}
 .ar [data-agent-logo=doubao] img{border-radius:50%}
+.ar [data-agent-logo=workbuddy]{color:var(--key)}
 .ar [data-agent-logo=general]{color:var(--muted)}
 .ar .agent-direction,.ar .agent-endpoint{display:inline-flex;align-items:center;gap:6px;white-space:nowrap}
 .ar .agent-direction{gap:4px 8px;flex-wrap:wrap}

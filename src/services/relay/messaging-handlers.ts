@@ -123,9 +123,11 @@ export function createMessagingHandlers(
       const baseContent = messageContent(args.content);
       let content = baseContent;
       if (hasTrace) {
-        if (!currentSession || !relayRequestId || selected === "doubao")
+        if (!currentSession || !relayRequestId || selected === "doubao" || selected === "workbuddy")
           throw new TypeError(
-            "任务分组需要由当前 DSH 会话发起，并提供稳定 request_id；不支持豆包单向投递",
+            selected === "workbuddy"
+              ? "任务分组需要由当前 DSH 会话发起，并提供稳定 request_id；不支持 WorkBuddy 单向投递"
+              : "任务分组需要由当前 DSH 会话发起，并提供稳定 request_id；不支持豆包单向投递",
           );
         if (args.trace_id === undefined)
           throw new TypeError(
@@ -365,6 +367,7 @@ export function createMessagingHandlers(
                 const sendOpts =
                   args.visible_only === true ||
                   selected === "doubao" ||
+                  selected === "workbuddy" ||
                   deepThink
                     ? {
                         ...(args.visible_only === true
@@ -378,7 +381,9 @@ export function createMessagingHandlers(
                           ? { permissionMode: cliPermissionMode }
                           : {}),
                         ...(attachDshNotify ? { attachDshNotify: true } : {}),
-                        ...(selected === "doubao" ? { messageId: message.id } : {}),
+                        ...(selected === "doubao" || selected === "workbuddy"
+                          ? { messageId: message.id }
+                          : {}),
                       }
                     : undefined;
                 sendResult = sendOpts
@@ -476,16 +481,26 @@ export function createMessagingHandlers(
     async start_visible_session(args, currentSession) {
       const selected = agent(args.agent);
       const source = sourceFields(args, currentSession);
-      if (selected !== "codex" && selected !== "agy" && selected !== "doubao")
-        throw new TypeError("仅 codex、agy 与 doubao 支持可见新建入口");
+      if (
+        selected !== "codex" &&
+        selected !== "agy" &&
+        selected !== "doubao" &&
+        selected !== "workbuddy"
+      )
+        throw new TypeError("仅 codex、agy、doubao 与 workbuddy 支持可见新建入口");
       const isDoubaoCli = selected === "doubao" && activeDoubaoMode() === "cli";
       if (selected === "doubao" && !isDoubaoCli && args.cwd !== undefined) {
         throw new TypeError(
           "豆包当前为云端网页模式，不需要也不接受 --cwd 目录参数；如需本地工作目录请先在「Conch 海螺 → 配置 → 豆包」切换为「本地 CLI 模式」",
         );
       }
+      if (selected === "workbuddy" && args.cwd !== undefined) {
+        throw new TypeError(
+          "WorkBuddy 开放平台本地助理 API 为 PC 单一共享会话，不需要也不接受 --cwd 目录参数",
+        );
+      }
       const cwd =
-        selected === "doubao" && !isDoubaoCli
+        (selected === "doubao" && !isDoubaoCli) || selected === "workbuddy"
           ? undefined
           : text(args.cwd, "cwd", 2000);
       const content = startContent(args.content);
@@ -541,7 +556,11 @@ export function createMessagingHandlers(
         throw new TypeError("仅 codex 支持桌面无锁排队模式（delivery=queue）");
       const requestMessageId = externalMessageId(args.request_id);
       const pendingTarget =
-        selected === "doubao" && !isDoubaoCli ? "pending:doubao" : `pending:${cwd}`;
+        selected === "workbuddy"
+          ? "pending:workbuddy"
+          : selected === "doubao" && !isDoubaoCli
+            ? "pending:doubao"
+            : `pending:${cwd}`;
       const previous = store.messages.get(requestMessageId);
       if (previous) {
         if (
@@ -553,7 +572,9 @@ export function createMessagingHandlers(
           throw new TypeError("request_id 已用于不同目标、目录或内容");
         const resolvedSessionId = previous.external_session_id.startsWith("pending:")
           ? null
-          : selected === "doubao" || UUID_ID.test(previous.external_session_id)
+          : selected === "doubao" ||
+              selected === "workbuddy" ||
+              UUID_ID.test(previous.external_session_id)
             ? previous.external_session_id
             : null;
         return {
@@ -685,8 +706,10 @@ export function createMessagingHandlers(
       let suspectedUnreceived = false;
       let deliveryHint: string | null = null;
 
-      // 忽略豆包（云端单向）；对本地 Agent 在未终态时补充只读实时运行态与滞留诊断。
-      if (message.agent !== "doubao") {
+      // 忽略豆包与 WorkBuddy（单向云端/开放平台）；对本地 Agent 在未终态时补充只读实时运行态与滞留诊断。
+      const skipLocalRuntimeDiag =
+        message.agent === "doubao" || message.agent === "workbuddy";
+      if (!skipLocalRuntimeDiag) {
         if (message.status === "rejected" || message.status === "failed") {
           deliveryHint = message.error ?? "消息未能发出，请先核对原因后再决定下一步";
         } else if (progress.status !== "completed" && progress.status !== "failed") {
@@ -729,7 +752,7 @@ export function createMessagingHandlers(
         delivery_status: message.status,
         observed_at: observedAt,
         elapsed_seconds: elapsedSeconds,
-        ...(message.agent !== "doubao"
+        ...( !skipLocalRuntimeDiag
           ? {
               target_runtime: targetRuntime,
               suspected_unreceived: suspectedUnreceived,

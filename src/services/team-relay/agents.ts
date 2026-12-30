@@ -88,7 +88,13 @@ export function createTeamAgentInspector({
       codex,
       claude,
       doubaoView,
-      { id: "workbuddy", label: "WorkBuddy", selectable: false, status: "unsupported", message: "暂未支持。" },
+      {
+        id: "workbuddy",
+        label: "WorkBuddy",
+        selectable: false,
+        status: "unsupported",
+        message: "WorkBuddy 本地助理为单一共享会话且执行权限较高，暂不纳入 TeamRelay 并发多任务；日常接力请在「Conch 海螺 → 配置 → WorkBuddy」配置 OAuth 接入。",
+      },
     ];
   };
 }

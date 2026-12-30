@@ -19,6 +19,21 @@ import type {
   ListClaudeAgents,
 } from "../claude-channel.js";
 import type { AgyBridgeService } from "../agy-bridge.js";
+import type {
+  WorkBuddyAccessService,
+  WorkBuddyAccessState,
+  WorkBuddyStatusView,
+} from "../../providers/workbuddy/index.js";
+
+export type WorkBuddySetupAction =
+  | "status"
+  | "save_config"
+  | "reset_config"
+  | "auth_start"
+  | "auth_complete"
+  | "auth_cancel"
+  | "check"
+  | "disconnect";
 
 export const NOTIFICATION_SKILL = "dsh-notify";
 
@@ -89,6 +104,7 @@ export interface SetupReport {
   agy_sandbox?: AgySandboxItem;
   doubao_auth?: DoubaoAccessView;
   doubao_cli?: SetupDoubaoCliStatus;
+  workbuddy_auth?: WorkBuddyStatusView;
   optional_skills?: NotifySkillEntry[];
   installed_optional_skills?: string[];
   sessions?: { online: number; need_restart: string[] };
@@ -120,6 +136,14 @@ export interface SetupDoubaoOverview {
   installed_on: Agent[];
 }
 
+export interface SetupWorkBuddyOverview {
+  configured: boolean;
+  state: WorkBuddyAccessState;
+  message: string;
+  online: boolean | null;
+  installed_on: Agent[];
+}
+
 export interface DetectedAgentStatus {
   installed: boolean;
   reason: string;
@@ -137,6 +161,7 @@ export interface SetupOverview {
   checked_at: number;
   agents: SetupAgentOverview[];
   doubao?: SetupDoubaoOverview;
+  workbuddy?: SetupWorkBuddyOverview;
   detected_agents?: Record<string, DetectedAgentStatus>;
 }
 
@@ -180,6 +205,7 @@ export interface SetupServiceOptions {
     error: string | null;
   };
   doubaoStatus?: () => DoubaoAccessView;
+  workbuddyAccess?: WorkBuddyAccessService;
   supportedNotifyAgents?: () => readonly string[];
   agentAliases?: Pick<AgentAliasStore, "read" | "file">;
   homeDir?: string;

@@ -37,6 +37,7 @@ const RULE_AGENT_META: ReadonlyArray<{
   { id: "hermes", label: "Hermes", skill: "hermes-notify" },
   { id: "grok", label: "Grok", skill: "grok-notify" },
   { id: "doubao", label: "豆包", skill: "doubao-notify" },
+  { id: "workbuddy", label: "WorkBuddy", skill: "workbuddy-notify" },
 ];
 
 function formatAliasNames(

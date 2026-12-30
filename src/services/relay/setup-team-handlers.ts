@@ -5,6 +5,7 @@ import {
   parseDoubaoMode,
 } from "../../adapters/doubao/config.js";
 import type { DoubaoAccessAction } from "../team-relay/types.js";
+import type { WorkBuddySetupAction } from "../setup/types.js";
 import type { EndpointHandler, RelayContext } from "./types.js";
 import { integer } from "./validators.js";
 
@@ -26,7 +27,8 @@ export function createSetupAndTeamHandlers(
   | "setup_doubao_mode"
   | "setup_doubao_cli_install"
   | "setup_doubao_cli_install_status"
-  | "setup_doubao_cli_login",
+  | "setup_doubao_cli_login"
+  | "setup_workbuddy",
   EndpointHandler
 > {
   const { teamRelay, setup, doubaoMode, agent } = ctx;
@@ -104,5 +106,25 @@ export function createSetupAndTeamHandlers(
     setup_doubao_cli_install: () => requireSetup().startDoubaoCliInstall(),
     setup_doubao_cli_install_status: () => requireSetup().doubaoCliInstallStatus(),
     setup_doubao_cli_login: () => requireSetup().launchDoubaoCliLogin(),
+    setup_workbuddy(args) {
+      const action =
+        args.action === undefined ? "status" : args.action;
+      if (
+        typeof action !== "string" ||
+        ![
+          "status",
+          "save_config",
+          "reset_config",
+          "auth_start",
+          "auth_complete",
+          "auth_cancel",
+          "check",
+          "disconnect",
+        ].includes(action)
+      ) {
+        throw new TypeError("WorkBuddy 配置操作无效");
+      }
+      return requireSetup().workbuddy(action as WorkBuddySetupAction, args);
+    },
   };
 }

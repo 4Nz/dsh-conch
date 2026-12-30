@@ -16,11 +16,13 @@ for (const skill of ["claude-notify", "codex-notify", "agy-notify", "hermes-noti
     await copyFile(join(templateDir, file), join(targetDir, file));
   }
 }
-await mkdir(join(root, "skills", "doubao-notify"), { recursive: true });
-await copyFile(
-  join(templateDir, "send.mjs"),
-  join(root, "skills", "doubao-notify", "send.mjs"),
-);
+for (const skill of ["doubao-notify", "workbuddy-notify"]) {
+  await mkdir(join(root, "skills", skill), { recursive: true });
+  await copyFile(
+    join(templateDir, "send.mjs"),
+    join(root, "skills", skill, "send.mjs"),
+  );
+}
 await rm(new URL("../lib/", import.meta.url), { recursive: true, force: true });
 // 直接用 Node 启动 JS 入口，避免 Windows 的 .cmd shim；前端清理必须发生在 tsc 之前。
 for (const [entry, args] of [[fileURLToPath(new URL("./bin/tsc", import.meta.resolve("typescript/package.json"))), ["-p", "tsconfig.json"]], [require.resolve("tsdown/run"), []]]) {

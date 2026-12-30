@@ -62,6 +62,7 @@ export const endpoints = [
   "setup_doubao_cli_install",
   "setup_doubao_cli_install_status",
   "setup_doubao_cli_login",
+  "setup_workbuddy",
   "runtime_retry",
   "list",
   "session_subscriptions",
