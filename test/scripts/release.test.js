@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { validatePackage } from "../../scripts/release.mjs";
 
 const pkg = {
@@ -18,16 +18,39 @@ files.push("skills/claude-notify/agent-notify.json", "skills/codex-notify/agent-
 files.push('skills/claude-notify/SKILL.md', 'skills/claude-notify/send.mjs', 'skills/codex-notify/SKILL.md', 'skills/codex-notify/send.mjs', 'skills/agy-notify/SKILL.md', 'skills/agy-notify/send.mjs', 'skills/hermes-notify/SKILL.md', 'skills/hermes-notify/send.mjs', 'skills/grok-notify/SKILL.md', 'skills/grok-notify/send.mjs', 'skills/doubao-notify/SKILL.md', 'skills/doubao-notify/send.mjs');
 files.push('skills/claude-notify/open.mjs', 'skills/claude-notify/directory.mjs', 'skills/codex-notify/directory.mjs', 'skills/agy-notify/directory.mjs', 'skills/hermes-notify/directory.mjs', 'skills/grok-notify/directory.mjs', 'skills/claude-notify/start.mjs', 'skills/codex-notify/start.mjs', 'skills/agy-notify/start.mjs', 'skills/hermes-notify/start.mjs', 'skills/grok-notify/start.mjs', 'skills/doubao-notify/start.mjs');
 const showcaseFiles = [
-  "prerequisite-setup",
-  "dsh-subscribe-and-pause",
-  "dsh-notify-and-unread",
-  "dsh-send-to-external",
-  "relay-handoff-wait",
-  "relay-handoff-dsh-fix",
-  "relay-handoff-claude-receive",
-  "team-relay",
+  "conch-cover",
+  "session-handoff",
+  "session-results",
+  "subscriptions",
+  "relay-tree",
+  "aliases-maintenance",
+  "claude-handoff",
 ].map((name) => `docs/images/showcase/${name}.png`);
 files.push("README.en.md", ...showcaseFiles);
+test("市场首图适配卡片比例，图集按顺序展示会话、接力树和其他功能", () => {
+  const shots = JSON.parse(readFileSync(new URL("../../screenshots.json", import.meta.url), "utf8"));
+  assert.deepEqual(shots, [
+    "docs/images/market-cover.png",
+    "docs/images/showcase/session-handoff.png",
+    "docs/images/showcase/relay-tree.png",
+    "docs/images/showcase/subscriptions.png",
+    "docs/images/showcase/aliases-maintenance.png",
+    "docs/images/showcase/session-results.png",
+  ]);
+  for (const path of shots) assert.ok(existsSync(new URL(`../../${path}`, import.meta.url)), path);
+  // 读取 PNG 文件头中的宽高，避免将 README 横幅误用作 132 × 88 的卡片首图。
+  const cover = readFileSync(new URL(`../../${shots[0]}`, import.meta.url));
+  assert.equal(cover.readUInt32BE(16) * 2, cover.readUInt32BE(20) * 3);
+});
+test("插件详情以 Conch 封面开头，中英文 README 的展示图顺序与安装包一致", () => {
+  const base = "https://raw.githubusercontent.com/4Nz/dsh-conch/main/";
+  for (const path of showcaseFiles) assert.ok(existsSync(new URL(`../../${path}`, import.meta.url)), path);
+  for (const file of ["README.md", "README.en.md"]) {
+    const markdown = readFileSync(new URL(`../../${file}`, import.meta.url), "utf8");
+    const images = [...markdown.matchAll(/!\[[^\]]*\]\(([^)]+)\)|<img\b[^>]*\bsrc=["']([^"']+)["']/gi)];
+    assert.deepEqual(images.map(([, url, src]) => url ?? src), showcaseFiles.map(path => base + path), file);
+  }
+});
 test("发布检查包含双语说明和全部展示图片，拒绝额外图片", () => {
   assert.doesNotThrow(() => validatePackage(pkg, files));
   for (const missing of ["README.en.md", ...showcaseFiles])

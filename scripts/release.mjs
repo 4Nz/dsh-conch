@@ -10,14 +10,13 @@ const guide = "docs/operations/T0-T1-T3-T7-plugin-release.md";
 const localeFiles = ["locale/en.json", "locale/zh.json"];
 const pluginIcon = "assets/plugin-icon.png";
 const showcaseFiles = [
-  "prerequisite-setup",
-  "dsh-subscribe-and-pause",
-  "dsh-notify-and-unread",
-  "dsh-send-to-external",
-  "relay-handoff-wait",
-  "relay-handoff-dsh-fix",
-  "relay-handoff-claude-receive",
-  "team-relay",
+  "conch-cover",
+  "session-handoff",
+  "session-results",
+  "subscriptions",
+  "relay-tree",
+  "aliases-maintenance",
+  "claude-handoff",
 ].map((name) => `docs/images/showcase/${name}.png`);
 const EXACT_VERSION_RE = /^\d+\.\d+\.\d+(?:-[\da-zA-Z.-]+)?$/;
 const DSH_HOST_PKG_RE = /^@deepseek-ai\/dsh(?:-|$)/;

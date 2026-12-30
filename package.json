@@ -1,7 +1,7 @@
 {
   "name": "@nz_in_dva/dsh-conch",
   "version": "0.4.4",
-  "description": "One conch from the big fish summons Claude Code, Codex, Antigravity, Hermes, Doubao, and more: quiet when nothing's new, bubbles up when it matters, less window-switching and copy-pasting — heavy work runs on your desk while you chat from your phone.",
+  "description": "🐚 Sound the conch! Call agents by nickname, pass the baton and get updates and replies in one chat. No more playing messenger. P.S. Supports Claude Code, Codex, Antigravity, Hermes, Grok, Doubao and WorkBuddy.",
   "icon": "./assets/plugin-icon.png",
   "keywords": [
     "deepseek",
@@ -10,11 +10,14 @@
     "dsh-plugin",
     "agent",
     "relay",
+    "handoff",
+    "subscription",
     "notify",
     "claude",
     "codex",
     "antigravity",
     "hermes",
+    "grok",
     "doubao"
   ],
   "repository": {
