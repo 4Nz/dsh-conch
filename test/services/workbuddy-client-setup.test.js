@@ -110,9 +110,7 @@ test("Conch 海螺 → 配置 → WorkBuddy 双模式：默认零手填远程通
     },
     last_test: null,
   };
-  const installedSkills = { claude: [], codex: ["workbuddy-notify"], agy: [], hermes: [], grok: [] };
-  let wbCoreInstalled = false;
-  let wbInstalledSkills = [];
+  const installedSkills = { claude: [], codex: [], agy: [], hermes: [], grok: [] };
 
   const makeOverview = () => ({
     plugin_version: "0.4.4",
@@ -139,9 +137,6 @@ test("Conch 海螺 → 配置 → WorkBuddy 双模式：默认零手填远程通
       message: wbState.message,
       online: wbState.online,
       installed_on: Object.entries(installedSkills).filter(([, s]) => s.includes("workbuddy-notify")).map(([a]) => a),
-      skills_dir: "/Users/demo/.workbuddy/skills",
-      core_skills_installed: wbCoreInstalled,
-      installed_skills: wbInstalledSkills,
     },
     detected_agents: {
       claude: { installed: true, reason: "Claude 2.1.0" },
@@ -302,22 +297,12 @@ test("Conch 海螺 → 配置 → WorkBuddy 双模式：默认零手填远程通
         }
       }
       if (endpoint === "setup_install") {
+        // 模拟真实后端边界：单向分发绝不应调用 setup_install("workbuddy")
         if (args.agent === "workbuddy") {
-          wbCoreInstalled = true;
-          wbInstalledSkills = [...new Set(args.optional_skills ?? [])];
           return {
-            ok: true,
-            value: {
-              agent: "workbuddy",
-              overall: "changed",
-              version: null,
-              workbuddy_skills_dir: "/Users/demo/.workbuddy/skills",
-              items: [
-                { key: "skill", status: "ok", action: "installed", message: "dsh-notify 已安装" },
-                ...wbInstalledSkills.map((k) => ({ key: k, status: "ok", action: "installed", message: `${k} 已安装` })),
-              ],
-              installed_optional_skills: wbInstalledSkills,
-              next_steps: [],
+            ok: false,
+            error: {
+              message: "WorkBuddy 无需安装本机 CLI；请在「Conch 海螺 → 配置 → WorkBuddy」选择远程通道自动发现或手动输入开放平台配置",
             },
           };
         }
@@ -386,40 +371,36 @@ test("Conch 海螺 → 配置 → WorkBuddy 双模式：默认零手填远程通
   assert.ok(buttonByText("重新检测"));
   assert.ok(buttonByText("连通测试"));
 
-  // 1a) 校验双向联动列表包含全部本地 Agent（含 Grok）与豆包，且半边已装（Codex 有 workbuddy-notify、WorkBuddy 缺 codex-notify）不会误报已安装！
+  // 1a) 校验单向分发区「其他 Agent → WorkBuddy」包含全部本地 Agent（含 Grok），点击补装只装对方 workbuddy-notify，绝不调用 setup_install("workbuddy") 且零报错！
   const distSection = ui.nodes(tree).find((n) => n.props?.["data-dsh-part"] === "workbuddy-distribution");
   assert.ok(distSection);
+  assert.match(textOf(distSection), /其他 Agent → WorkBuddy/);
   const distRows = ui.nodes(distSection).filter((n) => n.props?.["data-dsh-part"] === "workbuddy-dist-row");
   assert.deepEqual(
     distRows.map((r) => r.props["data-target-agent"]),
-    ["claude", "codex", "agy", "hermes", "grok", "doubao"],
+    ["claude", "codex", "agy", "hermes", "grok"],
   );
-  const codexRowBefore = distRows.find((r) => r.props["data-target-agent"] === "codex");
-  assert.match(textOf(codexRowBefore), /WorkBuddy 侧缺 codex-notify/);
-  const codexFixBtn = ui.nodes(codexRowBefore).find((n) => n.props?.["data-dsh-part"] === "workbuddy-dist-btn");
-  assert.equal(codexFixBtn.children[0], "补齐双向");
 
-  // 点击 Codex「补齐双向」：同时安装 Codex 侧 workbuddy-notify 与 WorkBuddy 侧 codex-notify + dsh-notify
-  codexFixBtn.props.onClick();
+  // 点击 Codex「补装」
+  const codexBtn = ui.nodes(distSection).find((n) => n.props?.["data-dsh-part"] === "workbuddy-dist-btn" && n.props["data-target-agent"] === "codex");
+  assert.ok(codexBtn);
+  assert.equal(codexBtn.children[0], "补装");
+  codexBtn.props.onClick();
   await ui.flush(); tree = ui.render(); await ui.flush(); tree = ui.render();
   assert.ok(calls.some((c) => c.endpoint === "setup_install" && c.args?.agent === "codex" && c.args?.optional_skills?.includes("workbuddy-notify")));
-  assert.ok(calls.some((c) => c.endpoint === "setup_install" && c.args?.agent === "workbuddy" && c.args?.optional_skills?.includes("codex-notify")));
+  assert.equal(calls.some((c) => c.endpoint === "setup_install" && c.args?.agent === "workbuddy"), false, "单向分发绝不调用 setup_install('workbuddy')");
+  assert.equal(ui.nodes(tree).some((n) => n.props?.role === "alert"), false, "补装不应出现任何报错");
   const codexRowAfter = ui.nodes(tree).find((n) => n.props?.["data-dsh-part"] === "workbuddy-dist-row" && n.props["data-target-agent"] === "codex");
-  assert.match(textOf(codexRowAfter), /已双向打通/);
-  const wbLocalBar = ui.nodes(tree).find((n) => n.props?.["data-dsh-part"] === "workbuddy-local-skills");
-  assert.match(textOf(wbLocalBar), /\/Users\/demo\/\.workbuddy\/skills/);
-  assert.match(textOf(wbLocalBar), /dsh-notify 已安装/);
-  assert.match(textOf(wbLocalBar), /codex-notify/);
+  assert.match(textOf(codexRowAfter), /已安装/);
 
-  // 点击 Grok「双向补装」：双向安装同时保留 WorkBuddy 侧已装的 codex-notify
+  // 点击 Grok「补装」
   const grokBtn = ui.nodes(tree).find((n) => n.props?.["data-dsh-part"] === "workbuddy-dist-btn" && n.props["data-target-agent"] === "grok");
   assert.ok(grokBtn);
   grokBtn.props.onClick();
   await ui.flush(); tree = ui.render(); await ui.flush(); tree = ui.render();
   assert.ok(calls.some((c) => c.endpoint === "setup_install" && c.args?.agent === "grok" && c.args?.optional_skills?.includes("workbuddy-notify")));
-  const wbGrokInstall = calls.filter((c) => c.endpoint === "setup_install" && c.args?.agent === "workbuddy").at(-1);
-  assert.ok(wbGrokInstall.args.optional_skills.includes("codex-notify"));
-  assert.ok(wbGrokInstall.args.optional_skills.includes("grok-notify"));
+  assert.equal(calls.some((c) => c.endpoint === "setup_install" && c.args?.agent === "workbuddy"), false);
+  assert.equal(ui.nodes(tree).some((n) => n.props?.role === "alert"), false);
 
   buttonByText("重新检测").props.onClick();
   await ui.flush(); tree = ui.render(); await ui.flush(); tree = ui.render();
@@ -470,13 +451,14 @@ test("Conch 海螺 → 配置 → WorkBuddy 双模式：默认零手填远程通
   await ui.flush(); tree = ui.render(); await ui.flush(); tree = ui.render();
   assert.ok(calls.some((c) => c.endpoint === "setup_workbuddy" && c.args?.action === "check"));
 
-  // 分发双向技能到 Claude Code
+  // 分发单向 workbuddy-notify 到 Claude Code
   const claudeDistBtn = ui.nodes(tree).find((n) => n.props?.["data-dsh-part"] === "workbuddy-dist-btn" && n.props["data-target-agent"] === "claude");
   assert.ok(claudeDistBtn);
   claudeDistBtn.props.onClick();
   await ui.flush(); tree = ui.render(); await ui.flush(); tree = ui.render();
   assert.ok(calls.some((c) => c.endpoint === "setup_install" && c.args?.agent === "claude" && c.args?.optional_skills?.includes("workbuddy-notify")));
-  assert.ok(calls.some((c) => c.endpoint === "setup_install" && c.args?.agent === "workbuddy" && c.args?.optional_skills?.includes("claude-notify")));
+  assert.equal(calls.some((c) => c.endpoint === "setup_install" && c.args?.agent === "workbuddy"), false);
+  assert.equal(ui.nodes(tree).some((n) => n.props?.role === "alert"), false);
 
   buttonByText("断开授权").props.onClick();
   await ui.flush(); tree = ui.render(); await ui.flush(); tree = ui.render();

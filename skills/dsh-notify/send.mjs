@@ -17,7 +17,7 @@ export function notificationConfigPath(env = process.env, home = homedir()) {
 }
 
 function normalizeEnvSessionId(agent, id) {
-  if (agent === 'hermes' || agent === 'workbuddy') return id;
+  if (agent === 'hermes') return id;
   if (agent === 'grok') return /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(id) ? id.toLowerCase() : id;
   return id.toLowerCase();
 }
@@ -92,9 +92,9 @@ export async function sendNotification(input, { env = process.env, home, retryDe
   const resolvedExternalSessionId = !query
     ? (typeof input?.external_session_id === 'string' && input.external_session_id.trim()
       ? input.external_session_id.trim()
-      : envSessionId ?? (input?.agent === 'workbuddy' ? 'local-assistant' : null))
+      : envSessionId)
     : undefined;
-  if (!query && (!input || !['claude','codex','agy','hermes','grok','workbuddy'].includes(input.agent) || !resolvedExternalSessionId || !input.request_id || typeof input.summary !== 'string' || input.summary.length > 4000 || !results.includes(input.result ?? 'completed'))) throw new Error('通知参数无效，必须提供 Agent（claude/codex/agy/hermes/grok/workbuddy）、真实会话 ID、稳定 request_id 和不超过 4000 字符的摘要');
+  if (!query && (!input || !['claude','codex','agy','hermes','grok'].includes(input.agent) || !resolvedExternalSessionId || !input.request_id || typeof input.summary !== 'string' || input.summary.length > 4000 || !results.includes(input.result ?? 'completed'))) throw new Error('通知参数无效，必须提供 Agent（claude/codex/agy/hermes/grok）、真实会话 ID、稳定 request_id 和不超过 4000 字符的摘要');
   if (!query && envSessionId && normalizeEnvSessionId(input.agent, resolvedExternalSessionId) !== envSessionId) {
     throw new Error(`传入的 external_session_id（${resolvedExternalSessionId}）与当前环境中的 ${input.agent} 会话 ID（${envSessionId}）不一致，已阻止发送以避免路由串话；请省略 --external-session-id 由脚本自动读取环境，或核对当前真实会话 ID`);
   }

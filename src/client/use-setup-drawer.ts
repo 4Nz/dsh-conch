@@ -829,85 +829,23 @@ export function useSetupDrawer({
     setWorkbuddyError("");
     setSetupMessage("");
     try {
-      const existingWbSkills = (
-        setupOverview?.workbuddy?.installed_skills ?? []
-      ).filter((name) => name !== "workbuddy-notify");
-      const wbSkillsDir =
-        setupOverview?.workbuddy?.skills_dir ?? "~/.workbuddy/skills";
-
-      if (targetAgent === "dsh") {
-        const wbReport = await call<SetupReport>("setup_install", {
-          agent: "workbuddy",
-          optional_skills: existingWbSkills,
-        });
-        if (wbReport.overall === "unavailable") {
-          setWorkbuddyError(
-            `WorkBuddy 本地技能目录（${wbSkillsDir}）写入未完成，请检查目录权限。`,
-          );
-        } else {
-          setSetupMessage(
-            `已在 WorkBuddy 本地目录（${wbReport.workbuddy_skills_dir ?? wbSkillsDir}）安装 dsh-notify 与 create-agent-notify。`,
-          );
-        }
-        void refreshSetupOverview(true);
-        return;
-      }
-
-      const wbTargetSkill = `${targetAgent}-notify`;
-      const nextWbSkills = existingWbSkills.includes(wbTargetSkill)
-        ? existingWbSkills
-        : [...existingWbSkills, wbTargetSkill];
-
-      const isDoubao = targetAgent === "doubao";
-      const doubaoCliInstalled =
-        isDoubao &&
-        activeDoubaoMode === "cli" &&
-        Boolean(setupOverview?.doubao?.cli?.installed);
-
-      let targetReport: SetupReport | null = null;
-      if (!isDoubao || doubaoCliInstalled) {
-        const existingTarget = isDoubao
-          ? setupOverview?.workbuddy?.installed_on?.includes("doubao")
-            ? ["workbuddy-notify"]
-            : []
-          : (setupOverview?.agents?.find((a) => a.agent === targetAgent)
-              ?.installed_optional_skills ?? []);
-        const nextTargetSkills = existingTarget.includes("workbuddy-notify")
-          ? existingTarget
-          : [...existingTarget, "workbuddy-notify"];
-        targetReport = await call<SetupReport>("setup_install", {
-          agent: targetAgent,
-          optional_skills: nextTargetSkills,
-        });
-      }
-
-      const wbReport = await call<SetupReport>("setup_install", {
-        agent: "workbuddy",
-        optional_skills: nextWbSkills,
+      const existing =
+        setupOverview?.agents?.find((a) => a.agent === targetAgent)
+          ?.installed_optional_skills ?? [];
+      const nextSkills = existing.includes("workbuddy-notify")
+        ? existing
+        : [...existing, "workbuddy-notify"];
+      const report = await call<SetupReport>("setup_install", {
+        agent: targetAgent,
+        optional_skills: nextSkills,
       });
-      const resolvedWbDir = wbReport.workbuddy_skills_dir ?? wbSkillsDir;
-      const targetUnavailable = targetReport?.overall === "unavailable";
-      const wbUnavailable = wbReport.overall === "unavailable";
-
-      if (targetUnavailable && wbUnavailable) {
+      if (report.overall === "unavailable") {
         setWorkbuddyError(
-          `${agentName(targetAgent)} 环境暂不可用，且 WorkBuddy 本地目录（${resolvedWbDir}）写入失败。`,
-        );
-      } else if (targetUnavailable) {
-        setWorkbuddyError(
-          `${agentName(targetAgent)} 环境暂不可用，请切换到「${agentName(targetAgent)}」页签查看详情；WorkBuddy 侧（${resolvedWbDir}）已安装 ${wbTargetSkill} 与 dsh-notify。`,
-        );
-      } else if (wbUnavailable) {
-        setWorkbuddyError(
-          `已为 ${agentName(targetAgent)} 安装 workbuddy-notify，但 WorkBuddy 本地目录（${resolvedWbDir}）安装失败。`,
-        );
-      } else if (isDoubao && !doubaoCliInstalled) {
-        setSetupMessage(
-          `已在 WorkBuddy 本地目录（${resolvedWbDir}）安装 doubao-notify 与 dsh-notify。`,
+          `${agentName(targetAgent)} 环境暂不可用，请切换到「${agentName(targetAgent)}」页签查看详情。`,
         );
       } else {
         setSetupMessage(
-          `已双向打通 ${agentName(targetAgent)} ⇄ WorkBuddy：${agentName(targetAgent)} 侧已装 workbuddy-notify，WorkBuddy 侧（${resolvedWbDir}）已装 ${wbTargetSkill} 与 dsh-notify。`,
+          `已为 ${agentName(targetAgent)} 安装 workbuddy-notify 接力 Skill。`,
         );
       }
       void refreshSetupOverview(true);
