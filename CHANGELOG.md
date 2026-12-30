@@ -1,15 +1,26 @@
 # 变更记录
 
-## Unreleased
+## 0.4.4 - 2026-12-30
 
-- **Conch 海螺界面重塑、接力历史与 SQLite v14 迁移**：
+- **Conch 海螺界面重塑、接力历史与 SQLite v14 迁移（合入 #65）**：
   - **升级与回滚注意（SQLite v14 迁移）**：追加 v14 迁移在 `relay_message` 表新增 `request_id`、`source_agent`、`source_session_id`、`trace_id`、`trace_title`、`parent_request_id` 字段及索引，并在事务内安全回填可核实的 `[接力来源]` 记录，完整保留原消息、订阅与队列数据。旧版插件无法打开 v14 数据库；升级前请停止宿主并离线备份 `$DSH_HOME/agent-relay` 与宿主状态，如需回滚至 v13 及以下版本，须先停止宿主并配套恢复旧版插件及同一时点的 v13 快照。
   - 将面板重塑为「Conch 海螺」三页签布局（订阅、接力、配置），新增按任务组聚合的接力历史、多级树状分支、可编辑 Agent 昵称与历史清理设置（`cleanup-settings.json`，损坏或读取异常时按失败关闭自动停用定时清理并记 warn 日志）。
   - 为接力后台任务新增 Desktop 进度自动刷新与超时陈旧判定，并在保留策略中增加 7 天陈旧未决宽限期出口，防止陈旧 `running`/`unknown`/`queued` 或损坏任务目录永久固定整组 trace。
-
-## 0.4.4 - 2026-12-28
-
-- **DSH `0.4.x`（含桌面端 `0.4.0-rc.1`）兼容适配**：
+- **WorkBuddy 双模式接入、双向技能安装与配置页交互统一（合入 #67）**：
+  - 支持复用本机 WorkBuddy 助理已打通的飞书远程通道自动发现（零手填凭据、一键单聊连通测试），也保留开放平台 API 模式（应用凭据、OAuth 2.1 PKCE 授权与 REST 轮询）；两种模式二选一互斥并共用单一共享会话、单飞串行锁与超时 `unknown` 防重发保护。
+  - 新增 WorkBuddy 官方 Logo 全链路展示，接入本地技能目录 `~/.workbuddy/skills` 的 `dsh-notify`、`create-agent-notify` 与可选 `workbuddy-notify` 双向接力技能标准勾选安装，并统一 7 个 Agent 配置页交互。
+- **Grok 双向适配器与无头接力（合入 #62）**：
+  - 新增 `GrokAdapter`，只读解析 `~/.grok` 会话与历史，支持活跃 TUI 持有保护、订阅进度查询与无头新建/续接（`grok-notify`）；前置安装接入新增 Grok 页签，支持向 `$GROK_HOME/skills/` 安装通知与接力 Skill，并加入默认中文昵称。
+- **豆包云端网页与本地 CLI 双模式接入（合入 #63）**：
+  - 前置安装「豆包」页签支持在云端网页模式（默认）与本地 CLI 模式间二选一互斥切换，两套登录态物理隔离；CLI 模式新增 `doubao` 检测、扫码登录引导、会话发现/订阅与新会话/续聊能力，模型与权限默认保持安全策略。
+- **Hermes 新建无头会话与续接修复（合入 #64）**：
+  - 实现 `HermesAdapter.createSession({ cwd })`，修复 Hermes 1.1.1 下 `sendHeadless` 的 `--accept-hooks` / `--pass-session-id` 冻结策略校验与冲突重试，并对已结束/只读会话给出明确拒绝与新建引导。
+- **接力进度调度、创建时间排序与多 Agent 筛选（合入 #66）**：
+  - 接力列表刷新改为按创建时间倒序，不再因进度查询触发旧任务上浮；订阅与接力支持 Agent 多选筛选并在分页前执行。
+  - 宿主仅运行一个进度调度器，每 15 秒检查最多 5 个到期任务，按 15/30/60/120 秒退避，终态停查，连续失败 3 次、未知 5 次或 30 分钟无进展后转人工核对；查询计划与结果持久化，重启保留退避。
+- **停用 TeamRelay 后的旧默认模式迁移（合入 #60）**：
+  - 仅在旧默认值仍指向未注册的 TeamRelay 时，通过带版本检查的设置接口恢复宿主默认模式，必要时回退到可用的 standard，保留手动启用的 TeamRelay、其他默认选择和历史会话。
+- **DSH `0.4.x`（含桌面端 `0.4.0-rc.1`）兼容适配（合入 #61）**：
   - 将 `engines.dsh` 放宽至 `>=0.2.0 <0.5.0`，同步扩展 `peerDependencies` 中 `@deepseek-ai/dsh-home-paths` 与 `@deepseek-ai/dsh-tools` 的版本范围至覆盖 `<0.5.0` 并包含 `^0.4.0-rc.1`，消除 DSH `0.4.0-rc.1` 下的 `pnpm` peer 告警并兼容未来 `0.4.0` 正式版及 `0.4.x` 系列。
   - 开发依赖同步更新至 `@deepseek-ai/dsh-home-paths@0.4.0-rc.1`、`@deepseek-ai/dsh-tools@0.4.0-rc.1` 与 `@deepseek-ai/cordis@^4.3.0`。
   - 清理 `package.json` 的 `dsh.client.inject` 中已不再使用的冗余声明 `@deepseek-ai/dsh-client-ui-settings`。
