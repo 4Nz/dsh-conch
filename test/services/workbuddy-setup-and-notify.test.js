@@ -382,7 +382,15 @@ test("WorkBuddy 本地 Skill 目录双向安装、幂等性、缓存原地更新
   const dshHome = join(dir, "dsh-home");
   const dataDir = join(dshHome, "agent-relay");
   mkdirSync(homeDir, { recursive: true });
-  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  let workbuddyAccess = null;
+  let pushStore = null;
+  let pushSrv = null;
+  t.after(async () => {
+    await pushSrv?.stop().catch(() => {});
+    pushStore?.close();
+    workbuddyAccess?.dispose();
+    rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
+  });
 
   let discoverCount = 0;
   let freshDiscoverCount = 0;
@@ -390,7 +398,7 @@ test("WorkBuddy 本地 Skill 目录双向安装、幂等性、缓存原地更新
   let codexRuns = 0;
   let grokRuns = 0;
 
-  const workbuddyAccess = createWorkBuddyAccess({
+  workbuddyAccess = createWorkBuddyAccess({
     directory: join(dataDir, "workbuddy"),
     feishuChannel: {
       kind: "feishu",
@@ -415,7 +423,6 @@ test("WorkBuddy 本地 Skill 目录双向安装、幂等性、缓存原地更新
       async testConnection() { throw new Error("unused"); },
     },
   });
-  t.after(() => workbuddyAccess.dispose());
 
   const notificationCredentials = createNotificationCredentialService({
     file: join(dataDir, "notification-client.json"),
@@ -534,8 +541,7 @@ test("WorkBuddy 本地 Skill 目录双向安装、幂等性、缓存原地更新
     endpoint: `http://127.0.0.1:${pushPort}/api/agent-relay/notifications`,
   });
   pushCreds.ensure();
-  const pushStore = openRelayStore({ dataDir: join(dataDir, "push-wb-store") });
-  t.after(() => pushStore.close());
+  pushStore = openRelayStore({ dataDir: join(dataDir, "push-wb-store") });
   const pushHandler = createPushHandler({
     credentials: pushCreds,
     store: pushStore,
@@ -561,9 +567,8 @@ test("WorkBuddy 本地 Skill 目录双向安装、幂等性、缓存原地更新
     drain: async () => {},
     requireReady: (a) => setup.requireReady(a),
   });
-  const pushSrv = createPushServer({ host: "127.0.0.1", port: pushPort, handler: pushHandler });
+  pushSrv = createPushServer({ host: "127.0.0.1", port: pushPort, handler: pushHandler });
   await pushSrv.start();
-  t.after(() => pushSrv.stop().catch(() => {}));
 
   const pushRes = await sendNotification(
     { agent: "workbuddy", request_id: "wb-dsh-notify-1", summary: "WorkBuddy 本地助理已完成汇总" },
