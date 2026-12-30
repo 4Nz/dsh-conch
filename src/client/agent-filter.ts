@@ -7,7 +7,7 @@ export function agentFilter({ selected, onChange, relay = false }: {
   onChange: (agents: string[]) => void;
   relay?: boolean;
 }) {
-  const agents = ["claude", "codex", "agy", "hermes", "grok", "doubao"];
+  const agents = ["claude", "codex", "agy", "hermes", "grok", "doubao", "workbuddy"];
   if (relay) agents.push("dsh", "unknown");
   return h("div", { className: "filter-pills agent-filter", role: "group",
     "aria-label": relay ? "接力 Agent 多选筛选" : "订阅 Agent 多选筛选" },

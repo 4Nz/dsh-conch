@@ -26,6 +26,7 @@ export function renderCreateDrawer(ctx: {
   candidateLoading: boolean;
   candidateError: string;
   doubaoCliEnabled?: boolean;
+  workbuddyEnabled?: boolean;
   busy: boolean;
   onClose: () => void;
   onSubmit: (event: Event) => void;
@@ -47,6 +48,7 @@ export function renderCreateDrawer(ctx: {
     candidateLoading,
     candidateError,
     doubaoCliEnabled = false,
+    workbuddyEnabled = false,
     busy,
     onClose,
     onSubmit,
@@ -71,7 +73,14 @@ export function renderCreateDrawer(ctx: {
         ["hermes", "Hermes"],
         ["grok", "Grok"],
         ...(doubaoCliEnabled ? ([["doubao", "豆包 (CLI)"]] as [string, string][]) : []),
+        ...(workbuddyEnabled ? ([["workbuddy", "WorkBuddy (本地助理)"]] as [string, string][]) : []),
       ]),
+      agent === "workbuddy" &&
+        h(
+          "div",
+          { className: "notice muted small" },
+          "WorkBuddy 本地助理为 PC 单一共享会话，通过开放平台 OAuth 2.1 + REST 增量轮询同步进展；需保持电脑端 WorkBuddy 桌面在线。",
+        ),
       agent === "doubao" &&
         h(
           "div",

@@ -20,11 +20,13 @@ import {
   resolveDoubaoCliCommand,
   resolveDoubaoSkillsDir,
 } from "../../adapters/doubao/cli-paths.js";
+import { resolveWorkBuddySkillsDir } from "../../adapters/workbuddy/paths.js";
 import {
   createDoubaoModeStore,
   type DoubaoModeConfig,
   type DoubaoModePatch,
 } from "../../adapters/doubao/config.js";
+import { parseWorkBuddyMode } from "../../providers/workbuddy/index.js";
 import { INSTRUCTIONS } from "../../channel/server.js";
 import { PLUGIN_VERSION } from "../../version.js";
 import { createNpmCodexInstaller } from "../codex-cli-setup.js";
@@ -39,6 +41,7 @@ import {
 import { createDoubaoCliInstaller } from "./doubao-installer.js";
 import { createGrokSetupProvider } from "./grok.js";
 import { createHermesSetupProvider } from "./hermes.js";
+import { createWorkBuddySetupProvider } from "./workbuddy.js";
 import { createSetupCommon } from "./common.js";
 import { agySidecarConfigText, aliasesRuleText, ruleText, shellBlock } from "./templates.js";
 import {
@@ -59,6 +62,8 @@ import {
   type SetupReport,
   type SetupServiceOptions,
   type SetupVersionState,
+  type SetupWorkBuddyOverview,
+  type WorkBuddySetupAction,
 } from "./types.js";
 
 export {
@@ -79,6 +84,8 @@ export {
   type SetupOverview,
   type SetupReport,
   type SetupServiceOptions,
+  type SetupWorkBuddyOverview,
+  type WorkBuddySetupAction,
 };
 
 export function createSetupService({
@@ -102,7 +109,8 @@ export function createSetupService({
   agyBridgeCredentials,
   pushServerStatus,
   doubaoStatus,
-  supportedNotifyAgents = () => ["claude", "codex", "agy", "hermes", "grok", "doubao"],
+  workbuddyAccess,
+  supportedNotifyAgents = () => ["claude", "codex", "agy", "hermes", "grok", "doubao", "workbuddy"],
   agentAliases,
   homeDir = homedir(),
   env = process.env,
@@ -150,6 +158,7 @@ export function createSetupService({
     existsFile,
   });
   const doubaoSkills = resolveDoubaoSkillsDir({ env, homeDir, platform });
+  const workbuddySkills = resolveWorkBuddySkillsDir({ env, homeDir, platform });
   const resolvedDoubaoModeStore =
     doubaoModeStore ?? createDoubaoModeStore(null);
   const relayPort = Number(env.DSH_AGENT_RELAY_PORT ?? 37421);
@@ -220,6 +229,7 @@ export function createSetupService({
     hermes: join(hermesSkills, NOTIFICATION_SKILL, "SKILL.md"),
     grok: join(grokSkills, NOTIFICATION_SKILL, "SKILL.md"),
     doubao: join(doubaoSkills, NOTIFICATION_SKILL, "SKILL.md"),
+    workbuddy: join(workbuddySkills, NOTIFICATION_SKILL, "SKILL.md"),
   };
 
   const common = createSetupCommon({
@@ -311,6 +321,14 @@ export function createSetupService({
     log,
   });
 
+  const workbuddyProvider = createWorkBuddySetupProvider({
+    common,
+    workbuddyAccess,
+    homeDir,
+    env,
+    platform,
+  });
+
   function doubaoAuthItem(
     view: { state: string; message: string },
     mode: "web" | "cli" = "web",
@@ -344,6 +362,31 @@ export function createSetupService({
     };
   }
 
+  function workbuddyAuthItem(view: {
+    mode?: string;
+    state: string;
+    message: string;
+  }): SetupItem {
+    if (view.state === "authorized") {
+      return { key: "workbuddy_auth", status: "ok", message: view.message };
+    }
+    if (view.state === "expired") {
+      return { key: "workbuddy_auth", status: "outdated", message: view.message };
+    }
+    if (view.state === "offline" || view.state === "unavailable") {
+      return { key: "workbuddy_auth", status: "unavailable", message: view.message };
+    }
+    return {
+      key: "workbuddy_auth",
+      status: "missing",
+      message:
+        view.message ||
+        (view.mode === "remote-channel"
+          ? "WorkBuddy 远程通道尚未就绪；请前往「Conch 海螺 → 配置 → WorkBuddy」重新检测"
+          : "尚未完成 WorkBuddy 开放平台 OAuth 2.1 授权；请前往「Conch 海螺 → 配置 → WorkBuddy」配置并授权"),
+    };
+  }
+
   async function finish(
     report: SetupReport,
     blocking: boolean,
@@ -366,6 +409,20 @@ export function createSetupService({
         if (!report.items.some((i) => i.key === "doubao_auth")) {
           report.items.push(doubaoAuthItem(auth, "web"));
         }
+      }
+    }
+    if (
+      report.agent !== "workbuddy" &&
+      selected.includes("workbuddy-notify") &&
+      workbuddyAccess
+    ) {
+      const wb =
+        workbuddyAccess.mode() === "remote-channel"
+          ? await workbuddyAccess.discoverRemote(false)
+          : workbuddyAccess.status();
+      report.workbuddy_auth = wb;
+      if (!report.items.some((i) => i.key === "workbuddy_auth")) {
+        report.items.push(workbuddyAuthItem(wb));
       }
     }
     const changed = report.items.some(
@@ -394,6 +451,17 @@ export function createSetupService({
         mode === "cli"
           ? "使用 doubao-notify（本地 CLI 模式）需要本机已安装并扫码登录 doubao CLI：请切换到左侧「豆包」页签查看安装与 doubao login 扫码登录引导"
           : "使用 doubao-notify 需要本机已登录豆包：请切换到左侧「豆包」页签点击「登录豆包」在独立浏览器窗口完成扫码或短信登录",
+      );
+    }
+    if (
+      report.agent !== "workbuddy" &&
+      report.workbuddy_auth &&
+      report.workbuddy_auth.state !== "authorized"
+    ) {
+      steps.push(
+        report.workbuddy_auth.mode === "remote-channel"
+          ? "使用 workbuddy-notify（远程通道模式）需先在 WorkBuddy 桌面端接通飞书远程通道并登录本机 lark-cli：请切换到左侧「WorkBuddy」页签点击「重新检测」"
+          : "使用 workbuddy-notify（开放平台模式）需要先完成 OAuth 2.1 授权并保持 PC 本地助理在线：请切换到左侧「WorkBuddy」页签填写应用凭据并完成授权",
       );
     }
     if (report.items.some((i) => i.key === "shell" && i.status === "ok")) {
@@ -447,13 +515,20 @@ export function createSetupService({
   }
 
   let cachedOverview: SetupOverview | null = null;
+  let overviewMutationEpoch = 0;
+  function invalidateOverviewCache(): void {
+    overviewMutationEpoch += 1;
+    cachedOverview = null;
+  }
   const doubaoInstaller = createDoubaoCliInstaller({
     homeDir, env, platform, existsFile, nodePath: resolvedNodePath,
     includeStandardFallbacks: allowStandardNpmFallback,
     runCli: resolvedDoubaoCliRunner,
-    invalidate: () => { cachedOverview = null; },
+    invalidate: invalidateOverviewCache,
   });
   let startupSyncPromise: Promise<SetupOverview> | null = null;
+  let startupSyncInFlight: Promise<SetupOverview> | null = null;
+  let startupSyncEpoch = 0;
   const startupUpdatedByAgent = new Map<Agent, string[]>();
 
   function detectLocalAgent(report: SetupReport): DetectedAgentStatus {
@@ -532,9 +607,177 @@ export function createSetupService({
     };
   }
 
+  async function buildWorkBuddyOverview(
+    agents: SetupAgentOverview[],
+    refresh = false,
+  ): Promise<SetupWorkBuddyOverview | undefined> {
+    if (!workbuddyAccess) return undefined;
+    const view =
+      workbuddyAccess.mode() === "remote-channel"
+        ? await workbuddyAccess.discoverRemote(refresh)
+        : workbuddyAccess.status();
+    const installedOn = agents
+      .filter((a) => a.installed_optional_skills.includes("workbuddy-notify"))
+      .map((a) => a.agent);
+    if (
+      resolvedDoubaoModeStore.mode() === "cli" &&
+      common.installedOptionalSkills("doubao").includes("workbuddy-notify")
+    ) {
+      installedOn.push("doubao");
+    }
+    const wbInstalledSkills = common
+      .installedOptionalSkills("workbuddy")
+      .filter((name) => name !== "workbuddy-notify");
+    const coreSkillsInstalled =
+      common.skillItem("workbuddy").status === "ok" &&
+      common.creatorItem("workbuddy").status === "ok";
+    return {
+      mode: view.mode,
+      channel: view.mode === "remote-channel" ? (view.remote?.channel ?? "feishu") : null,
+      configured: view.state === "authorized",
+      state: view.state,
+      message: view.message,
+      online: view.online,
+      installed_on: installedOn,
+      skills_dir: workbuddySkills,
+      core_skills_installed: coreSkillsInstalled,
+      installed_skills: wbInstalledSkills,
+    };
+  }
+
+  function updateCachedOverviewForAgent(report: SetupReport): void {
+    overviewMutationEpoch += 1;
+    if (!cachedOverview) return;
+    // 若首次创建了共享通知凭证，可能连带消除其他 Agent 的 missing 项，回退由下次 overview 全量重建。
+    if (
+      report.items.some(
+        (i) => i.key === "notification" && i.action === "installed",
+      )
+    ) {
+      cachedOverview = null;
+      return;
+    }
+    if (report.agent === "workbuddy") {
+      const wbInstalledSkills = common
+        .installedOptionalSkills("workbuddy")
+        .filter((name) => name !== "workbuddy-notify");
+      const coreSkillsInstalled =
+        common.skillItem("workbuddy").status === "ok" &&
+        common.creatorItem("workbuddy").status === "ok";
+      if (cachedOverview.workbuddy) {
+        cachedOverview = {
+          ...cachedOverview,
+          checked_at: now(),
+          workbuddy: {
+            ...cachedOverview.workbuddy,
+            skills_dir: workbuddySkills,
+            core_skills_installed: coreSkillsInstalled,
+            installed_skills: wbInstalledSkills,
+          },
+        };
+      }
+      return;
+    }
+    if (report.agent === "doubao") {
+      const hasWbOnDoubao =
+        resolvedDoubaoModeStore.mode() === "cli" &&
+        common.installedOptionalSkills("doubao").includes("workbuddy-notify");
+      const workbuddy = cachedOverview.workbuddy
+        ? {
+            ...cachedOverview.workbuddy,
+            installed_on: [
+              ...cachedOverview.workbuddy.installed_on.filter(
+                (a) => a !== "doubao",
+              ),
+              ...(hasWbOnDoubao ? (["doubao"] as Agent[]) : []),
+            ],
+          }
+        : undefined;
+      cachedOverview = {
+        ...cachedOverview,
+        checked_at: now(),
+        ...(workbuddy ? { workbuddy } : {}),
+      };
+      return;
+    }
+    if (!ALL_AGENTS.includes(report.agent)) {
+      cachedOverview = null;
+      return;
+    }
+    const nextAgent = toAgentOverview(
+      report,
+      startupUpdatedByAgent.get(report.agent) ?? [],
+    );
+    const agents = cachedOverview.agents.some((a) => a.agent === report.agent)
+      ? cachedOverview.agents.map((a) =>
+          a.agent === report.agent ? nextAgent : a,
+        )
+      : [...cachedOverview.agents, nextAgent];
+    const doubao = cachedOverview.doubao
+      ? {
+          ...cachedOverview.doubao,
+          installed_on: agents
+            .filter((a) =>
+              a.installed_optional_skills.includes("doubao-notify"),
+            )
+            .map((a) => a.agent),
+        }
+      : undefined;
+    const hasWbOnDoubao =
+      resolvedDoubaoModeStore.mode() === "cli" &&
+      common.installedOptionalSkills("doubao").includes("workbuddy-notify");
+    const workbuddy = cachedOverview.workbuddy
+      ? {
+          ...cachedOverview.workbuddy,
+          installed_on: [
+            ...agents
+              .filter((a) =>
+                a.installed_optional_skills.includes("workbuddy-notify"),
+              )
+              .map((a) => a.agent),
+            ...(hasWbOnDoubao ? (["doubao"] as Agent[]) : []),
+          ],
+        }
+      : undefined;
+    const detectedAgents = buildDetectedAgents(agents, doubao, workbuddy);
+    const configuredAgents = agents.filter((a) => a.configured);
+    const firstTime =
+      configuredAgents.length === 0 &&
+      !doubao?.configured &&
+      !workbuddy?.configured;
+    const needsAttention =
+      configuredAgents.some(
+        (a) =>
+          a.outdated.length > 0 ||
+          a.missing.length > 0 ||
+          a.conflict.length > 0 ||
+          a.overall === "unavailable",
+      ) ||
+      doubao?.auth.state === "expired" ||
+      workbuddy?.state === "expired";
+    const showBanner =
+      needsAttention ||
+      (!cachedOverview.dismissed &&
+        (cachedOverview.upgraded ||
+          cachedOverview.auto_synced_count > 0 ||
+          firstTime));
+    cachedOverview = {
+      ...cachedOverview,
+      first_time: firstTime,
+      needs_attention: needsAttention,
+      show_banner: showBanner,
+      checked_at: now(),
+      agents,
+      ...(doubao ? { doubao } : {}),
+      ...(workbuddy ? { workbuddy } : {}),
+      detected_agents: detectedAgents,
+    };
+  }
+
   function buildDetectedAgents(
     agents: SetupAgentOverview[],
     doubao?: SetupDoubaoOverview,
+    workbuddy?: SetupWorkBuddyOverview,
   ): Record<string, DetectedAgentStatus> {
     const map: Record<string, DetectedAgentStatus> = {};
     for (const a of agents) {
@@ -571,17 +814,26 @@ export function createSetupService({
         };
       }
     }
+    if (workbuddy) {
+      map.workbuddy = {
+        installed: workbuddy.configured,
+        reason: workbuddy.message,
+      };
+    }
     return map;
   }
 
   async function composeOverview(
     agents: SetupAgentOverview[],
     state: SetupVersionState,
+    refreshWorkBuddy = false,
   ): Promise<SetupOverview> {
     const doubao = await buildDoubaoOverview(agents);
-    const detectedAgents = buildDetectedAgents(agents, doubao);
+    const workbuddy = await buildWorkBuddyOverview(agents, refreshWorkBuddy);
+    const detectedAgents = buildDetectedAgents(agents, doubao, workbuddy);
     const configuredAgents = agents.filter((a) => a.configured);
-    const firstTime = configuredAgents.length === 0 && !doubao?.configured;
+    const firstTime =
+      configuredAgents.length === 0 && !doubao?.configured && !workbuddy?.configured;
     const upgraded = Boolean(
       state.previous_version && state.previous_version !== pluginVersion,
     );
@@ -597,7 +849,9 @@ export function createSetupService({
           a.missing.length > 0 ||
           a.conflict.length > 0 ||
           a.overall === "unavailable",
-      ) || doubao?.auth.state === "expired";
+      ) ||
+      doubao?.auth.state === "expired" ||
+      workbuddy?.state === "expired";
     const showBanner =
       needsAttention || (!dismissed && (upgraded || autoSyncedCount > 0 || firstTime));
     return {
@@ -612,6 +866,7 @@ export function createSetupService({
       checked_at: now(),
       agents,
       ...(doubao ? { doubao } : {}),
+      ...(workbuddy ? { workbuddy } : {}),
       detected_agents: detectedAgents,
     };
   }
@@ -620,6 +875,10 @@ export function createSetupService({
     agent: Agent,
     selected: string[] = [],
   ): Promise<SetupReport> {
+    if (agent === "workbuddy") {
+      const { report, blocking } = await workbuddyProvider.check(selected);
+      return await finish(report, blocking, selected);
+    }
     if (agent === "doubao") {
       if (resolvedDoubaoModeStore.mode() !== "cli") {
         throw new TypeError(
@@ -653,6 +912,10 @@ export function createSetupService({
     agent: Agent,
     selected: string[],
   ): Promise<SetupReport> {
+    if (agent === "workbuddy") {
+      const { report, blocking } = await workbuddyProvider.install(selected);
+      return await finish(report, blocking, selected);
+    }
     if (agent === "doubao") {
       if (resolvedDoubaoModeStore.mode() !== "cli") {
         throw new TypeError(
@@ -723,7 +986,8 @@ export function createSetupService({
     return { report: after, updated };
   }
 
-  async function inspectOverview(): Promise<SetupOverview> {
+  async function inspectOverview(refresh = false): Promise<SetupOverview> {
+    const epoch = overviewMutationEpoch;
     const state = common.readState();
     const agents: SetupAgentOverview[] = [];
     for (const agent of ALL_AGENTS) {
@@ -733,13 +997,15 @@ export function createSetupService({
         toAgentOverview(report, startupUpdatedByAgent.get(agent) ?? []),
       );
     }
-    const overview = await composeOverview(agents, state);
-    cachedOverview = overview;
+    const overview = await composeOverview(agents, state, refresh);
+    if (epoch === overviewMutationEpoch) cachedOverview = overview;
     return overview;
   }
 
   function syncOnStartup(): Promise<SetupOverview> {
     if (startupSyncPromise) return startupSyncPromise;
+    const epoch = overviewMutationEpoch;
+    startupSyncEpoch = epoch;
     const run = (async () => {
       const prev = common.readState();
       const nextState: SetupVersionState = {
@@ -770,7 +1036,25 @@ export function createSetupService({
           agents.push(toAgentOverview(report, []));
         }
       }
-      if (agents.some((a) => a.updated_items.length > 0)) {
+      if (autoSyncEnabled) {
+        const wbSelected = common
+          .installedOptionalSkills("workbuddy")
+          .filter((name) => name !== "workbuddy-notify");
+        const wbHasCore =
+          common.skillItem("workbuddy").status !== "missing" ||
+          common.creatorItem("workbuddy").status !== "missing";
+        if (wbHasCore || wbSelected.length > 0) {
+          const { updated } = await autoFixOutdatedForAgent(
+            "workbuddy",
+            wbSelected,
+          );
+          if (updated.length > 0) startupUpdatedByAgent.set("workbuddy", updated);
+        }
+      }
+      if (
+        agents.some((a) => a.updated_items.length > 0) ||
+        (startupUpdatedByAgent.get("workbuddy")?.length ?? 0) > 0
+      ) {
         nextState.last_synced_version = pluginVersion;
       }
       try {
@@ -781,19 +1065,25 @@ export function createSetupService({
         );
       }
       const overview = await composeOverview(agents, nextState);
-      cachedOverview = overview;
+      if (epoch === overviewMutationEpoch) cachedOverview = overview;
       return overview;
     })();
     startupSyncPromise = run;
-    void run.catch(() => {
-      if (startupSyncPromise === run) startupSyncPromise = null;
-    });
+    startupSyncInFlight = run;
+    void run
+      .catch(() => {
+        if (startupSyncPromise === run) startupSyncPromise = null;
+      })
+      .finally(() => {
+        if (startupSyncInFlight === run) startupSyncInFlight = null;
+      });
     return run;
   }
 
   async function syncConfigured(): Promise<SetupOverview> {
     // 避免与刚启动时仍在进行的自动同步并发写入同一批配置文件。
     if (startupSyncPromise) await startupSyncPromise.catch(() => {});
+    const epoch = overviewMutationEpoch;
     const state = common.readState();
     const agents: SetupAgentOverview[] = [];
     for (const agent of ALL_AGENTS) {
@@ -810,6 +1100,20 @@ export function createSetupService({
       if (updated.length > 0) startupUpdatedByAgent.set(agent, updated);
       agents.push(toAgentOverview(result, updated));
     }
+    // 已安装 WorkBuddy 本地技能时，一键修复同步更新其过期的核心与可选 Skill。
+    const wbSelected = common
+      .installedOptionalSkills("workbuddy")
+      .filter((name) => name !== "workbuddy-notify");
+    const wbHasCore =
+      common.skillItem("workbuddy").status !== "missing" ||
+      common.creatorItem("workbuddy").status !== "missing";
+    if (wbHasCore || wbSelected.length > 0) {
+      const wbResult = await installBase("workbuddy", wbSelected);
+      const wbUpdated = wbResult.items
+        .filter((i) => i.action === "installed" || i.action === "updated")
+        .map((i) => i.key);
+      if (wbUpdated.length > 0) startupUpdatedByAgent.set("workbuddy", wbUpdated);
+    }
     const nextState: SetupVersionState = {
       ...state,
       last_seen_version: pluginVersion,
@@ -822,7 +1126,7 @@ export function createSetupService({
       /* 忽略状态文件写入异常 */
     }
     const overview = await composeOverview(agents, nextState);
-    cachedOverview = overview;
+    if (epoch === overviewMutationEpoch) cachedOverview = overview;
     return overview;
   }
 
@@ -847,6 +1151,28 @@ export function createSetupService({
 
   async function requireReady(agent: Agent): Promise<void> {
     if (agent === "doubao") return;
+    if (agent === "workbuddy") {
+      if (!workbuddyAccess) return;
+      if (workbuddyAccess.mode() === "remote-channel") {
+        let view = await workbuddyAccess.discoverRemote(false);
+        if (view.state !== "authorized") {
+          view = await workbuddyAccess.discoverRemote(true);
+        }
+        if (view.state !== "authorized") {
+          throw new TypeError(
+            `WorkBuddy 远程通道未就绪，请先在「Conch 海螺 → 配置 → WorkBuddy」检查状态并重新检测：${view.message}`,
+          );
+        }
+        return;
+      }
+      const view = workbuddyAccess.status();
+      if (["unconfigured", "unauthorized", "authorizing", "expired"].includes(view.state)) {
+        throw new TypeError(
+          `WorkBuddy 接入未就绪，请先在「Conch 海螺 → 配置 → WorkBuddy」完成配置与 OAuth 授权：${view.message}`,
+        );
+      }
+      return;
+    }
     const report = await checkBase(agent);
     if (report.overall === "needs_action" || report.overall === "unavailable") {
       const missing = report.items
@@ -889,20 +1215,26 @@ export function createSetupService({
         enableSandbox,
         revision,
       );
-      cachedOverview = null;
+      updateCachedOverviewForAgent(report);
       return report;
     },
     async overview(options?: { refresh?: boolean }) {
       if (!options?.refresh && cachedOverview) return cachedOverview;
-      if (!options?.refresh && startupSyncPromise) return startupSyncPromise;
-      return inspectOverview();
+      if (
+        !options?.refresh &&
+        startupSyncInFlight &&
+        startupSyncEpoch === overviewMutationEpoch
+      ) {
+        return startupSyncInFlight;
+      }
+      return inspectOverview(options?.refresh === true);
     },
     syncOnStartup,
     syncConfigured,
     dismissNotice,
     async uninstall(): Promise<SetupReport> {
       const report = await claudeProvider.uninstall();
-      cachedOverview = null;
+      invalidateOverviewCache();
       return report;
     },
     probeStart: () => claudeProvider.probeStart(),
@@ -915,7 +1247,7 @@ export function createSetupService({
       if (patch.mode === "web" && doubaoInstaller.running())
         throw new Error("豆包 CLI 正在安装，请稍后切换接入方式。");
       const updated = resolvedDoubaoModeStore.write(patch);
-      cachedOverview = null;
+      invalidateOverviewCache();
       return updated;
     },
     startDoubaoCliInstall() {
@@ -925,6 +1257,83 @@ export function createSetupService({
     },
     doubaoCliInstallStatus: doubaoInstaller.status,
     launchDoubaoCliLogin: () => doubaoCliProvider.launchCliLogin(),
+    async workbuddy(action: WorkBuddySetupAction, payload: Record<string, unknown> = {}) {
+      if (!workbuddyAccess) {
+        throw new Error("WorkBuddy 接入服务未就绪");
+      }
+      if (action === "status") {
+        const current = workbuddyAccess.status();
+        if (current.mode === "remote-channel" && !current.remote) {
+          return await workbuddyAccess.discoverRemote(false);
+        }
+        return current;
+      }
+      if (action === "set_mode") {
+        const nextMode = parseWorkBuddyMode(payload.mode);
+        let view = workbuddyAccess.setMode(nextMode);
+        if (nextMode === "remote-channel" && !view.remote) {
+          view = await workbuddyAccess.discoverRemote(false);
+        }
+        invalidateOverviewCache();
+        return view;
+      }
+      if (action === "discover") {
+        const view = await workbuddyAccess.discoverRemote(true);
+        invalidateOverviewCache();
+        return view;
+      }
+      if (action === "test_connection") {
+        const view = await workbuddyAccess.testConnection();
+        invalidateOverviewCache();
+        return view;
+      }
+      if (action === "save_config") {
+        const view = workbuddyAccess.saveConfig({
+          client_id: typeof payload.client_id === "string" ? payload.client_id : "",
+          client_secret:
+            typeof payload.client_secret === "string" ? payload.client_secret : undefined,
+          redirect_uri:
+            typeof payload.redirect_uri === "string" ? payload.redirect_uri : "",
+          api_base_url:
+            typeof payload.api_base_url === "string" ? payload.api_base_url : undefined,
+        });
+        invalidateOverviewCache();
+        return view;
+      }
+      if (action === "reset_config") {
+        const view = workbuddyAccess.resetConfig();
+        invalidateOverviewCache();
+        return view;
+      }
+      if (action === "auth_start") {
+        return await workbuddyAccess.startAuth();
+      }
+      if (action === "auth_complete") {
+        const raw =
+          typeof payload.callback_input === "string"
+            ? payload.callback_input
+            : typeof payload.code === "string"
+              ? payload.code
+              : "";
+        const view = await workbuddyAccess.completeAuth(raw);
+        invalidateOverviewCache();
+        return view;
+      }
+      if (action === "auth_cancel") {
+        return workbuddyAccess.cancelAuth();
+      }
+      if (action === "check") {
+        const view = await workbuddyAccess.check();
+        invalidateOverviewCache();
+        return view;
+      }
+      if (action === "disconnect") {
+        const view = workbuddyAccess.disconnect();
+        invalidateOverviewCache();
+        return view;
+      }
+      throw new TypeError("WorkBuddy 配置操作无效");
+    },
     requireReady,
     // 供页面展示的规则与说明。
     instructions: INSTRUCTIONS,

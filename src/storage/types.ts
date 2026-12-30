@@ -1,5 +1,5 @@
 import type { RelaySource } from "../relay-source.js";
-export type Agent = "claude" | "codex" | "agy" | "hermes" | "grok" | "doubao";
+export type Agent = "claude" | "codex" | "agy" | "hermes" | "grok" | "doubao" | "workbuddy";
 export type SubscriptionType = "poll" | "push";
 export type SubscriptionStatus = "active" | "paused" | "ended";
 export type Result =

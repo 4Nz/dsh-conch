@@ -1,7 +1,7 @@
 {
   "name": "@nz_in_dva/dsh-conch",
   "version": "0.4.4",
-  "description": "🐚 Sound the conch! Call agents by nickname, pass the baton and get updates and replies in one chat. No more playing messenger. P.S. Supports Claude Code, Codex, Antigravity, Hermes, Grok and Doubao.",
+  "description": "🐚 Sound the conch! Call agents by nickname, pass the baton and get updates and replies in one chat. No more playing messenger. P.S. Supports Claude Code, Codex, Antigravity, Hermes, Grok, Doubao and WorkBuddy.",
   "icon": "./assets/plugin-icon.png",
   "keywords": [
     "deepseek",
@@ -18,7 +18,8 @@
     "antigravity",
     "hermes",
     "grok",
-    "doubao"
+    "doubao",
+    "workbuddy"
   ],
   "repository": {
     "type": "git",

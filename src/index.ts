@@ -26,6 +26,8 @@ import { createHermesAdapter } from "./adapters/hermes/index.js";
 import { resolveHermesCommand } from "./adapters/hermes/paths.js";
 import { createGrokAdapter } from "./adapters/grok/index.js";
 import { resolveGrokCommand } from "./adapters/grok/paths.js";
+import { createWorkBuddyAccess } from "./providers/workbuddy/index.js";
+import { createWorkBuddyAdapter } from "./adapters/workbuddy/index.js";
 import { createAgyBridgeService } from "./services/agy-bridge.js";
 import { createAgyBridgeRoutes } from "./services/agy-bridge-http.js";
 import { createDshScheduler } from "./services/scheduler.js";
@@ -341,6 +343,14 @@ function startFullRuntime(
     modeStore: doubaoModeStore,
     cliRunner: doubaoCliRunner,
   });
+  const workbuddyDir = join(dataDir, "workbuddy");
+  const workbuddyAccess = createWorkBuddyAccess({
+    directory: workbuddyDir,
+  });
+  const workbuddyAdapter = createWorkBuddyAdapter({
+    access: workbuddyAccess,
+    turnsFile: join(workbuddyDir, "turns.json"),
+  });
   const adapters = createAdapterRegistry([
     claudeAdapter,
     codex,
@@ -348,6 +358,7 @@ function startFullRuntime(
     hermes,
     grok,
     doubaoAdapter,
+    workbuddyAdapter,
   ]);
   teamBootstrap = createTeamRelayBootstrap({
     dataDir,
@@ -394,6 +405,7 @@ function startFullRuntime(
     agyBridgeCredentials,
     pushServerStatus: () => getPushStatus(),
     doubaoStatus: () => teamBootstrap.doubaoAccess.status(),
+    workbuddyAccess,
     supportedNotifyAgents: () => adapters.list().filter(item => item.capabilities.sendMessage).map(item => item.agent),
     agentAliases,
     channel,
@@ -480,6 +492,8 @@ function startFullRuntime(
 
       await codex.dispose?.();
       await doubaoAdapter.dispose?.();
+      await workbuddyAdapter.dispose?.();
+      workbuddyAccess.dispose();
     },
   });
   const relay: RelayService = {

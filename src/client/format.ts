@@ -70,7 +70,7 @@ export const relAgo = (value: number) => {
 };
 
 export const agentName = (agent: string) =>
-  ({ claude: "Claude", codex: "Codex", agy: "Antigravity", hermes: "Hermes", grok: "Grok", doubao: "豆包" }[
+  ({ claude: "Claude", codex: "Codex", agy: "Antigravity", hermes: "Hermes", grok: "Grok", doubao: "豆包", workbuddy: "WorkBuddy" }[
     agent
   ] ?? agent);
 
@@ -287,7 +287,10 @@ export const SETUP_ITEM: Record<string, string> = {
   "hermes-notify": "向 Hermes 接力（无头后台）",
   "grok-notify": "向 Grok 接力（无头后台）",
   "doubao-notify": "向豆包接力",
+  "workbuddy-notify": "向 WorkBuddy 接力",
   doubao_auth: "豆包登录态",
   doubao_cli: "豆包 CLI 命令",
   doubao_cli_auth: "豆包 CLI 扫码登录态",
+  workbuddy_skills_dir: "WorkBuddy 本地技能目录",
+  workbuddy_auth: "WorkBuddy 通道状态",
 };

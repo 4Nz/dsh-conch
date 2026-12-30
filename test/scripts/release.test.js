@@ -14,9 +14,9 @@ const pkg = {
 const files = ["package.json", "lib/index.js", "lib/index.d.ts", "lib/client.js", "cordis.patch.yml", "assets/plugin-icon.png", "locale/en.json", "locale/zh.json", "scripts/install-skills.mjs", "skills/dsh-agent-relay/SKILL.md", "skills/dsh-notify/SKILL.md", "README.md", "CHANGELOG.md", "docs/operations/T0-T1-T3-T7-plugin-release.md"];
 files.push("skills/dsh-notify/send.mjs");
 files.push("skills/create-agent-notify/SKILL.md", "skills/create-agent-notify/references/contract.md", "skills/create-agent-notify/scripts/install.mjs", "skills/create-agent-notify/scripts/register.mjs");
-files.push("skills/claude-notify/agent-notify.json", "skills/codex-notify/agent-notify.json", "skills/agy-notify/agent-notify.json", "skills/hermes-notify/agent-notify.json", "skills/grok-notify/agent-notify.json", "skills/doubao-notify/agent-notify.json");
-files.push('skills/claude-notify/SKILL.md', 'skills/claude-notify/send.mjs', 'skills/codex-notify/SKILL.md', 'skills/codex-notify/send.mjs', 'skills/agy-notify/SKILL.md', 'skills/agy-notify/send.mjs', 'skills/hermes-notify/SKILL.md', 'skills/hermes-notify/send.mjs', 'skills/grok-notify/SKILL.md', 'skills/grok-notify/send.mjs', 'skills/doubao-notify/SKILL.md', 'skills/doubao-notify/send.mjs');
-files.push('skills/claude-notify/open.mjs', 'skills/claude-notify/directory.mjs', 'skills/codex-notify/directory.mjs', 'skills/agy-notify/directory.mjs', 'skills/hermes-notify/directory.mjs', 'skills/grok-notify/directory.mjs', 'skills/claude-notify/start.mjs', 'skills/codex-notify/start.mjs', 'skills/agy-notify/start.mjs', 'skills/hermes-notify/start.mjs', 'skills/grok-notify/start.mjs', 'skills/doubao-notify/start.mjs');
+files.push("skills/claude-notify/agent-notify.json", "skills/codex-notify/agent-notify.json", "skills/agy-notify/agent-notify.json", "skills/hermes-notify/agent-notify.json", "skills/grok-notify/agent-notify.json", "skills/doubao-notify/agent-notify.json", "skills/workbuddy-notify/agent-notify.json");
+files.push('skills/claude-notify/SKILL.md', 'skills/claude-notify/send.mjs', 'skills/codex-notify/SKILL.md', 'skills/codex-notify/send.mjs', 'skills/agy-notify/SKILL.md', 'skills/agy-notify/send.mjs', 'skills/hermes-notify/SKILL.md', 'skills/hermes-notify/send.mjs', 'skills/grok-notify/SKILL.md', 'skills/grok-notify/send.mjs', 'skills/doubao-notify/SKILL.md', 'skills/doubao-notify/send.mjs', 'skills/workbuddy-notify/SKILL.md', 'skills/workbuddy-notify/send.mjs');
+files.push('skills/claude-notify/open.mjs', 'skills/claude-notify/directory.mjs', 'skills/codex-notify/directory.mjs', 'skills/agy-notify/directory.mjs', 'skills/hermes-notify/directory.mjs', 'skills/grok-notify/directory.mjs', 'skills/claude-notify/start.mjs', 'skills/codex-notify/start.mjs', 'skills/agy-notify/start.mjs', 'skills/hermes-notify/start.mjs', 'skills/grok-notify/start.mjs', 'skills/doubao-notify/start.mjs', 'skills/workbuddy-notify/start.mjs');
 const showcaseFiles = [
   "conch-cover",
   "session-handoff",
@@ -95,19 +95,20 @@ test("package.json 声明同时兼容 DSH 0.2.x、0.3.x 与 0.4.x（含 0.4.0-rc
   }
   assert.ok(!(manifest.dsh?.client?.inject ?? []).includes("@deepseek-ai/dsh-client-ui-settings"));
 });
-test("对外简介与双语 README 不虚假宣称已支持 WorkBuddy", () => {
-  const pkgJson = JSON.parse(readFileSync(new URL("../../package.json", import.meta.url), "utf8"));
+test("双语简介、package.json 与 README 如实说明 WorkBuddy 支持双模式与双向通知技能", () => {
+  const manifest = JSON.parse(readFileSync(new URL("../../package.json", import.meta.url), "utf8"));
   const zh = JSON.parse(readFileSync(new URL("../../locale/zh.json", import.meta.url), "utf8"));
   const en = JSON.parse(readFileSync(new URL("../../locale/en.json", import.meta.url), "utf8"));
   const readmeZh = readFileSync(new URL("../../README.md", import.meta.url), "utf8");
   const readmeEn = readFileSync(new URL("../../README.en.md", import.meta.url), "utf8");
-  for (const [name, content] of [
-    ["package.json", pkgJson.description],
-    ["locale/zh.json", zh.meta?.description],
-    ["locale/en.json", en.meta?.description],
-    ["README.md", readmeZh],
-    ["README.en.md", readmeEn],
-  ]) {
-    assert.equal(/workbuddy/i.test(String(content ?? "")), false, `${name} 不应宣称已支持 WorkBuddy`);
-  }
+  assert.match(String(manifest.description ?? ""), /WorkBuddy/);
+  assert.ok(Array.isArray(manifest.keywords) && manifest.keywords.includes("workbuddy"));
+  assert.match(String(zh.meta?.description ?? ""), /WorkBuddy.*远程通道.*开放平台 API/);
+  assert.match(String(en.meta?.description ?? ""), /WorkBuddy.*remote channel.*Open Platform API/i);
+  assert.match(readmeZh, /复用已打通的远程通道（默认推荐）/);
+  assert.match(readmeZh, /手动输入配置（开放平台 API）/);
+  assert.match(readmeZh, /~\/\.workbuddy\/skills/);
+  assert.match(readmeEn, /Remote Channel \(default & recommended\)/i);
+  assert.match(readmeEn, /Open Platform API/i);
+  assert.match(readmeEn, /~\/\.workbuddy\/skills/);
 });

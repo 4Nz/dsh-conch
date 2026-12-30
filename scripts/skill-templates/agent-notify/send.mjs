@@ -12,22 +12,25 @@ const targetAgent = {
   'hermes-notify': 'hermes',
   'grok-notify': 'grok',
   'doubao-notify': 'doubao',
+  'workbuddy-notify': 'workbuddy',
 }[basename(dirname(fileURLToPath(import.meta.url)))];
 const uuidSessionId = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const hermesSessionId = /^[A-Za-z0-9][A-Za-z0-9_-]{5,127}$/;
 const grokSessionId = /^[A-Za-z0-9][A-Za-z0-9_-]{5,127}$/;
 const doubaoSessionId = /^[A-Za-z0-9_-]{6,64}$/;
+const workbuddySessionId = /^local-assistant$/;
 
 export function isValidSessionId(agent, id) {
   if (typeof id !== 'string') return false;
   if (agent === 'hermes') return hermesSessionId.test(id);
   if (agent === 'grok') return grokSessionId.test(id);
   if (agent === 'doubao') return doubaoSessionId.test(id);
+  if (agent === 'workbuddy') return workbuddySessionId.test(id);
   return uuidSessionId.test(id);
 }
 
 function normalizeSessionId(agent, id) {
-  if (agent === 'hermes' || agent === 'doubao') return id;
+  if (agent === 'hermes' || agent === 'doubao' || agent === 'workbuddy') return id;
   if (agent === 'grok') return uuidSessionId.test(id) ? id.toLowerCase() : id;
   return id.toLowerCase();
 }
@@ -125,7 +128,11 @@ function resolveSession(input, env) {
   }
   let agent, id;
   if (explicit) {
-    agent = input.source_agent; id = input.source_session_id;
+    agent = input.source_agent;
+    id = input.source_session_id;
+    if (agent === 'workbuddy' && (id === undefined || id === '')) {
+      id = 'local-assistant';
+    }
   } else {
     const thread = env.CODEX_THREAD_ID?.trim(), session = env.CODEX_SESSION_ID?.trim();
     const claude = env.CLAUDE_CODE_SESSION_ID?.trim();
@@ -139,8 +146,8 @@ function resolveSession(input, env) {
     if (!id) return null;
     agent = thread || session ? 'codex' : claude ? 'claude' : agy ? 'agy' : hermes ? 'hermes' : 'grok';
   }
-  if (!['codex', 'claude', 'agy', 'hermes', 'grok'].includes(agent) || !isValidSessionId(agent, id))
-    throw new Error('来源必须同时提供 Agent（codex/claude/agy/hermes/grok）与真实会话 ID');
+  if (!['codex', 'claude', 'agy', 'hermes', 'grok', 'workbuddy'].includes(agent) || !isValidSessionId(agent, id))
+    throw new Error('来源必须同时提供 Agent（codex/claude/agy/hermes/grok/workbuddy）与真实会话 ID');
   const normalized = normalizeSessionId(agent, id);
   if (explicit) {
     const envId = unambiguousEnvSessionId(agent, env);
@@ -197,7 +204,7 @@ async function readLocalDoubaoMode(cfgFile) {
 }
 
 export async function sendMessage(input, { env = process.env, home = homedir(), retryDelaysMs = [300, 1000], pollIntervalMs = 3000 } = {}) {
-  if (!targetAgent) throw new Error('请保留 claude-notify、codex-notify、agy-notify、hermes-notify、grok-notify 或 doubao-notify 的 Skill 目录名');
+  if (!targetAgent) throw new Error('请保留 claude-notify、codex-notify、agy-notify、hermes-notify、grok-notify、doubao-notify 或 workbuddy-notify 的 Skill 目录名');
   const resolving = input?.resolve === true;
   if (resolving && (typeof input.session_name !== 'string' || !input.session_name.trim() || input.session_name.length > 500))
     throw new Error('查找必须提供会话名称');
@@ -207,8 +214,9 @@ export async function sendMessage(input, { env = process.env, home = homedir(), 
   const query = input.status === true || progress;
   const cfgFile = configPath(env, home);
   const doubaoMode = targetAgent === 'doubao' ? await readLocalDoubaoMode(cfgFile) : 'web';
-  if (hasTrace(input) && (query || resolving || targetAgent === 'doubao'))
-    throw new Error('查询和豆包单向投递不接受接力关联参数');
+  const isUnidirectional = targetAgent === 'doubao' || targetAgent === 'workbuddy';
+  if (hasTrace(input) && (query || resolving || isUnidirectional))
+    throw new Error('查询以及豆包/WorkBuddy 单向投递不接受接力关联参数');
   if (input.wait !== undefined && !progress)
     throw new Error('--wait 仅支持与 --progress 一起使用');
   if (input.wait !== undefined && targetAgent === 'doubao' && doubaoMode !== 'cli')
@@ -240,13 +248,15 @@ export async function sendMessage(input, { env = process.env, home = homedir(), 
     || typeof input.content !== 'string' || !input.content.trim() || input.content.length > 2000))
     throw new Error(targetAgent === 'doubao'
       ? '必须提供本插件创建的豆包会话 ID 和 1～2000 字符的正文'
-      : targetAgent === 'hermes' || targetAgent === 'grok'
-        ? '必须提供真实目标会话 ID 和 1～2000 字符的正文'
-        : '必须提供真实目标会话 UUID 和 1～2000 字符的正文');
+      : targetAgent === 'workbuddy'
+        ? '必须提供 WorkBuddy 本地助理会话 ID（local-assistant）和 1～2000 字符的正文'
+        : targetAgent === 'hermes' || targetAgent === 'grok'
+          ? '必须提供真实目标会话 ID 和 1～2000 字符的正文'
+          : '必须提供真实目标会话 UUID 和 1～2000 字符的正文');
   if ((query || resolving) && (input.source_agent !== undefined || input.source_session_id !== undefined || input.omit_source !== undefined))
     throw new Error('查询不接受来源参数，不发送消息');
-  // 豆包仍是单向接收方，不附加 [接力来源] 路由文本，但保留来源元数据供 DSH 记录链路。
-  // 未显式指定来源时，豆包遇到多来源环境变量冲突降级为不记录来源并告警，避免嵌套环境阻断原有调用。
+  // 豆包与 WorkBuddy 为单向接收方，不附加 [接力来源] 路由文本，但保留来源元数据供 DSH 记录链路。
+  // 未显式指定来源时，遇到多来源环境变量冲突降级为不记录来源并告警，避免嵌套环境阻断原有调用。
   let source = null;
   let sourceConflictWarning = null;
   if (!query && !resolving) {
@@ -254,10 +264,10 @@ export async function sendMessage(input, { env = process.env, home = homedir(), 
     try {
       source = resolveSource(input, env);
     } catch (error) {
-      if (targetAgent === 'doubao' && !explicitSource && input.omit_source !== true && /来源会话环境冲突/.test(error?.message ?? '')) {
+      if (isUnidirectional && !explicitSource && input.omit_source !== true && /来源会话环境冲突/.test(error?.message ?? '')) {
         source = null;
-        sourceConflictWarning = '检测到多个来源会话环境变量冲突，本次向豆包发送已降级为不记录来源；如需精确记录请传 --source-agent 与 --source-session-id，或使用 --omit-source 跳过';
-        console.warn(`[doubao-notify] ${sourceConflictWarning}`);
+        sourceConflictWarning = `检测到多个来源会话环境变量冲突，本次向 ${targetAgent} 发送已降级为不记录来源；如需精确记录请传 --source-agent 与 --source-session-id，或使用 --omit-source 跳过`;
+        console.warn(`[${targetAgent}-notify] ${sourceConflictWarning}`);
       } else {
         throw error;
       }
@@ -267,7 +277,7 @@ export async function sendMessage(input, { env = process.env, home = homedir(), 
     throw new Error('不能向当前正在运行的同一会话发送消息；跨本 Agent 协作请指定其他会话 ID 或使用 start.mjs 新建会话');
   const content = query || resolving
     ? null
-    : targetAgent === 'doubao'
+    : isUnidirectional
       ? input.content
       : withSource(input.content, source, input.request_id);
   if (content?.length > 2000) {
@@ -305,7 +315,7 @@ export async function sendMessage(input, { env = process.env, home = homedir(), 
         ? 190000
         : (targetAgent === 'hermes' || targetAgent === 'grok' || targetAgent === 'doubao')
           ? 90000
-          : targetAgent === 'agy'
+          : (targetAgent === 'agy' || targetAgent === 'workbuddy')
             ? 45000
             : 30000;
   async function requestOnce() {
@@ -371,11 +381,11 @@ export async function sendMessage(input, { env = process.env, home = homedir(), 
       return { agent: result.agent, external_session_id: result.external_session_id, message_id: result.message_id,
         delivery_status: result.delivery_status, observed_at: result.observed_at,
         ...(typeof result.elapsed_seconds === 'number' ? { elapsed_seconds: result.elapsed_seconds } : {}),
-        ...(targetAgent !== 'doubao' && (typeof result.target_runtime === 'string' || result.target_runtime === null)
+        ...( !isUnidirectional && (typeof result.target_runtime === 'string' || result.target_runtime === null)
           ? { target_runtime: result.target_runtime } : {}),
-        ...(targetAgent !== 'doubao' && typeof result.suspected_unreceived === 'boolean'
+        ...( !isUnidirectional && typeof result.suspected_unreceived === 'boolean'
           ? { suspected_unreceived: result.suspected_unreceived } : {}),
-        ...(targetAgent !== 'doubao' && (typeof result.delivery_hint === 'string' || result.delivery_hint === null)
+        ...( !isUnidirectional && (typeof result.delivery_hint === 'string' || result.delivery_hint === null)
           ? { delivery_hint: clean(result.delivery_hint) } : {}),
         ...(targetAgent === 'doubao' && isValidSessionId('doubao', result.external_session_id)
           ? { view_url: `https://www.doubao.com/chat/${result.external_session_id}` }
@@ -413,6 +423,9 @@ export async function sendMessage(input, { env = process.env, home = homedir(), 
         deep_think: input.deep_think === true,
         view_url: `https://www.doubao.com/chat/${input.external_session_id}`,
         view_hint: `已在豆包原会话继续发送消息，可在豆包网页或客户端查看：https://www.doubao.com/chat/${input.external_session_id}`,
+      } : {}),
+      ...(targetAgent === 'workbuddy' ? {
+        view_hint: '已向 WorkBuddy 本地助理（单一共享会话 local-assistant）发送消息；请使用 --progress --request-id <原ID> 轮询回复，或前往 WorkBuddy 桌面端查看。',
       } : {}),
       ...(typeof result.external_ref === 'string' ? { external_ref: result.external_ref } : {}),
       ...(typeof result.error === 'string' ? { error: result.error.replaceAll(config.token, '[已隐藏]') } : {}),

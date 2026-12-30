@@ -60,6 +60,7 @@ const CANONICAL_LABELS: Record<KnownAliasAgent, string> = {
   hermes: "Hermes",
   grok: "Grok",
   doubao: "豆包",
+  workbuddy: "WorkBuddy",
 };
 
 // 旧版首次落盘时的出厂默认展示名（未配置任何 aliases），用于升级时安全补齐新默认别名，绝不覆盖用户修改。
@@ -71,6 +72,7 @@ const LEGACY_FACTORY_DISPLAY_NAMES: Record<KnownAliasAgent, string> = {
   hermes: "Hermes",
   grok: "Grok",
   doubao: "豆包",
+  workbuddy: "WorkBuddy",
 };
 
 export function defaultAgentAliasConfig(): AgentAliasConfig {
@@ -147,6 +149,10 @@ export function defaultAgentAliasConfig(): AgentAliasConfig {
       doubao: {
         display_name: "豆包",
         aliases: ["小豆包", "豆宝", "豆子", "豆姐", "豆糕", "包子", "字节豆包"],
+      },
+      workbuddy: {
+        display_name: "WorkBuddy",
+        aliases: ["WB", "工作伙伴", "WorkBuddy助理"],
       },
     },
   };

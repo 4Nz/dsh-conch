@@ -365,11 +365,7 @@ export function AgentRelayPanel({ rpc, openSession }: PanelProps) {
         if (isLockConflictError(e)) setLockConflict(true);
         setError((e as Error).message);
       });
-    void call<SetupOverview>("setup_overview", {})
-      .then((value) => {
-        if (value && Array.isArray(value.agents)) setup.setSetupOverview(value);
-      })
-      .catch(() => {});
+    void setup.refreshSetupOverview(false);
   }, []);
 
   async function retryRuntime() {
@@ -1001,14 +997,24 @@ export function AgentRelayPanel({ rpc, openSession }: PanelProps) {
           doubaoModeBusy: setup.doubaoModeBusy,
           doubaoBusy: setup.doubaoBusy,
           doubaoError: setup.doubaoError,
-          doubaoDistributing: setup.doubaoDistributing,
           onDoubaoAction: (action) => void setup.runDoubaoAction(action),
           onUpdateDoubaoMode: (patch) => void setup.updateDoubaoMode(patch),
           cliProgress: setup.cliProgress,
           onInstallDoubaoCli: setup.installDoubaoCli,
           onLaunchDoubaoCliLogin: () => void setup.launchDoubaoCliLogin(),
-          onInstallDoubaoToAgent: (target) =>
-            void setup.installDoubaoSkillToAgent(target),
+          workbuddyStatus: setup.workbuddyStatus,
+          workbuddyDraft: setup.workbuddyDraft,
+          workbuddyBusy: setup.workbuddyBusy,
+          workbuddyTesting: setup.workbuddyTesting,
+          workbuddyError: setup.workbuddyError,
+          onSetWorkBuddyMode: (mode) => void setup.setWorkBuddyMode(mode),
+          onDiscoverWorkBuddy: () => void setup.discoverWorkBuddy(),
+          onTestWorkBuddyConnection: () => void setup.testWorkBuddyConnection(),
+          onUpdateWorkBuddyDraft: setup.updateWorkBuddyDraft,
+          onSaveWorkBuddyConfig: () => void setup.saveWorkBuddyConfig(),
+          onResetWorkBuddyConfig: () => void setup.resetWorkBuddyConfig(),
+          onWorkBuddyAction: (action) => void setup.runWorkBuddyAction(action),
+          onCompleteWorkBuddyAuth: () => void setup.completeWorkBuddyAuth(),
           onSyncAll: () => void setup.syncAllSetup(),
           installError: setup.installError,
           setupMessage: setup.setupMessage,
@@ -1042,6 +1048,7 @@ export function AgentRelayPanel({ rpc, openSession }: PanelProps) {
         candidateLoading: create.candidateLoading,
         candidateError: create.candidateError,
         doubaoCliEnabled: setup.setupOverview?.doubao?.mode === "cli",
+        workbuddyEnabled: setup.setupOverview?.workbuddy?.configured === true,
         busy,
         onClose: closeDrawer,
         onSubmit: create.submit,
@@ -1145,14 +1152,24 @@ export function AgentRelayPanel({ rpc, openSession }: PanelProps) {
         doubaoModeBusy: setup.doubaoModeBusy,
         doubaoBusy: setup.doubaoBusy,
         doubaoError: setup.doubaoError,
-        doubaoDistributing: setup.doubaoDistributing,
         onDoubaoAction: (action) => void setup.runDoubaoAction(action),
         onUpdateDoubaoMode: (patch) => void setup.updateDoubaoMode(patch),
         cliProgress: setup.cliProgress,
         onInstallDoubaoCli: setup.installDoubaoCli,
         onLaunchDoubaoCliLogin: () => void setup.launchDoubaoCliLogin(),
-        onInstallDoubaoToAgent: (target) =>
-          void setup.installDoubaoSkillToAgent(target),
+        workbuddyStatus: setup.workbuddyStatus,
+        workbuddyDraft: setup.workbuddyDraft,
+        workbuddyBusy: setup.workbuddyBusy,
+        workbuddyTesting: setup.workbuddyTesting,
+        workbuddyError: setup.workbuddyError,
+        onSetWorkBuddyMode: (mode) => void setup.setWorkBuddyMode(mode),
+        onDiscoverWorkBuddy: () => void setup.discoverWorkBuddy(),
+        onTestWorkBuddyConnection: () => void setup.testWorkBuddyConnection(),
+        onUpdateWorkBuddyDraft: setup.updateWorkBuddyDraft,
+        onSaveWorkBuddyConfig: () => void setup.saveWorkBuddyConfig(),
+        onResetWorkBuddyConfig: () => void setup.resetWorkBuddyConfig(),
+        onWorkBuddyAction: (action) => void setup.runWorkBuddyAction(action),
+        onCompleteWorkBuddyAuth: () => void setup.completeWorkBuddyAuth(),
         onSyncAll: () => void setup.syncAllSetup(),
         installError: setup.installError,
         setupMessage: setup.setupMessage,

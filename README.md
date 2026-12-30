@@ -8,7 +8,7 @@
 
 喊个昵称就能摇人，发句话就能接力。一个干不完就多叫几个，进度随时订阅，结果原路送回。从此告别人肉传话筒。
 
-Ps：已支持 Claude Code、Codex、Antigravity、Hermes、Grok 和豆包
+Ps：已支持 Claude Code、Codex、Antigravity、Hermes、Grok、豆包与 WorkBuddy（支持复用远程通道自动发现与开放平台 API 双模式及双向通知技能）
 
 手机连到同一台 DSH 主机后也能跟进，主机需要保持唤醒，相关服务需要在线。
 
@@ -90,6 +90,7 @@ Ps：已支持 Claude Code、Codex、Antigravity、Hermes、Grok 和豆包
 | Hermes | `hermes-notify` | 配好本机 CLI 和模型即可在后台新建或续接会话。 |
 | Grok | `grok-notify` | 先运行 `grok login` 或配置 `XAI_API_KEY`。活跃终端占用会话时，插件会阻止并发写入。 |
 | 豆包 | `doubao-notify` | 默认网页模式免安装，可续聊 Conch 创建的会话。本地 CLI 模式支持跨端会话发现、续聊和历史订阅。自动安装需要 Node.js 18+ 和 npm，会全局安装 `@bytedance/doubao-cli`。两种方式分别登录。 |
+| WorkBuddy | `workbuddy-notify` | 支持**双模式二选一**：① **复用已打通的远程通道（默认推荐）**——自动只读发现 WorkBuddy 助理已接通的飞书远程通道与本机 `lark-cli` 登录态，零手填凭据并支持一键单聊连通测试（预留钉钉等通道扩展口）；② **手动输入配置（开放平台 API）**——填写 `open.workbuddy.cn` 凭据并经 OAuth 2.1 授权调用本地助理 API。支持双向通知技能：在 WorkBuddy 页签可直接向 `~/.workbuddy/skills` 安装 `dsh-notify`、`create-agent-notify` 及其他 Agent 通知技能；两种模式共用单一共享会话（固定 ID `local-assistant`）、单飞串行锁与超时 `unknown` 防重发保护。 |
 
 **已有会话**可以按 ID 或完整标题查找，重名时先确认。接力也支持把任务交给同一 Agent 的另一个会话。直接接力不会自动创建订阅。向豆包追问同一话题时，复用原会话 ID。
 

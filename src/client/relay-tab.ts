@@ -12,7 +12,7 @@ import {
 
 function displayAgent(agent: string): string {
   if (agent === "dsh") return "DSH";
-  if (!["claude", "codex", "agy", "hermes", "grok", "doubao"].includes(agent)) return "来源未知";
+  if (!["claude", "codex", "agy", "hermes", "grok", "doubao", "workbuddy"].includes(agent)) return "来源未知";
   return agentName(agent);
 }
 

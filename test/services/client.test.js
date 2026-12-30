@@ -790,11 +790,11 @@ test('前置安装抽屉：按本机实测自动默认勾选接力 Skill，豆�
   ui.nodes(tree).find(n => n.type === 'button' && n.props['data-dsh-part'] === 'setup-agent-tab' && n.props['data-agent'] === 'claude').props.onClick();
   tree = ui.render(); await ui.flush(); tree = ui.render();
 
-  // 左侧导航应包含 6 个独立 Agent（含 Grok 与豆包）
+  // 左侧导航应包含 7 个独立 Agent（含 Grok、豆包与 WorkBuddy）
   const navAgents = ui.nodes(tree)
     .filter(n => n.props?.['data-dsh-part'] === 'setup-agent-tab')
     .map(n => n.props['data-agent']);
-  assert.deepEqual(navAgents, ['claude', 'codex', 'agy', 'hermes', 'grok', 'doubao']);
+  assert.deepEqual(navAgents, ['claude', 'codex', 'agy', 'hermes', 'grok', 'doubao', 'workbuddy']);
 
   // Claude 页应按本机实测默认勾选 claude-notify（支持跨本 Agent 会话）、codex-notify 和 agy-notify，不勾 hermes-notify（未检测到）与 doubao-notify（未登录）
   const checkedSkillNames = () => ui.nodes(tree)
@@ -819,20 +819,14 @@ test('前置安装抽屉：按本机实测自动默认勾选接力 Skill，豆�
   jumpBtn.props.onClick();
   tree = ui.render(); await ui.flush(); tree = ui.render();
 
-  // 已切到独立「豆包」页签：展示豆包登录面板与 4 个本地 Agent 分发矩阵，不调用 setup_check("doubao")
+  // 已切到独立「豆包」页签：展示简洁的网页登录状态区与极简轻提示，不再渲染冗余补装矩阵，不调用 setup_check("doubao")
   assert.equal(calls.some(c => c.endpoint === 'setup_check' && c.args?.agent === 'doubao'), false);
   assert.ok(ui.nodes(tree).find(n => n.props?.['data-dsh-part'] === 'doubao-auth-guide'));
-  const dist = ui.nodes(tree).find(n => n.props?.['data-dsh-part'] === 'doubao-distribution');
-  assert.ok(dist, '豆包独立页应展示 doubao-notify 分发状态矩阵');
-
-  // 在豆包页点「一键补装」给 Claude 安装 doubao-notify，且常规态不重复渲染「登录豆包」按钮
+  assert.equal(ui.nodes(tree).find(n => n.props?.['data-dsh-part'] === 'doubao-distribution'), undefined, '豆包独立页不应再展示冗余补装矩阵');
+  const doubaoWebText = ui.nodes(tree).flatMap(n => n.children.filter(c => typeof c === 'string')).join(' ');
+  assert.match(doubaoWebText, /在其他 Agent 页签勾选 doubao-notify 即可调用豆包/);
   const loginBtns = ui.nodes(tree).filter(n => n.type === 'button' && n.children.includes('登录豆包'));
   assert.equal(loginBtns.length, 1, '豆包页常规态只应在底部操作栏渲染一个「登录豆包」按钮');
-  const claudeDistRow = ui.nodes(dist).find(n => n.props?.className === 'setup-dist-row' && ui.nodes(n).some(x => x.children?.includes('Claude Code')));
-  ui.nodes(claudeDistRow).find(n => n.type === 'button' && n.children.includes('补装')).props.onClick();
-  await ui.flush(); tree = ui.render();
-  const installCall = calls.find(c => c.endpoint === 'setup_install' && c.args?.agent === 'claude');
-  assert.ok(installCall && installCall.args.optional_skills.includes('doubao-notify'));
 
   // 切到 Antigravity 页：即使此前已有 setupOverview，也不应抢跑漏勾已安装的 agy-notify 和 doubao-notify
   ui.nodes(tree).find(n => n.type === 'button' && n.props['data-dsh-part'] === 'setup-agent-tab' && n.props['data-agent'] === 'agy').props.onClick();
@@ -1183,6 +1177,7 @@ test('极简三页签面板：展示项目外链，接力页支持 1 拖多树�
       hermes: { display_name: 'Hermes', aliases: [] },
       grok: { display_name: 'Grok', aliases: ['格罗克'] },
       doubao: { display_name: '豆包', aliases: [] },
+      workbuddy: { display_name: 'WorkBuddy', aliases: [] },
     },
   };
   const relayRecords = [
@@ -1343,7 +1338,7 @@ test('极简三页签面板：展示项目外链，接力页支持 1 拖多树�
   const editor = ui.nodes(tree).find(node => node.props.className === 'alias-editor-list');
   for (const part of ['star-link', 'issue-link'])
     assert.equal(ui.nodes(tree).filter(n => n.props['data-dsh-part'] === part).length, 1);
-  assert.deepEqual(logos(editor), ['dsh', 'agy', 'claude', 'codex', 'hermes', 'grok', 'doubao']);
+  assert.deepEqual(logos(editor), ['dsh', 'agy', 'claude', 'codex', 'hermes', 'grok', 'doubao', 'workbuddy']);
   for (const icon of ui.nodes(editor).filter(node => node.props['data-agent-logo'])) {
     assert.equal(icon.props['aria-hidden'], true);
     const graphic = icon.children[0];

@@ -188,6 +188,10 @@ test("前置安装抽屉：豆包页签支持 web / cli 二选一互斥切换、
   assert.match(modeText("cli"), /推荐.*豆包官方 CLI.*多 Agent 接力/);
   assert.ok(ui.nodes(tree).find((n) => n.props?.["data-dsh-part"] === "doubao-auth-guide"));
   assert.equal(ui.nodes(tree).some((n) => n.props?.["data-dsh-part"] === "doubao-cli-status"), false);
+  assert.equal(ui.nodes(tree).find((n) => n.props?.["data-dsh-part"] === "doubao-distribution"), undefined);
+  const webText = ui.nodes(tree).flatMap((n) => n.children.filter((c) => typeof c === "string")).join(" ");
+  assert.equal(webText.includes("其他 Agent → 豆包"), false);
+  assert.match(webText, /在其他 Agent 页签勾选 doubao-notify 即可调用豆包/);
 
   // 点击切换到本地 CLI 模式（未安装态）
   ui.nodes(tree).find((n) => n.props?.["data-doubao-mode"] === "cli").props.onClick();
@@ -266,7 +270,157 @@ test("前置安装抽屉：豆包页签支持 web / cli 二选一互斥切换、
   const installBtn = ui.nodes(tree).find((n) => n.type === "button" && n.children.includes("安装 / 修复技能"));
   assert.ok(installBtn);
   assert.equal(installBtn.props.disabled, false);
+  assert.equal(ui.nodes(tree).find((n) => n.props?.["data-dsh-part"] === "doubao-distribution"), undefined);
   installBtn.props.onClick();
   await ui.flush(); tree = ui.render();
   assert.ok(calls.some((c) => c.endpoint === "setup_install" && c.args?.agent === "doubao"));
+});
+
+test("豆包页签（网页与 CLI 模式）统一不渲染「其他 Agent → 豆包」分发区块，CLI 技能安装保持 0ms 状态更新", async () => {
+  const installedDoubaoSkills = [];
+  let overviewCalls = 0;
+  let resolveSlowOverview;
+  let resolveDoubaoInstall;
+  const cliStatus = {
+    installed: true,
+    version: "2.42.1",
+    command: "/opt/homebrew/bin/doubao",
+    state: "connected",
+    user_id: "2390787058045556",
+    device_id: "1668383531864904",
+    message: "豆包 CLI 已登录",
+    install_command: "npm i -g @bytedance/doubao-cli",
+    login_command: "doubao login",
+    skills_dir: "/Users/demo/.agents/skills",
+  };
+  const catalog = [
+    { name: "claude-notify", label: "向 Claude 发送消息", target_agent: "claude", available: true, reason: null },
+    { name: "workbuddy-notify", label: "向 WorkBuddy 发送消息", target_agent: "workbuddy", available: true, reason: null },
+    { name: "doubao-notify", label: "向豆包发送消息", target_agent: "doubao", available: true, reason: null },
+  ];
+
+  const makeOverview = () => ({
+    plugin_version: "0.4.4",
+    previous_version: null,
+    upgraded: false,
+    dismissed: false,
+    first_time: false,
+    auto_synced_count: 0,
+    needs_attention: false,
+    show_banner: false,
+    checked_at: Date.now(),
+    agents: [
+      { agent: "claude", configured: true, detected: true, overall: "ok", version: "2.1.0", installed_optional_skills: [], outdated: [], missing: [], conflict: [], updated_items: [], next_steps: [] },
+    ],
+    doubao: {
+      mode: "cli",
+      cli_model: null,
+      cli_permission_mode: "ask_always",
+      configured: true,
+      auth: { state: "connected", message: "豆包 CLI 已连接" },
+      cli: cliStatus,
+      installed_on: [],
+    },
+    workbuddy: {
+      mode: "remote-channel",
+      channel: "feishu",
+      configured: true,
+      state: "authorized",
+      message: "已就绪",
+      online: true,
+      installed_on: [],
+      skills_dir: "/Users/demo/.workbuddy/skills",
+      core_skills_installed: true,
+      installed_skills: [],
+    },
+    detected_agents: {
+      claude: { installed: true, reason: "Claude 2.1.0" },
+      workbuddy: { installed: true, reason: "WorkBuddy 已就绪" },
+      doubao: { installed: true, reason: "豆包 CLI 已连接" },
+    },
+  });
+
+  const rpc = {
+    async call(_channel, method, args) {
+      const endpoint = method.split("/").at(-1);
+      if (endpoint === "list") return { ok: true, value: { items: [] } };
+      if (endpoint === "agents") return { ok: true, value: [] };
+      if (endpoint === "setup_doubao_cli_install_status") return { ok: true, value: { stage: "idle", message: "", elapsed: 0 } };
+      if (endpoint === "setup_overview") {
+        overviewCalls += 1;
+        if (overviewCalls === 1) return { ok: true, value: makeOverview() };
+        return await new Promise((resolve) => {
+          resolveSlowOverview = () => resolve({ ok: true, value: makeOverview() });
+        });
+      }
+      if (endpoint === "setup_check" && args.agent === "doubao") {
+        return {
+          ok: true,
+          value: {
+            agent: "doubao",
+            overall: "needs_action",
+            version: cliStatus.version,
+            items: [
+              { key: "doubao_cli", status: "ok", message: cliStatus.message },
+              { key: "doubao_cli_auth", status: "ok", message: cliStatus.message },
+              { key: "skill", status: "missing", message: "未安装" },
+            ],
+            doubao_cli: cliStatus,
+            optional_skills: catalog,
+            installed_optional_skills: [...installedDoubaoSkills],
+            next_steps: [],
+          },
+        };
+      }
+      if (endpoint === "setup_install" && args.agent === "doubao") {
+        return await new Promise((resolve) => {
+          resolveDoubaoInstall = () => {
+            installedDoubaoSkills.splice(0, installedDoubaoSkills.length, ...(args.optional_skills ?? []));
+            resolve({
+              ok: true,
+              value: {
+                agent: "doubao",
+                overall: "changed",
+                version: cliStatus.version,
+                items: [{ key: "skill", status: "ok", action: "installed", message: "已安装" }],
+                doubao_cli: cliStatus,
+                optional_skills: catalog,
+                installed_optional_skills: [...installedDoubaoSkills],
+                next_steps: [],
+              },
+            });
+          };
+        });
+      }
+      return { ok: true, value: {} };
+    },
+  };
+
+  const ui = clientHarness(rpc);
+  const textOf = (root) => ui.nodes(root).flatMap((n) => n.children.filter((c) => typeof c === "string")).join(" ");
+
+  let tree = ui.render(); await ui.flush(); tree = ui.render();
+  ui.nodes(tree).find((n) => n.props?.["data-dsh-part"] === "panel-tab" && n.props["data-tab"] === "setup").props.onClick();
+  tree = ui.render(); await ui.flush(); tree = ui.render();
+  ui.nodes(tree).find((n) => n.props?.["data-dsh-part"] === "setup-agent-tab" && n.props["data-agent"] === "doubao").props.onClick();
+  tree = ui.render(); await ui.flush(); tree = ui.render(); await ui.flush(); tree = ui.render();
+
+  assert.equal(ui.nodes(tree).find((n) => n.props?.["data-dsh-part"] === "doubao-distribution"), undefined);
+  assert.equal(textOf(tree).includes("其他 Agent → 豆包"), false);
+  const skillGrid = ui.nodes(tree).find((n) => n.props?.["data-dsh-part"] === "setup-skill-grid");
+  assert.ok(skillGrid);
+
+  const installBtn = ui.nodes(tree).find((n) => n.type === "button" && n.children.includes("安装 / 修复技能"));
+  assert.ok(installBtn);
+  installBtn.props.onClick();
+  tree = ui.render();
+  resolveDoubaoInstall();
+  await ui.flush(); tree = ui.render();
+
+  const skillGridAfter = ui.nodes(tree).find((n) => n.props?.["data-dsh-part"] === "setup-skill-grid");
+  assert.match(textOf(skillGridAfter), /已安装/, "setup_overview 挂起未返回前，豆包 CLI 技能卡片应已 0ms 切换为「已安装」");
+
+  resolveSlowOverview?.();
+  await ui.flush(); tree = ui.render();
+  assert.equal(ui.nodes(tree).find((n) => n.props?.["data-dsh-part"] === "doubao-distribution"), undefined);
 });

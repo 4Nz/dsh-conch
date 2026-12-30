@@ -15,6 +15,7 @@ const AGENT_DISPLAY: Record<string, string> = {
   hermes: "Hermes",
   grok: "Grok",
   doubao: "豆包",
+  workbuddy: "WorkBuddy",
 };
 
 function formatPausedNotice(paused: readonly Subscription[]): string {

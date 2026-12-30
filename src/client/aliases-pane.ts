@@ -49,7 +49,7 @@ export function hasCleanupChanges(draft: CleanupSettingsView | null, saved: Clea
 
 const AGENT_LABELS: Record<KnownAliasAgent, string> = {
   dsh: "DSH", agy: "Antigravity", claude: "Claude Code", codex: "Codex",
-  hermes: "Hermes", grok: "Grok", doubao: "豆包",
+  hermes: "Hermes", grok: "Grok", doubao: "豆包", workbuddy: "WorkBuddy",
 };
 const ALIAS_ORDER = KNOWN_ALIAS_AGENTS.map((id) => ({ id, label: AGENT_LABELS[id] }));
 
@@ -60,7 +60,7 @@ export function snapshotToDraft(
   for (const { id } of ALIAS_ORDER) {
     const entry = snapshot.agents?.[id];
     draft[id] = {
-      display_name: entry?.display_name ?? "",
+      display_name: entry?.display_name ?? AGENT_LABELS[id],
       aliases: entry?.aliases ?? [],
       pending: "",
     };

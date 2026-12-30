@@ -19,11 +19,13 @@ const hash = text => createHash('sha256').update(text).digest('hex');
 const uuid = /^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
 const hermesSessionId = /^[A-Za-z0-9][A-Za-z0-9_-]{5,127}$/;
 const grokSessionId = /^[A-Za-z0-9][A-Za-z0-9_-]{5,127}$/;
+const workbuddySessionId = /^local-assistant$/;
 
 function isValidSessionId(agent, id) {
   if (typeof id !== 'string') return false;
   if (agent === 'hermes') return hermesSessionId.test(id);
   if (agent === 'grok') return grokSessionId.test(id);
+  if (agent === 'workbuddy') return workbuddySessionId.test(id);
   return uuid.test(id);
 }
 
@@ -492,9 +494,13 @@ export async function prepareJob(input, options = {}) {
   if (content.length > 16000) throw new Error('正文加来源信息超过 16000 字符，请缩短正文，未启动');
   let reply = null;
   if (input.reply_agent !== undefined || input.reply_session_id !== undefined) {
-    if (!['claude', 'codex', 'agy', 'hermes', 'grok'].includes(input.reply_agent) || !isValidSessionId(input.reply_agent, input.reply_session_id ?? ''))
-      throw new Error('回传必须同时指定来源 Agent（claude/codex/agy/hermes/grok）与真实会话 ID');
-    reply = { agent: input.reply_agent, session_id: input.reply_session_id, request_id: `${input.request_id}:result` };
+    const replySessionId =
+      input.reply_agent === 'workbuddy' && (input.reply_session_id === undefined || input.reply_session_id === '')
+        ? 'local-assistant'
+        : input.reply_session_id;
+    if (!['claude', 'codex', 'agy', 'hermes', 'grok', 'workbuddy'].includes(input.reply_agent) || !isValidSessionId(input.reply_agent, replySessionId ?? ''))
+      throw new Error('回传必须同时指定来源 Agent（claude/codex/agy/hermes/grok/workbuddy）与真实会话 ID');
+    reply = { agent: input.reply_agent, session_id: replySessionId, request_id: `${input.request_id}:result` };
   }
   if (input.desktop_queue === true) {
     if (target !== 'codex') throw new Error('仅 codex-notify 支持 --desktop-queue 无锁排队模式');

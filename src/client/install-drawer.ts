@@ -16,7 +16,28 @@ import {
   type SetupDoubaoCliStatus,
   type SetupOverview,
   type SetupReport,
+  type WorkBuddyMode,
+  type WorkBuddyStatusView,
 } from "./types.js";
+
+const WORKBUDDY_STATE_LABEL: Record<string, string> = {
+  unconfigured: "未配置",
+  unauthorized: "待授权",
+  authorizing: "等待授权",
+  authorized: "已授权",
+  expired: "已过期",
+  offline: "本地助理离线",
+  unavailable: "暂不可用",
+};
+
+const WORKBUDDY_REMOTE_STATE_LABEL: Record<string, string> = {
+  channel_not_configured: "未配置通道",
+  cli_missing: "未安装 CLI",
+  cli_not_logged_in: "待登录",
+  app_mismatch: "应用不一致",
+  chat_not_found: "待私聊",
+  ready: "已就绪",
+};
 
 const DOUBAO_AUTH_LABEL: Record<string, string> = {
   signed_out: "未登录",
@@ -72,9 +93,8 @@ const NAV_AGENTS: readonly {
   { id: "hermes", name: "Hermes", sub: "无头后台 CLI" },
   { id: "grok", name: "Grok", sub: "无头后台 CLI" },
   { id: "doubao", name: "豆包", sub: "独立账号接入", divider: true },
+  { id: "workbuddy", name: "WorkBuddy", sub: "远程通道 · 飞书" },
 ];
-
-const LOCAL_AGENTS = NAV_AGENTS.filter((a) => a.id !== "doubao");
 
 function agentDisplayName(agent: string): string {
   return NAV_AGENTS.find((a) => a.id === agent)?.name ?? agent;
@@ -93,7 +113,30 @@ function navStatusMeta(
   doubaoAuth: DoubaoAccessView | null | undefined,
   doubaoMode: DoubaoMode,
   doubaoCli: SetupDoubaoCliStatus | null | undefined,
+  workbuddyStatus?: WorkBuddyStatusView | null,
 ): { tone: "ok" | "warn" | "bad" | "idle"; text: string } {
+  if (id === "workbuddy") {
+    const mode =
+      workbuddyStatus?.mode ?? overview?.workbuddy?.mode ?? "remote-channel";
+    const state = workbuddyStatus?.state ?? overview?.workbuddy?.state ?? "unconfigured";
+    const online = workbuddyStatus?.online ?? overview?.workbuddy?.online ?? null;
+    if (mode === "remote-channel") {
+      if (state === "authorized") return { tone: "ok", text: "已就绪" };
+      if (state === "unauthorized") return { tone: "warn", text: "待登录" };
+      if (state === "offline") return { tone: "warn", text: "待私聊" };
+      if (state === "unavailable") return { tone: "bad", text: "不可用" };
+      return { tone: "idle", text: "未配置" };
+    }
+    if (state === "authorized") {
+      return { tone: "ok", text: online === true ? "在线" : "已授权" };
+    }
+    if (state === "authorizing") return { tone: "warn", text: "授权中" };
+    if (state === "unauthorized") return { tone: "warn", text: "待授权" };
+    if (state === "expired") return { tone: "bad", text: "已过期" };
+    if (state === "offline") return { tone: "warn", text: "离线" };
+    if (state === "unavailable") return { tone: "bad", text: "不可用" };
+    return { tone: "idle", text: "未配置" };
+  }
   if (id === "doubao") {
     if (doubaoMode === "cli") {
       const cli = doubaoCli ?? overview?.doubao?.cli;
@@ -153,13 +196,40 @@ export interface InstallDrawerContext {
   doubaoModeBusy?: boolean;
   doubaoBusy?: boolean;
   doubaoError?: string;
-  doubaoDistributing?: string | null;
   onDoubaoAction?: (action: "login" | "check" | "cancel" | "logout") => void;
   onUpdateDoubaoMode?: (patch: DoubaoModePatch) => void;
   cliProgress?: DoubaoInstallProgress | null;
   onInstallDoubaoCli?: () => void;
   onLaunchDoubaoCliLogin?: () => void;
-  onInstallDoubaoToAgent?: (agent: string) => void;
+  workbuddyStatus?: WorkBuddyStatusView | null;
+  workbuddyDraft?: {
+    client_id: string;
+    client_secret: string;
+    redirect_uri: string;
+    api_base_url: string;
+    callback_input: string;
+  };
+  workbuddyBusy?: boolean;
+  workbuddyTesting?: boolean;
+  workbuddyError?: string;
+  onSetWorkBuddyMode?: (mode: WorkBuddyMode) => void;
+  onDiscoverWorkBuddy?: () => void;
+  onTestWorkBuddyConnection?: () => void;
+  onUpdateWorkBuddyDraft?: (
+    patch: Partial<{
+      client_id: string;
+      client_secret: string;
+      redirect_uri: string;
+      api_base_url: string;
+      callback_input: string;
+    }>,
+  ) => void;
+  onSaveWorkBuddyConfig?: () => void;
+  onResetWorkBuddyConfig?: () => void;
+  onWorkBuddyAction?: (
+    action: "auth_start" | "auth_cancel" | "check" | "disconnect",
+  ) => void;
+  onCompleteWorkBuddyAuth?: () => void;
   onSyncAll?: () => void;
   installError: string;
   setupMessage: string;
@@ -192,13 +262,30 @@ export function renderInstallDrawer(ctx: InstallDrawerContext) {
     doubaoModeBusy = false,
     doubaoBusy = false,
     doubaoError = "",
-    doubaoDistributing = null,
     onDoubaoAction,
     onUpdateDoubaoMode,
     cliProgress,
     onInstallDoubaoCli,
     onLaunchDoubaoCliLogin,
-    onInstallDoubaoToAgent,
+    workbuddyStatus = null,
+    workbuddyDraft = {
+      client_id: "",
+      client_secret: "",
+      redirect_uri: "http://127.0.0.1:18765/workbuddy/callback",
+      api_base_url: "https://open.workbuddy.cn",
+      callback_input: "",
+    },
+    workbuddyBusy = false,
+    workbuddyTesting = false,
+    workbuddyError = "",
+    onSetWorkBuddyMode,
+    onDiscoverWorkBuddy,
+    onTestWorkBuddyConnection,
+    onUpdateWorkBuddyDraft,
+    onSaveWorkBuddyConfig,
+    onResetWorkBuddyConfig,
+    onWorkBuddyAction,
+    onCompleteWorkBuddyAuth,
     onSyncAll,
     installError,
     setupMessage,
@@ -222,6 +309,11 @@ export function renderInstallDrawer(ctx: InstallDrawerContext) {
       ? Boolean(resolvedDoubaoCli?.installed && resolvedDoubaoCli?.state === "connected")
       : resolvedDoubaoAuth?.state === "connected" ||
         resolvedDoubaoAuth?.state === "saved";
+  const activeWorkBuddyMode: WorkBuddyMode =
+    workbuddyStatus?.mode ?? setupOverview?.workbuddy?.mode ?? "remote-channel";
+  const resolvedWorkBuddyState =
+    workbuddyStatus?.state ?? setupOverview?.workbuddy?.state ?? "unconfigured";
+  const workbuddyReady = resolvedWorkBuddyState === "authorized";
 
   const overviewAgents = Array.isArray(setupOverview?.agents)
     ? setupOverview.agents
@@ -234,7 +326,9 @@ export function renderInstallDrawer(ctx: InstallDrawerContext) {
           a.missing.length === 0 &&
           a.conflict.length === 0 &&
           a.overall !== "unavailable",
-      ).length + (doubaoReady ? 1 : 0)
+      ).length +
+      (doubaoReady ? 1 : 0) +
+      (workbuddyReady ? 1 : 0)
     : null;
   const attentionCount = overviewAgents
     ? overviewAgents.filter(
@@ -244,7 +338,9 @@ export function renderInstallDrawer(ctx: InstallDrawerContext) {
             a.missing.length > 0 ||
             a.conflict.length > 0 ||
             a.overall === "unavailable"),
-      ).length + (resolvedDoubaoAuth?.state === "expired" ? 1 : 0)
+      ).length +
+      (resolvedDoubaoAuth?.state === "expired" ? 1 : 0) +
+      (resolvedWorkBuddyState === "expired" ? 1 : 0)
     : 0;
 
   const headerExtra = h(
@@ -287,13 +383,18 @@ export function renderInstallDrawer(ctx: InstallDrawerContext) {
             resolvedDoubaoAuth,
             activeDoubaoMode,
             resolvedDoubaoCli,
+            workbuddyStatus,
           );
       const subText =
         entry.id === "doubao"
           ? activeDoubaoMode === "cli"
             ? "本地 CLI 模式"
             : "云端网页模式"
-          : entry.sub;
+          : entry.id === "workbuddy"
+            ? activeWorkBuddyMode === "openapi"
+              ? "开放平台 API"
+              : "远程通道 · 飞书"
+            : entry.sub;
       const active = installAgent === entry.id;
       const nodes = [];
       if (entry.divider) {
@@ -354,73 +455,6 @@ export function renderInstallDrawer(ctx: InstallDrawerContext) {
       "共用本机私有凭证，已正常的项不会覆盖，修改前自动备份。",
     ),
   );
-
-  function renderDoubaoDistributionSection() {
-    return h(
-      "div",
-      { className: "setup-section", "data-dsh-part": "doubao-distribution" },
-      h(
-        "div",
-        { className: "setup-section-head" },
-        h(
-          "span",
-          { className: "setup-section-title" },
-          "其他 Agent → 豆包",
-        ),
-        h(
-          "span",
-          { className: "muted small" },
-          "为需要调用豆包的 Agent 安装通知技能",
-        ),
-      ),
-      h(
-        "div",
-        { className: "setup-dist-grid" },
-        ...LOCAL_AGENTS.map((entry) => {
-          const row = setupOverview?.agents?.find(
-            (a) => a.agent === entry.id,
-          );
-          const hasSkill =
-            row?.installed_optional_skills?.includes("doubao-notify") ??
-            false;
-          const detected = row ? Boolean(row.detected || row.configured) : true;
-          const isBusyThis = doubaoDistributing === entry.id;
-          return h(
-            "div",
-            { key: entry.id, className: "setup-dist-row" },
-            h(
-              "div",
-              { className: "row" },
-              agentMark(entry.id),
-              h(
-                "span",
-                { className: "small" },
-                entry.name,
-                !detected &&
-                  h("span", { className: "muted" }, "（未检测到）"),
-              ),
-            ),
-            hasSkill
-              ? h("span", { className: "setup-pill ok" }, "已安装")
-              : onInstallDoubaoToAgent &&
-                  h(
-                    "button",
-                    {
-                      type: "button",
-                      disabled:
-                        busy ||
-                        installBusy ||
-                        doubaoBusy ||
-                        Boolean(doubaoDistributing),
-                      onClick: () => onInstallDoubaoToAgent(entry.id),
-                    },
-                isBusyThis ? "安装中…" : "补装",
-                  ),
-          );
-        }),
-      ),
-    );
-  }
 
   function renderDoubaoModeSwitchCard() {
     return h(
@@ -855,7 +889,6 @@ export function renderInstallDrawer(ctx: InstallDrawerContext) {
               ),
             ),
           ),
-        renderDoubaoDistributionSection(),
         setupMessage &&
           h("p", { role: "status", className: "good small" }, setupMessage),
         installError &&
@@ -948,7 +981,7 @@ export function renderInstallDrawer(ctx: InstallDrawerContext) {
           h(
             "p",
             { className: "muted small" },
-            "浏览器登录后即可使用豆包问答与信息检索，也可通过 doubao-notify 接收其他 Agent 的消息。",
+            "浏览器登录后即可使用豆包问答与信息检索；在其他 Agent 页签勾选 doubao-notify 即可调用豆包。",
           ),
         ),
         h(
@@ -1002,7 +1035,6 @@ export function renderInstallDrawer(ctx: InstallDrawerContext) {
           doubaoError &&
             h("p", { className: "error small", role: "alert" }, doubaoError),
         ),
-        renderDoubaoDistributionSection(),
         setupMessage &&
           h("p", { role: "status", className: "good small" }, setupMessage),
         installError &&
@@ -1066,6 +1098,828 @@ export function renderInstallDrawer(ctx: InstallDrawerContext) {
                   ? "重新登录豆包"
                   : "登录豆包",
             ),
+        ),
+      ),
+    );
+  }
+
+  function renderWorkBuddySkillSection() {
+    const skillsPath =
+      setupReport?.workbuddy_skills_dir ??
+      setupOverview?.workbuddy?.skills_dir ??
+      "~/.workbuddy/skills";
+    const installedSet = new Set(
+      setupReport?.installed_optional_skills ??
+        setupOverview?.workbuddy?.installed_skills ??
+        [],
+    );
+    const wbCatalog = notifyCatalog.filter(
+      (entry) => entry.name !== "workbuddy-notify",
+    );
+    const pendingItems = (setupReport?.items ?? []).filter(
+      (i) => i.status !== "ok" && i.key !== "workbuddy_auth",
+    );
+    return [
+      wbCatalog.length > 0 &&
+        h(
+          "div",
+          {
+            key: "wb-skill-grid",
+            className: "setup-section",
+            "data-dsh-part": "setup-skill-grid",
+          },
+          h(
+            "div",
+            { className: "setup-section-head" },
+            h(
+              "span",
+              { className: "setup-section-title" },
+              `WorkBuddy 技能安装（写入 ${skillsPath}）`,
+            ),
+            h(
+              "span",
+              { className: "muted small" },
+              "默认必装 dsh-notify 与 create-agent-notify",
+            ),
+          ),
+          h(
+            "div",
+            { className: "setup-skill-grid" },
+            ...wbCatalog.map((entry) => {
+              const { name, label, available, reason, target_agent } = entry;
+              const checked = optionalSkills.includes(name);
+              const alreadyInstalled = installedSet.has(name);
+              const detected = isTargetDetected(setupOverview, target_agent);
+              const badge = alreadyInstalled
+                ? { tone: "ok", text: "已安装" }
+                : !available
+                  ? { tone: "idle", text: reason ?? "暂不可用" }
+                  : setupOverview
+                    ? detected
+                      ? {
+                          tone: "ok",
+                          text:
+                            target_agent === "doubao"
+                              ? "豆包已登录"
+                              : "本机已检测到",
+                        }
+                      : {
+                          tone: "idle",
+                          text:
+                            target_agent === "doubao"
+                              ? "豆包未登录"
+                              : "本机未检测到",
+                        }
+                    : null;
+              return h(
+                "div",
+                {
+                  key: name,
+                  className: `setup-skill-card${checked ? " checked" : ""}${!available ? " disabled" : ""}`,
+                },
+                h(
+                  "label",
+                  { className: "setup-skill-check" },
+                  h("input", {
+                    type: "checkbox",
+                    disabled: installBusy || workbuddyBusy || !available,
+                    checked,
+                    onChange: (e: any) =>
+                      onToggleOptionalSkill(name, e.target.checked),
+                  }),
+                  h(
+                    "span",
+                    { className: "setup-skill-meta" },
+                    h("span", { className: "setup-skill-name" }, name),
+                    h(
+                      "span",
+                      { className: "setup-skill-desc" },
+                      `${label}${available ? "" : `（${reason}）`}`,
+                    ),
+                  ),
+                ),
+                badge &&
+                  h(
+                    "div",
+                    { className: "setup-skill-tags" },
+                    h("span", { className: `setup-pill ${badge.tone}` }, badge.text),
+                  ),
+              );
+            }),
+          ),
+        ),
+      pendingItems.length > 0 &&
+        h(
+          "div",
+          {
+            key: "wb-pending-items",
+            className: "setup-card",
+            "data-dsh-part": "setup-pending-items",
+          },
+          h(
+            "strong",
+            { className: "setup-card-title" },
+            `待处理项（${pendingItems.length}）`,
+          ),
+          ...pendingItems.map((item) =>
+            h(
+              "div",
+              { key: item.key, className: "setup-check-row" },
+              h("span", {
+                className: `setup-dot ${item.status === "conflict" || item.status === "unavailable" ? "bad" : "warn"}`,
+                style: { marginTop: "6px" },
+              }),
+              h(
+                "div",
+                null,
+                h(
+                  "strong",
+                  null,
+                  `${SETUP_ITEM[item.key] ?? notifyCatalog.find((entry) => entry.name === item.key)?.label ?? item.key}：${itemStatusText(item)}`,
+                ),
+                h("div", { className: "muted" }, item.message),
+              ),
+            ),
+          ),
+        ),
+    ];
+  }
+
+  function renderWorkBuddyModeSwitchCard() {
+    return h(
+      "div",
+      { className: "setup-card", "data-dsh-part": "workbuddy-mode-switch" },
+      h(
+        "div",
+        { className: "setup-card-head" },
+        h(
+          "div",
+          { className: "setup-card-heading" },
+          h(
+            "div",
+            { className: "row" },
+            agentMark("workbuddy"),
+            h("strong", { className: "setup-card-title" }, "WorkBuddy 接入方式"),
+          ),
+          h(
+            "span",
+            { className: "muted small" },
+            "两种方式独立保存，切换互不影响。",
+          ),
+        ),
+        h(
+          "span",
+          { className: "setup-pill setup-mode-current" },
+          activeWorkBuddyMode === "openapi"
+            ? "当前：手动配置 API"
+            : "当前：复用远程通道",
+        ),
+      ),
+      h(
+        "div",
+        {
+          className: "setup-mode-switch",
+          role: "radiogroup",
+          "aria-label": "WorkBuddy 接入模式",
+        },
+        h(
+          "button",
+          {
+            type: "button",
+            role: "radio",
+            "aria-checked": activeWorkBuddyMode === "remote-channel",
+            "data-dsh-part": "workbuddy-mode-option",
+            "data-workbuddy-mode": "remote-channel",
+            className: `setup-mode-option${activeWorkBuddyMode === "remote-channel" ? " active" : ""}`,
+            disabled: installBusy || workbuddyBusy || workbuddyTesting,
+            onClick: () => {
+              if (activeWorkBuddyMode !== "remote-channel")
+                onSetWorkBuddyMode?.("remote-channel");
+            },
+          },
+          h(
+            "span",
+            { className: "setup-mode-title" },
+            "复用已打通的远程通道",
+            h("span", { className: "setup-recommended" }, "推荐"),
+          ),
+          h(
+            "span",
+            { className: "setup-mode-desc" },
+            "自动发现 WorkBuddy 桌面端已接通的远程通道（当前支持飞书），免填应用凭据。",
+          ),
+        ),
+        h(
+          "button",
+          {
+            type: "button",
+            role: "radio",
+            "aria-checked": activeWorkBuddyMode === "openapi",
+            "data-dsh-part": "workbuddy-mode-option",
+            "data-workbuddy-mode": "openapi",
+            className: `setup-mode-option${activeWorkBuddyMode === "openapi" ? " active" : ""}`,
+            disabled: installBusy || workbuddyBusy || workbuddyTesting,
+            onClick: () => {
+              if (activeWorkBuddyMode !== "openapi")
+                onSetWorkBuddyMode?.("openapi");
+            },
+          },
+          h("span", { className: "setup-mode-title" }, "手动输入配置（开放平台 API）"),
+          h(
+            "span",
+            { className: "setup-mode-desc" },
+            "填写 open.workbuddy.cn 应用凭据，经 OAuth 2.1 授权调用本地助理 API。",
+          ),
+        ),
+      ),
+    );
+  }
+
+  function renderWorkBuddyRemotePane(wb: WorkBuddyStatusView) {
+    const remote = wb.remote;
+    const remoteState = remote?.state ?? null;
+    const remoteReady = remote?.ready === true;
+    const statusTone = remoteReady
+      ? "ok"
+      : remoteState === "channel_not_configured" || !remoteState
+        ? "idle"
+        : "warn";
+    const statusLabel = remoteState
+      ? (WORKBUDDY_REMOTE_STATE_LABEL[remoteState] ?? remoteState)
+      : "待检测";
+    const channelRow = remote?.workbuddy_channel.enabled
+      ? `已启用 · ${remote.channel_label}${remote.workbuddy_channel.app_id ? `（${remote.workbuddy_channel.app_id}）` : ""}`
+      : remote?.workbuddy_channel.found
+        ? `${remote.channel_label}通道已配置但未启用`
+        : "未检测到已启用的飞书通道";
+    const cliRow = !remote
+      ? "等待检测"
+      : !remote.cli_tool.installed
+        ? "未安装 lark-cli"
+        : remote.cli_tool.logged_in
+          ? `已登录${remote.cli_tool.user_name ? ` · ${remote.cli_tool.user_name}` : ""}`
+          : "未登录或登录已过期";
+    const targetRow = !remote
+      ? "等待检测"
+      : remote.target.chat_id
+        ? `${remote.target.bot_name ?? "WorkBuddy 助理"} · ${remote.target.chat_id}`
+        : remote.target.bot_name
+          ? `已识别 ${remote.target.bot_name}，尚未找到单聊会话`
+          : "尚未定位单聊会话";
+    const needLoginCmd =
+      remote &&
+      (!remote.cli_tool.installed || !remote.cli_tool.logged_in);
+
+    return h(
+      "div",
+      { className: "setup-pane" },
+      h(
+        "div",
+        { className: "setup-scroll" },
+        renderWorkBuddyModeSwitchCard(),
+        h(
+          "div",
+          {
+            className: "setup-card",
+            "data-dsh-part": "workbuddy-remote-status",
+          },
+          h(
+            "div",
+            { className: "setup-card-head" },
+            h("strong", { className: "setup-card-title" }, "远程通道自动检测"),
+            h("span", { className: `setup-pill ${statusTone}` }, statusLabel),
+          ),
+          h(
+            "p",
+            { className: "muted small" },
+            "请先在 WorkBuddy 桌面端「助理 → 远程通道」接通远程通道（当前支持飞书，后续可扩展钉钉等）。",
+          ),
+          h(
+            "div",
+            { className: "setup-check-row" },
+            h("span", {
+              className: `setup-dot ${remote?.workbuddy_channel.enabled ? "ok" : "idle"}`,
+              style: { marginTop: "6px" },
+            }),
+            h(
+              "div",
+              null,
+              h("strong", { className: "small" }, "WorkBuddy 远程通道"),
+              h("div", { className: "muted small" }, channelRow),
+            ),
+          ),
+          h(
+            "div",
+            { className: "setup-check-row" },
+            h("span", {
+              className: `setup-dot ${remote?.cli_tool.logged_in ? "ok" : remote ? "warn" : "idle"}`,
+              style: { marginTop: "6px" },
+            }),
+            h(
+              "div",
+              null,
+              h("strong", { className: "small" }, "本机通道工具（lark-cli）"),
+              h("div", { className: "muted small" }, cliRow),
+            ),
+          ),
+          h(
+            "div",
+            { className: "setup-check-row" },
+            h("span", {
+              className: `setup-dot ${remote?.target.chat_id ? "ok" : remote ? "warn" : "idle"}`,
+              style: { marginTop: "6px" },
+            }),
+            h(
+              "div",
+              null,
+              h("strong", { className: "small" }, "目标单聊会话"),
+              h("div", { className: "muted small" }, targetRow),
+            ),
+          ),
+          needLoginCmd &&
+            h(
+              "div",
+              { className: "setup-cmd-row" },
+              h(
+                "code",
+                { className: "setup-cmd-code" },
+                remote.cli_tool.login_command,
+              ),
+              h(
+                "button",
+                {
+                  type: "button",
+                  className: "small",
+                  onClick: () => copyCommand(remote.cli_tool.login_command),
+                },
+                "复制登录命令",
+              ),
+            ),
+          wb.last_test &&
+            h(
+              "p",
+              {
+                className: `${wb.last_test.ok ? "good" : "error"} small`,
+                role: wb.last_test.ok ? "status" : "alert",
+                "data-dsh-part": "workbuddy-last-test",
+              },
+              wb.last_test.reply_preview
+                ? `${wb.last_test.message} · 回复：${wb.last_test.reply_preview}`
+                : wb.last_test.message,
+            ),
+          workbuddyError &&
+            h("p", { className: "error small", role: "alert" }, workbuddyError),
+        ),
+        ...renderWorkBuddySkillSection(),
+        setupMessage &&
+          h("p", { role: "status", className: "good small" }, setupMessage),
+        installError &&
+          h("p", { role: "alert", className: "error small" }, installError),
+      ),
+      h(
+        "footer",
+        { className: "setup-actions" },
+        h(
+          "div",
+          { className: "setup-actions-left" },
+          h(
+            "span",
+            { className: "muted small" },
+            "安装技能前会自动备份已有文件。",
+          ),
+        ),
+        h(
+          "div",
+          { className: "setup-actions-right" },
+          onDiscoverWorkBuddy &&
+            h(
+              "button",
+              {
+                type: "button",
+                disabled: installBusy || workbuddyBusy || workbuddyTesting,
+                onClick: onDiscoverWorkBuddy,
+              },
+              workbuddyBusy ? "检测中…" : "重新检测",
+            ),
+          onTestWorkBuddyConnection &&
+            h(
+              "button",
+              {
+                type: "button",
+                disabled:
+                  installBusy ||
+                  workbuddyBusy ||
+                  workbuddyTesting ||
+                  !remoteReady,
+                onClick: onTestWorkBuddyConnection,
+              },
+              workbuddyTesting ? "测试中…" : "连通测试",
+            ),
+          h(
+            "button",
+            {
+              type: "button",
+              className: "primary",
+              "data-dsh-part": "workbuddy-install-btn",
+              disabled:
+                busy ||
+                installBusy ||
+                workbuddyBusy ||
+                workbuddyTesting,
+              onClick: () => onRunSetup("setup_install"),
+            },
+            installBusy ? "安装中…" : "安装 / 修复",
+          ),
+        ),
+      ),
+    );
+  }
+
+  function renderWorkBuddyPane() {
+    const wb: WorkBuddyStatusView = workbuddyStatus ?? {
+      mode: activeWorkBuddyMode,
+      state: setupOverview?.workbuddy?.state ?? "unconfigured",
+      message:
+        setupOverview?.workbuddy?.message ??
+        (activeWorkBuddyMode === "remote-channel"
+          ? "正在自动检测本机 WorkBuddy 远程通道…"
+          : "尚未配置 WorkBuddy 开放平台应用凭据"),
+      config: {
+        configured: false,
+        client_id: workbuddyDraft.client_id,
+        has_client_secret: false,
+        redirect_uri: workbuddyDraft.redirect_uri,
+        api_base_url: workbuddyDraft.api_base_url,
+      },
+      scope: null,
+      open_id: null,
+      expires_at: null,
+      has_refresh_token: false,
+      online: setupOverview?.workbuddy?.online ?? null,
+      authorize_url: null,
+      callback_listening: false,
+      checked_at: null,
+      remote: null,
+      last_test: null,
+    };
+
+    if (activeWorkBuddyMode === "remote-channel") {
+      return renderWorkBuddyRemotePane(wb);
+    }
+
+    const state = wb.state;
+    const tone = navStatusMeta(
+      "workbuddy",
+      setupOverview,
+      resolvedDoubaoAuth,
+      activeDoubaoMode,
+      resolvedDoubaoCli,
+      wb,
+    ).tone;
+    const isConfigured = wb.config.configured;
+    const canAuthorize = isConfigured && state !== "authorizing";
+    const canDisconnect = ["authorized", "expired", "offline", "unavailable"].includes(state);
+    const canCheck = isConfigured && !["unconfigured", "unauthorized", "authorizing"].includes(state);
+
+    return h(
+      "div",
+      { className: "setup-pane" },
+      h(
+        "div",
+        { className: "setup-scroll" },
+        renderWorkBuddyModeSwitchCard(),
+        h(
+          "div",
+          {
+            className: "setup-card",
+            "data-dsh-part": "workbuddy-config-form",
+          },
+          h(
+            "div",
+            { className: "setup-card-head" },
+            h(
+              "strong",
+              { className: "setup-card-title" },
+              "1. 开放平台应用凭据",
+            ),
+            h(
+              "span",
+              { className: `setup-pill ${isConfigured ? "ok" : "idle"}` },
+              isConfigured ? "已保存" : "未配置",
+            ),
+          ),
+          h(
+            "p",
+            { className: "muted small" },
+            "在 ",
+            h(
+              "a",
+              {
+                href: "https://open.workbuddy.cn",
+                target: "_blank",
+                rel: "noopener noreferrer",
+              },
+              "open.workbuddy.cn",
+            ),
+            " 申请应用并开启 ",
+            h("code", null, "user.localassistant.readable user.localassistant.invokable"),
+            "。",
+          ),
+          h(
+            "div",
+            { className: "setup-cli-grid" },
+            h(
+              "label",
+              { className: "small" },
+              "Client ID",
+              h("input", {
+                type: "text",
+                "aria-label": "WorkBuddy Client ID",
+                placeholder: "应用 client_id",
+                value: workbuddyDraft.client_id,
+                disabled: installBusy || workbuddyBusy,
+                onChange: (e: any) =>
+                  onUpdateWorkBuddyDraft?.({ client_id: e.target.value }),
+              }),
+            ),
+            h(
+              "label",
+              { className: "small" },
+              "Client Secret",
+              h("input", {
+                type: "password",
+                "aria-label": "WorkBuddy Client Secret",
+                autoComplete: "new-password",
+                placeholder: wb.config.has_client_secret
+                  ? "已保存（留空保持不变）"
+                  : "应用 client_secret",
+                value: workbuddyDraft.client_secret,
+                disabled: installBusy || workbuddyBusy,
+                onChange: (e: any) =>
+                  onUpdateWorkBuddyDraft?.({ client_secret: e.target.value }),
+              }),
+            ),
+          ),
+          h(
+            "label",
+            { className: "small" },
+            "Redirect URI",
+            h("input", {
+              type: "text",
+              "aria-label": "WorkBuddy Redirect URI",
+              placeholder: "http://127.0.0.1:18765/workbuddy/callback",
+              value: workbuddyDraft.redirect_uri,
+              disabled: installBusy || workbuddyBusy,
+              onChange: (e: any) =>
+                onUpdateWorkBuddyDraft?.({ redirect_uri: e.target.value }),
+            }),
+          ),
+          h(
+            "details",
+            null,
+            h("summary", { className: "muted small" }, "高级：API Base URL"),
+            h(
+              "label",
+              { className: "small", style: { marginTop: "8px" } },
+              "API Base URL",
+              h("input", {
+                type: "text",
+                "aria-label": "WorkBuddy API Base URL",
+                placeholder: "https://open.workbuddy.cn",
+                value: workbuddyDraft.api_base_url,
+                disabled: installBusy || workbuddyBusy,
+                onChange: (e: any) =>
+                  onUpdateWorkBuddyDraft?.({ api_base_url: e.target.value }),
+              }),
+            ),
+          ),
+          h(
+            "div",
+            { className: "row" },
+            onSaveWorkBuddyConfig &&
+              h(
+                "button",
+                {
+                  type: "button",
+                  className: "primary",
+                  disabled:
+                    installBusy ||
+                    workbuddyBusy ||
+                    !workbuddyDraft.client_id.trim() ||
+                    !workbuddyDraft.redirect_uri.trim() ||
+                    (!wb.config.has_client_secret &&
+                      !workbuddyDraft.client_secret.trim()),
+                  onClick: onSaveWorkBuddyConfig,
+                },
+                workbuddyBusy ? "保存中…" : "保存凭据",
+              ),
+            onResetWorkBuddyConfig &&
+              h(
+                "button",
+                {
+                  type: "button",
+                  className: "danger-btn",
+                  disabled: installBusy || workbuddyBusy || !isConfigured,
+                  onClick: () => {
+                    if (
+                      window.confirm(
+                        "重置 WorkBuddy 开放平台应用凭据并清除已保存的 OAuth 令牌？",
+                      )
+                    )
+                      onResetWorkBuddyConfig();
+                  },
+                },
+                "重置配置",
+              ),
+          ),
+        ),
+        h(
+          "div",
+          {
+            className: "setup-card",
+            "data-dsh-part": "workbuddy-auth-card",
+          },
+          h(
+            "div",
+            { className: "setup-card-head" },
+            h(
+              "strong",
+              { className: "setup-card-title" },
+              "2. OAuth 2.1 授权与连通性",
+            ),
+            h(
+              "span",
+              { className: `setup-pill ${tone}` },
+              WORKBUDDY_STATE_LABEL[state] ?? state,
+            ),
+          ),
+          h("p", { className: "muted small" }, wb.message),
+          wb.open_id &&
+            h(
+              "p",
+              { className: "muted small" },
+              `账号：${wb.open_id}${wb.scope ? ` · ${wb.scope}` : ""}`,
+            ),
+          wb.authorize_url &&
+            h(
+              "div",
+              { className: "setup-section", "data-dsh-part": "workbuddy-authorize-url" },
+              h(
+                "div",
+                { className: "row" },
+                h(
+                  "a",
+                  {
+                    href: wb.authorize_url,
+                    target: "_blank",
+                    rel: "noopener noreferrer",
+                    className: "btn-star",
+                    style: {
+                      border: "1px solid var(--line)",
+                      borderRadius: "7px",
+                      padding: "0 12px",
+                      color: "var(--key)",
+                    },
+                  },
+                  "打开授权页 ↗",
+                ),
+                h(
+                  "button",
+                  {
+                    type: "button",
+                    className: "small",
+                    onClick: () => copyCommand(wb.authorize_url!),
+                  },
+                  "复制链接",
+                ),
+                onWorkBuddyAction &&
+                  h(
+                    "button",
+                    {
+                      type: "button",
+                      className: "small",
+                      disabled: installBusy || workbuddyBusy,
+                      onClick: () => onWorkBuddyAction("auth_cancel"),
+                    },
+                    "取消授权",
+                  ),
+              ),
+            ),
+          isConfigured &&
+            (state === "authorizing" || state === "unauthorized" || state === "expired") &&
+            h(
+              "div",
+              {
+                className: "setup-section",
+                "data-dsh-part": "workbuddy-manual-callback",
+              },
+              h(
+                "label",
+                { className: "small" },
+                "手动完成授权回调",
+                h("input", {
+                  type: "text",
+                  "aria-label": "WorkBuddy 回调 URL 或授权码",
+                  placeholder: "粘贴完整回调 URL 或授权码",
+                  value: workbuddyDraft.callback_input,
+                  disabled: installBusy || workbuddyBusy,
+                  onChange: (e: any) =>
+                    onUpdateWorkBuddyDraft?.({ callback_input: e.target.value }),
+                }),
+              ),
+              onCompleteWorkBuddyAuth &&
+                h(
+                  "div",
+                  { className: "row" },
+                  h(
+                    "button",
+                    {
+                      type: "button",
+                      disabled:
+                        installBusy ||
+                        workbuddyBusy ||
+                        !workbuddyDraft.callback_input.trim(),
+                      onClick: onCompleteWorkBuddyAuth,
+                    },
+                    workbuddyBusy ? "换取中…" : "手动完成授权回调",
+                  ),
+                ),
+            ),
+          workbuddyError &&
+            h("p", { className: "error small", role: "alert" }, workbuddyError),
+        ),
+        ...renderWorkBuddySkillSection(),
+        setupMessage &&
+          h("p", { role: "status", className: "good small" }, setupMessage),
+        installError &&
+          h("p", { role: "alert", className: "error small" }, installError),
+      ),
+      h(
+        "footer",
+        { className: "setup-actions" },
+        h(
+          "div",
+          { className: "setup-actions-left" },
+          onWorkBuddyAction &&
+            h(
+              "button",
+              {
+                type: "button",
+                className: "danger-btn",
+                disabled: installBusy || workbuddyBusy || !canDisconnect,
+                onClick: () => {
+                  if (
+                    window.confirm(
+                      "断开 WorkBuddy OAuth 授权并清除本机令牌？应用凭据会保留。",
+                    )
+                  )
+                    onWorkBuddyAction("disconnect");
+                },
+              },
+              "断开授权",
+            ),
+        ),
+        h(
+          "div",
+          { className: "setup-actions-right" },
+          onWorkBuddyAction &&
+            h(
+              "button",
+              {
+                type: "button",
+                disabled: installBusy || workbuddyBusy || !canCheck,
+                onClick: () => onWorkBuddyAction("check"),
+              },
+              workbuddyBusy ? "检测中…" : "检测连通性",
+            ),
+          onWorkBuddyAction &&
+            h(
+              "button",
+              {
+                type: "button",
+                disabled: installBusy || workbuddyBusy || !canAuthorize,
+                onClick: () => onWorkBuddyAction("auth_start"),
+              },
+              state === "authorizing"
+                ? "等待授权…"
+                : ["authorized", "expired", "offline"].includes(state)
+                  ? "重新发起 OAuth 授权"
+                  : "发起 OAuth 授权",
+            ),
+          h(
+            "button",
+            {
+              type: "button",
+              className: "primary",
+              "data-dsh-part": "workbuddy-install-btn",
+              disabled:
+                busy ||
+                installBusy ||
+                workbuddyBusy,
+              onClick: () => onRunSetup("setup_install"),
+            },
+            installBusy ? "安装中…" : "安装 / 修复",
+          ),
         ),
       ),
     );
@@ -1420,6 +2274,10 @@ export function renderInstallDrawer(ctx: InstallDrawerContext) {
                   checked &&
                   name === "doubao-notify" &&
                   !doubaoReady;
+                const showWorkBuddyJump =
+                  checked &&
+                  name === "workbuddy-notify" &&
+                  !workbuddyReady;
                 const showAgyJump =
                   checked &&
                   name === "agy-notify" &&
@@ -1439,7 +2297,9 @@ export function renderInstallDrawer(ctx: InstallDrawerContext) {
                       text:
                         target_agent === "doubao"
                           ? "豆包已登录"
-                          : "本机已检测到",
+                          : target_agent === "workbuddy"
+                            ? "WorkBuddy 已授权"
+                            : "本机已检测到",
                     };
                   } else {
                     badge = {
@@ -1447,7 +2307,9 @@ export function renderInstallDrawer(ctx: InstallDrawerContext) {
                       text:
                         target_agent === "doubao"
                           ? "豆包未登录"
-                          : "本机未检测到",
+                          : target_agent === "workbuddy"
+                            ? "WorkBuddy 未授权"
+                            : "本机未检测到",
                     };
                   }
                 }
@@ -1478,7 +2340,7 @@ export function renderInstallDrawer(ctx: InstallDrawerContext) {
                       ),
                     ),
                   ),
-                  (badge || showDoubaoJump || showAgyJump) &&
+                  (badge || showDoubaoJump || showWorkBuddyJump || showAgyJump) &&
                     h(
                       "div",
                       { className: "setup-skill-tags" },
@@ -1497,6 +2359,16 @@ export function renderInstallDrawer(ctx: InstallDrawerContext) {
                             onClick: () => onChangeAgent("doubao"),
                           },
                           "豆包未登录 · 去登录 ↗",
+                        ),
+                      showWorkBuddyJump &&
+                        h(
+                          "button",
+                          {
+                            type: "button",
+                            className: "setup-jump",
+                            onClick: () => onChangeAgent("workbuddy"),
+                          },
+                          "WorkBuddy 未授权 · 去配置 ↗",
                         ),
                       showAgyJump &&
                         h(
@@ -1684,7 +2556,9 @@ export function renderInstallDrawer(ctx: InstallDrawerContext) {
       ? generalPane
       : installAgent === "doubao"
         ? renderDoubaoPane()
-        : renderLocalAgentPane();
+        : installAgent === "workbuddy"
+          ? renderWorkBuddyPane()
+          : renderLocalAgentPane();
 
   if (inline) {
     return h(
