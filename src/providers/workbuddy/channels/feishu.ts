@@ -260,23 +260,31 @@ function parseJsonFromOutput(raw: string): Record<string, unknown> | null {
   }
 }
 
-function collectCardText(node: unknown, parts: string[]): void {
-  if (!node) return;
-  if (typeof node === "string") {
-    const t = node.trim();
-    if (t) parts.push(t);
-    return;
+function resolveCardLinkUrl(raw: unknown): string | null {
+  if (typeof raw === "string") {
+    const trimmed = raw.trim();
+    return trimmed || null;
   }
-  if (Array.isArray(node)) {
-    for (const item of node) collectCardText(item, parts);
-    return;
+  const obj = asRecord(raw);
+  for (const key of ["url", "pcUrl", "pc_url", "androidUrl", "android_url", "iosUrl", "ios_url"]) {
+    const val = obj[key];
+    if (typeof val === "string" && val.trim()) return val.trim();
   }
-  if (typeof node !== "object") return;
+  return null;
+}
+
+const INLINE_CARD_TAGS = new Set(["plain_text", "code_span", "link", "a", "br", "at", "img", "image"]);
+
+function renderInlineCardNode(node: unknown): string {
+  if (typeof node === "string") return node;
+  if (!node || typeof node !== "object" || Array.isArray(node)) return "";
   const obj = node as Record<string, unknown>;
   const tag = typeof obj.tag === "string" ? obj.tag.toLowerCase() : "";
   const prop = asRecord(obj.property);
 
-  if (tag === "plain_text" || tag === "lark_md" || tag === "markdown" || tag === "text") {
+  if (tag === "br") return "\n";
+
+  if (tag === "plain_text") {
     const content =
       typeof prop.content === "string"
         ? prop.content
@@ -284,22 +292,387 @@ function collectCardText(node: unknown, parts: string[]): void {
           ? obj.content
           : typeof obj.text === "string"
             ? obj.text
-            : null;
-    if (content && content.trim()) parts.push(content.trim());
+            : "";
+    return content;
   }
 
-  if (Array.isArray(prop.elements)) {
-    collectCardText(prop.elements, parts);
+  if (tag === "code_span") {
+    const content =
+      typeof prop.content === "string"
+        ? prop.content
+        : typeof obj.content === "string"
+          ? obj.content
+          : typeof obj.text === "string"
+            ? obj.text
+            : "";
+    return content ? `\`${content}\`` : "";
   }
-  if (Array.isArray(obj.elements)) {
-    collectCardText(obj.elements, parts);
+
+  if (tag === "link" || tag === "a") {
+    const rawLabel =
+      typeof prop.content === "string"
+        ? prop.content
+        : typeof obj.content === "string"
+          ? obj.content
+          : typeof obj.text === "string"
+            ? obj.text
+            : Array.isArray(prop.elements)
+              ? renderCardSequence(prop.elements)
+              : Array.isArray(obj.elements)
+                ? renderCardSequence(obj.elements)
+                : "";
+    const label = rawLabel.trim();
+    const url = resolveCardLinkUrl(prop.url ?? obj.url ?? prop.href ?? obj.href);
+    if (label && url) {
+      return label === url ? url : `[${label}](${url})`;
+    }
+    return label || url || "";
+  }
+
+  if (tag === "at") {
+    const who =
+      typeof prop.content === "string"
+        ? prop.content.trim()
+        : typeof prop.user_name === "string"
+          ? prop.user_name.trim()
+          : typeof obj.user_name === "string"
+            ? obj.user_name.trim()
+            : typeof prop.user_id === "string"
+              ? prop.user_id.trim()
+              : typeof obj.user_id === "string"
+                ? obj.user_id.trim()
+                : "";
+    if (!who) return "";
+    return who.startsWith("@") ? who : `@${who}`;
+  }
+
+  if (tag === "img" || tag === "image") {
+    const alt =
+      typeof asRecord(prop.alt).content === "string"
+        ? String(asRecord(prop.alt).content).trim()
+        : typeof asRecord(obj.alt).content === "string"
+          ? String(asRecord(obj.alt).content).trim()
+          : "";
+    return alt;
+  }
+
+  return "";
+}
+
+function escapeMarkdownTableCell(value: string): string {
+  return value
+    .replace(/\r\n?/g, "\n")
+    .split("\n")
+    .map((line) => line.trim())
+    .filter(Boolean)
+    .join(" ")
+    .replace(/\|/g, "\\|");
+}
+
+function renderCardTable(obj: Record<string, unknown>, prop: Record<string, unknown>): string {
+  const rawCols = Array.isArray(prop.columns)
+    ? prop.columns
+    : Array.isArray(obj.columns)
+      ? obj.columns
+      : [];
+  const rawRows = Array.isArray(prop.rows)
+    ? prop.rows
+    : Array.isArray(obj.rows)
+      ? obj.rows
+      : [];
+  if (rawCols.length === 0 && rawRows.length === 0) return "";
+
+  const cols: Array<{ key: string; label: string }> = [];
+  if (rawCols.length > 0) {
+    for (let i = 0; i < rawCols.length; i++) {
+      const col = asRecord(rawCols[i]);
+      const key =
+        typeof col.name === "string" && col.name.length > 0
+          ? col.name
+          : typeof col.key === "string" && col.key.length > 0
+            ? col.key
+            : String(i);
+      const label =
+        typeof col.displayName === "string"
+          ? col.displayName.trim()
+          : typeof col.display_name === "string"
+            ? col.display_name.trim()
+            : typeof col.title === "string"
+              ? col.title.trim()
+              : key;
+      cols.push({ key, label });
+    }
+  } else {
+    const firstRow = asRecord(rawRows[0]);
+    for (const key of Object.keys(firstRow)) {
+      cols.push({ key, label: key });
+    }
+  }
+  if (cols.length === 0) return "";
+
+  const lines: string[] = [];
+  lines.push(`| ${cols.map((c) => escapeMarkdownTableCell(c.label)).join(" | ")} |`);
+  lines.push(`| ${cols.map(() => "---").join(" | ")} |`);
+  for (const rawRow of rawRows) {
+    const row = asRecord(rawRow);
+    const cells = cols.map((col) => {
+      const cell = row[col.key];
+      if (cell === null || cell === undefined) return "";
+      if (typeof cell === "string" || typeof cell === "number" || typeof cell === "boolean") {
+        return escapeMarkdownTableCell(String(cell));
+      }
+      const cellObj = asRecord(cell);
+      const target = "data" in cellObj ? cellObj.data : cell;
+      return escapeMarkdownTableCell(renderCardNode(target));
+    });
+    lines.push(`| ${cells.join(" | ")} |`);
+  }
+  return lines.join("\n");
+}
+
+function renderCardList(obj: Record<string, unknown>, prop: Record<string, unknown>): string {
+  const rawItems = Array.isArray(prop.items)
+    ? prop.items
+    : Array.isArray(obj.items)
+      ? obj.items
+      : [];
+  if (rawItems.length === 0) return "";
+  const lines: string[] = [];
+  for (let i = 0; i < rawItems.length; i++) {
+    const item = asRecord(rawItems[i]);
+    const itemProp = asRecord(item.property);
+    const level =
+      typeof item.level === "number" && Number.isFinite(item.level) && item.level > 0
+        ? Math.min(Math.trunc(item.level), 6)
+        : 0;
+    const indent = "  ".repeat(level);
+    const itemType = String(item.type ?? itemProp.type ?? "ul").toLowerCase();
+    const order =
+      typeof item.order === "number" && Number.isFinite(item.order) ? item.order : i + 1;
+    const marker = itemType === "ol" ? `${order}. ` : "- ";
+    const body = Array.isArray(item.elements)
+      ? renderCardSequence(item.elements)
+      : Array.isArray(itemProp.elements)
+        ? renderCardSequence(itemProp.elements)
+        : renderCardNode(item.content ?? itemProp.content ?? item);
+    const trimmed = body.trim();
+    if (!trimmed) continue;
+    lines.push(`${indent}${marker}${trimmed.replace(/\n/g, `\n${indent}  `)}`);
+  }
+  return lines.join("\n");
+}
+
+function renderCardSequence(nodes: readonly unknown[]): string {
+  const blocks: string[] = [];
+  let inlineBuf = "";
+
+  const flushInline = () => {
+    const normalized = inlineBuf
+      .replace(/\r\n?/g, "\n")
+      .replace(/^\n+|\n+$/g, "")
+      .trim();
+    inlineBuf = "";
+    if (normalized) blocks.push(normalized);
+  };
+
+  for (const node of nodes) {
+    if (node === null || node === undefined) continue;
+    if (typeof node === "string") {
+      inlineBuf += node;
+      continue;
+    }
+    if (Array.isArray(node)) {
+      flushInline();
+      const nested = renderCardSequence(node).trim();
+      if (nested) blocks.push(nested);
+      continue;
+    }
+    if (typeof node !== "object") continue;
+    const obj = node as Record<string, unknown>;
+    const tag = typeof obj.tag === "string" ? obj.tag.toLowerCase() : "";
+    if (INLINE_CARD_TAGS.has(tag)) {
+      inlineBuf += renderInlineCardNode(obj);
+      continue;
+    }
+    flushInline();
+    const block = renderCardNode(obj).trim();
+    if (block) blocks.push(block);
+  }
+  flushInline();
+  return blocks.join("\n\n");
+}
+
+function renderCardNode(node: unknown): string {
+  if (node === null || node === undefined) return "";
+  if (typeof node === "string") return node.trim();
+  if (typeof node === "number" || typeof node === "boolean") return String(node);
+  if (Array.isArray(node)) return renderCardSequence(node);
+  if (typeof node !== "object") return "";
+
+  const obj = node as Record<string, unknown>;
+  const tag = typeof obj.tag === "string" ? obj.tag.toLowerCase() : "";
+  const prop = asRecord(obj.property);
+
+  if (INLINE_CARD_TAGS.has(tag)) {
+    return renderInlineCardNode(obj).trim();
+  }
+
+  if (tag === "heading") {
+    const rawLevel = Number(prop.level ?? obj.level);
+    const level = Number.isFinite(rawLevel) ? Math.min(Math.max(Math.trunc(rawLevel), 1), 6) : 2;
+    const text = Array.isArray(prop.elements)
+      ? renderCardSequence(prop.elements)
+      : Array.isArray(obj.elements)
+        ? renderCardSequence(obj.elements)
+        : typeof prop.content === "string"
+          ? prop.content
+          : typeof obj.content === "string"
+            ? obj.content
+            : "";
+    const trimmed = text.trim();
+    return trimmed ? `${"#".repeat(level)} ${trimmed}` : "";
+  }
+
+  if (tag === "list") {
+    return renderCardList(obj, prop);
+  }
+
+  if (tag === "table") {
+    return renderCardTable(obj, prop);
+  }
+
+  if (tag === "code_block") {
+    const lang =
+      typeof prop.language === "string"
+        ? prop.language.trim()
+        : typeof obj.language === "string"
+          ? obj.language.trim()
+          : "";
+    const code =
+      typeof prop.content === "string"
+        ? prop.content
+        : typeof obj.content === "string"
+          ? obj.content
+          : Array.isArray(prop.elements)
+            ? renderCardSequence(prop.elements)
+            : Array.isArray(obj.elements)
+              ? renderCardSequence(obj.elements)
+              : "";
+    const trimmed = code.replace(/\r\n?/g, "\n").replace(/\n+$/, "");
+    return trimmed ? `\`\`\`${lang}\n${trimmed}\n\`\`\`` : "";
+  }
+
+  if (tag === "blockquote" || tag === "quote") {
+    const inner = Array.isArray(prop.elements)
+      ? renderCardSequence(prop.elements)
+      : Array.isArray(obj.elements)
+        ? renderCardSequence(obj.elements)
+        : typeof prop.content === "string"
+          ? prop.content
+          : typeof obj.content === "string"
+            ? obj.content
+            : "";
+    const trimmed = inner.trim();
+    if (!trimmed) return "";
+    return trimmed
+      .split("\n")
+      .map((line) => `> ${line}`)
+      .join("\n");
+  }
+
+  if (tag === "hr" || tag === "divider") {
+    return "---";
+  }
+
+  if (tag === "markdown" || tag === "lark_md" || tag === "text") {
+    if (Array.isArray(prop.elements) && prop.elements.length > 0) {
+      return renderCardSequence(prop.elements);
+    }
+    if (Array.isArray(obj.elements) && obj.elements.length > 0) {
+      return renderCardSequence(obj.elements);
+    }
+    const content =
+      typeof prop.content === "string"
+        ? prop.content
+        : typeof obj.content === "string"
+          ? obj.content
+          : typeof obj.text === "string"
+            ? obj.text
+            : "";
+    if (content.trim()) return content.trim();
+    if (obj.text && typeof obj.text === "object") {
+      return renderCardNode(obj.text);
+    }
+    return "";
+  }
+
+  if (tag === "column_set") {
+    const cols = Array.isArray(prop.columns)
+      ? prop.columns
+      : Array.isArray(obj.columns)
+        ? obj.columns
+        : [];
+    return cols
+      .map((col) => renderCardNode(col).trim())
+      .filter(Boolean)
+      .join("\n\n");
+  }
+
+  if (tag === "collapsible_panel") {
+    const parts: string[] = [];
+    const panelHeader = asRecord(prop.header ?? obj.header);
+    const titleText = renderCardNode(panelHeader.title).trim();
+    if (titleText) parts.push(titleText);
+    const bodyText = Array.isArray(prop.elements)
+      ? renderCardSequence(prop.elements)
+      : Array.isArray(obj.elements)
+        ? renderCardSequence(obj.elements)
+        : "";
+    if (bodyText.trim()) parts.push(bodyText.trim());
+    return parts.join("\n\n");
+  }
+
+  const parts: string[] = [];
+  if (typeof prop.content === "string" && prop.content.trim()) {
+    parts.push(prop.content.trim());
+  } else if (typeof obj.content === "string" && obj.content.trim()) {
+    parts.push(obj.content.trim());
+  }
+  if (obj.text !== undefined) {
+    const t = renderCardNode(obj.text).trim();
+    if (t) parts.push(t);
+  }
+  if (prop.text !== undefined) {
+    const t = renderCardNode(prop.text).trim();
+    if (t) parts.push(t);
+  }
+  const fields = Array.isArray(prop.fields)
+    ? prop.fields
+    : Array.isArray(obj.fields)
+      ? obj.fields
+      : [];
+  for (const field of fields) {
+    const fObj = asRecord(field);
+    const ft = renderCardNode(fObj.text ?? fObj).trim();
+    if (ft) parts.push(ft);
+  }
+  if (Array.isArray(prop.elements) && prop.elements.length > 0) {
+    const elText = renderCardSequence(prop.elements).trim();
+    if (elText) parts.push(elText);
+  }
+  if (Array.isArray(obj.elements) && obj.elements.length > 0) {
+    const elText = renderCardSequence(obj.elements).trim();
+    if (elText) parts.push(elText);
+  }
+  if (Array.isArray(prop.items) && prop.items.length > 0) {
+    const itemText = renderCardList(obj, prop).trim();
+    if (itemText) parts.push(itemText);
   }
   if (obj.body && typeof obj.body === "object") {
-    collectCardText(obj.body, parts);
+    const bodyText = renderCardNode(obj.body).trim();
+    if (bodyText) parts.push(bodyText);
   }
-  if (obj.text && typeof obj.text === "object") {
-    collectCardText(obj.text, parts);
-  }
+  return parts.join("\n\n");
 }
 
 /**
@@ -346,12 +719,12 @@ export function extractFeishuMessageContent(
     if (typeof headerTitle.content === "string" && headerTitle.content.trim()) {
       parts.push(headerTitle.content.trim());
     }
-    collectCardText(cardObj.body ?? cardObj.elements ?? cardObj, parts);
-    const deduped: string[] = [];
-    for (const part of parts) {
-      if (deduped.at(-1) !== part) deduped.push(part);
-    }
-    const joined = deduped.join("\n").trim();
+    const bodyText = renderCardNode(cardObj.body ?? cardObj.elements ?? cardObj).trim();
+    if (bodyText) parts.push(bodyText);
+    const joined = parts
+      .join("\n\n")
+      .replace(/\n{3,}/g, "\n\n")
+      .trim();
     if (joined) return { text: joined, streaming };
     if (typeof parsed.title === "string" && parsed.title.trim()) {
       return { text: parsed.title.trim(), streaming };

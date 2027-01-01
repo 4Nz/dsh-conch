@@ -121,6 +121,180 @@ test("extractFeishuMessageContent：解析 Schema 2.0/1.0 interactive raw_card_c
   assert.equal(plain.text, "纯文本消息");
 });
 
+test("extractFeishuMessageContent：完整解析飞书编译后 raw_card_content AST（list、table、code_span、link、heading、br、code_block、blockquote）", () => {
+  // 复现真实 bug：整张卡片正文仅由 list + table 构成、无顶层 plain_text 时，必须提取完整内容而非返回空串。
+  const listAndTableOnlyCard = JSON.stringify({
+    json_card: JSON.stringify({
+      schema: "2.0",
+      config: { convertVersion: 1, enableForwardInteraction: false, streamingMode: false },
+      body: {
+        id: "_1",
+        tag: "body",
+        property: {
+          elements: [
+            {
+              id: "_2",
+              tag: "markdown",
+              property: {
+                originTag: "markdown",
+                elements: [
+                  {
+                    id: "_2_0",
+                    tag: "list",
+                    property: {
+                      items: [
+                        {
+                          type: "ol",
+                          level: 0,
+                          order: 1,
+                          elements: [
+                            { tag: "plain_text", property: { content: "Comfy Agent 主要能力" } },
+                          ],
+                        },
+                      ],
+                    },
+                  },
+                  {
+                    id: "_2_1",
+                    tag: "list",
+                    property: {
+                      items: [
+                        {
+                          type: "ul",
+                          level: 0,
+                          elements: [
+                            { tag: "plain_text", property: { content: "报错可一键 " } },
+                            { tag: "code_span", property: { content: "Ask agent" } },
+                            { tag: "plain_text", property: { content: " 附带上下文" } },
+                          ],
+                        },
+                        {
+                          type: "ul",
+                          level: 1,
+                          elements: [
+                            { tag: "plain_text", property: { content: "嵌套子项 " } },
+                            {
+                              tag: "link",
+                              property: {
+                                content: "官方文档",
+                                url: { url: "https://docs.comfy.org/agent" },
+                              },
+                            },
+                          ],
+                        },
+                      ],
+                    },
+                  },
+                  {
+                    id: "_2_2",
+                    tag: "table",
+                    property: {
+                      columns: [
+                        { name: "0", displayName: "来源", dataType: "markdown" },
+                        { name: "1", displayName: "URL", dataType: "markdown" },
+                      ],
+                      rows: [
+                        {
+                          0: {
+                            data: {
+                              tag: "markdown",
+                              property: {
+                                elements: [
+                                  { tag: "plain_text", property: { content: "官方产品页" } },
+                                ],
+                              },
+                            },
+                          },
+                          1: {
+                            data: {
+                              tag: "markdown",
+                              property: {
+                                elements: [
+                                  {
+                                    tag: "link",
+                                    property: {
+                                      content: "https://www.comfy.org/agent",
+                                      url: { url: "https://www.comfy.org/agent" },
+                                    },
+                                  },
+                                ],
+                              },
+                            },
+                          },
+                        },
+                      ],
+                    },
+                  },
+                ],
+              },
+            },
+          ],
+        },
+      },
+    }),
+    card_schema: 2,
+  });
+
+  const parsed = extractFeishuMessageContent(listAndTableOnlyCard, "interactive");
+  assert.equal(parsed.streaming, false);
+  assert.match(parsed.text, /1\. Comfy Agent 主要能力/);
+  assert.match(parsed.text, /- 报错可一键 `Ask agent` 附带上下文/);
+  assert.match(parsed.text, /  - 嵌套子项 \[官方文档\]\(https:\/\/docs\.comfy\.org\/agent\)/);
+  assert.match(parsed.text, /\| 来源 \| URL \|/);
+  assert.match(parsed.text, /\| 官方产品页 \| https:\/\/www\.comfy\.org\/agent \|/);
+
+  // 验证行内元素不再被错误拆行，且支持 heading / br / code_block / blockquote / div.fields。
+  const richCard = JSON.stringify({
+    json_card: JSON.stringify({
+      schema: "2.0",
+      config: { streamingMode: false },
+      body: {
+        tag: "body",
+        property: {
+          elements: [
+            {
+              tag: "markdown",
+              property: {
+                elements: [
+                  {
+                    tag: "heading",
+                    property: {
+                      level: 2,
+                      elements: [{ tag: "plain_text", property: { content: "结论" } }],
+                    },
+                  },
+                  { tag: "plain_text", property: { content: "使用 " } },
+                  { tag: "code_span", property: { content: "comfy-agent" } },
+                  { tag: "plain_text", property: { content: " 启动。" } },
+                  { tag: "br", property: {} },
+                  { tag: "plain_text", property: { content: "第二行内容" } },
+                  {
+                    tag: "code_block",
+                    property: { language: "bash", content: "comfy --enable-agent\n" },
+                  },
+                  {
+                    tag: "blockquote",
+                    property: {
+                      elements: [{ tag: "plain_text", property: { content: "注意 Credits 消耗" } }],
+                    },
+                  },
+                ],
+              },
+            },
+          ],
+        },
+      },
+    }),
+    card_schema: 2,
+  });
+  const richParsed = extractFeishuMessageContent(richCard, "interactive");
+  assert.equal(richParsed.streaming, false);
+  assert.match(richParsed.text, /## 结论/);
+  assert.match(richParsed.text, /使用 `comfy-agent` 启动。\n第二行内容/);
+  assert.match(richParsed.text, /```bash\ncomfy --enable-agent\n```/);
+  assert.match(richParsed.text, /> 注意 Credits 消耗/);
+});
+
 test("飞书远程通道：自动发现（含 needs_refresh 有效态、未登录、appId 不一致、无历史单聊）与一键连通测试", async (t) => {
   const dir = mkdtempSync(join(tmpdir(), "wb-feishu-"));
   const homeDir = join(dir, "home");
