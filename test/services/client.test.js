@@ -1658,3 +1658,144 @@ test("接力详情手动核对走独立接口，普通刷新仅读取列表", as
   assert.equal(calls.filter(c => c.endpoint === "relay_check_progress").length, 1);
   assert.equal(calls.find(c => c.endpoint === "relay_check_progress").args.id, "m-check");
 });
+
+test("接力详情目标会话无标题时不产生前置空行", async () => {
+  const ui = clientHarness({
+    async call(_, method) {
+      const endpoint = method.split("/").at(-1);
+      if (endpoint === "relay_records") {
+        return {
+          ok: true,
+          value: {
+            items: [{
+              id: "m-notitle",
+              kind: "message",
+              source_agent: "dsh",
+              target_agent: "workbuddy",
+              target_session_id: "local-assistant",
+              target_title: null,
+              summary: "测试消息",
+              status: "sent",
+              created_at: 100,
+              updated_at: 100,
+            }],
+            counts: { all: 1, running: 0, sent: 1, done: 0, warn: 0 },
+            next_cursor: null,
+          },
+        };
+      }
+      return { ok: true, value: endpoint === "agents" ? [] : { items: [] } };
+    },
+  });
+  let tree;
+  const settle = async () => { tree = ui.render(); await ui.flush(); tree = ui.render(); };
+  await settle();
+  ui.nodes(tree).find(n => n.props["data-tab"] === "relay").props.onClick();
+  await settle();
+  ui.nodes(tree).find(n => n.props["data-dsh-part"] === "relay-row").props.onClick();
+  await settle();
+  const dds = ui.nodes(tree).filter(n => n.type === "dd").map(n => n.children.join(""));
+  assert.ok(dds.includes("local-assistant"));
+  assert.ok(!dds.some(text => text.startsWith("\nlocal-assistant")));
+});
+
+test("WorkBuddy 订阅详情自动 inspect，编辑抽屉校验失败阈值，配置页有告警时优先定位待处理 Agent", async () => {
+  const calls = [];
+  const wbSub = {
+    id: "sub-wb-1",
+    type: "poll",
+    agent: "workbuddy",
+    external_session_id: "wb-local-1",
+    external_session_title: "WorkBuddy 本地助理",
+    external_cwd: null,
+    dsh_session_id: "dsh-1",
+    status: "active",
+    topic: "跟踪进度",
+    max_consecutive_failures: 3,
+    consecutive_failures: 0,
+    muted: false,
+    pending_events: 0,
+    decision_batch: null,
+    created_at: 1000,
+    updated_at: 1000,
+  };
+  const ui = clientHarness({
+    async call(_, method, args) {
+      const endpoint = method.split("/").at(-1);
+      calls.push({ endpoint, args });
+      if (endpoint === "agents") {
+        return { ok: true, value: [{ agent: "workbuddy", capabilities: { snapshot: true, sendMessage: true } }] };
+      }
+      if (endpoint === "list") return { ok: true, value: { items: [wbSub], next_cursor: null } };
+      if (endpoint === "events") return { ok: true, value: { items: [], next_sequence: null } };
+      if (endpoint === "inspect") {
+        return { ok: true, value: { runtime: "idle", closed: false, send_allowed: true, last_reply: "已就绪" } };
+      }
+      if (endpoint === "setup_overview") {
+        return {
+          ok: true,
+          value: {
+            plugin_version: "0.4.4",
+            previous_version: null,
+            upgraded: false,
+            dismissed: false,
+            first_time: false,
+            auto_synced_count: 0,
+            needs_attention: true,
+            show_banner: true,
+            checked_at: 1000,
+            agents: [{
+              agent: "claude",
+              configured: true,
+              detected: true,
+              overall: "needs_action",
+              version: "1.0.0",
+              installed_optional_skills: [],
+              outdated: [{ key: "skill", status: "outdated", message: "需更新" }],
+              missing: [],
+              conflict: [],
+              updated_items: [],
+              next_steps: [],
+            }],
+          },
+        };
+      }
+      if (endpoint === "setup_check") {
+        return { ok: true, value: { agent: args.agent, overall: "needs_action", version: "1.0.0", items: [], optional_skills: [], next_steps: [] } };
+      }
+      return { ok: true, value: {} };
+    },
+  });
+  let tree;
+  const settle = async () => { tree = ui.render(); await ui.flush(); tree = ui.render(); };
+  await settle();
+
+  // 1. 打开 WorkBuddy 订阅详情，应自动调用 inspect 并启用「发送消息」
+  ui.nodes(tree).find(n => n.props["data-dsh-part"] === "subscription-row").props.onClick();
+  await settle();
+  assert.equal(calls.some(c => c.endpoint === "inspect" && c.args.agent === "workbuddy"), true);
+  const sendBtn = ui.nodes(tree).find(n => n.type === "button" && n.children.includes("发送消息"));
+  assert.equal(sendBtn.props.disabled, false);
+
+  // 2. 打开「修改配置」，输入非法值 0 应禁用保存并显示错误提示
+  ui.nodes(tree).find(n => n.type === "button" && n.children.includes("修改配置")).props.onClick();
+  await settle();
+  const failInput = ui.nodes(tree).find(n => n.type === "input" && n.props["aria-label"] === "连续失败阈值");
+  failInput.props.onChange({ target: { value: "0" } });
+  tree = ui.render();
+  assert.equal(ui.nodes(tree).find(n => n.type === "button" && n.children.includes("保存")).props.disabled, true);
+  assert.ok(ui.nodes(tree).some(n => n.props.role === "alert" && String(n.children).includes("1 到 100")));
+  failInput.props.onChange({ target: { value: "5" } });
+  tree = ui.render();
+  assert.equal(ui.nodes(tree).find(n => n.type === "button" && n.children.includes("保存")).props.disabled, false);
+
+  // 关闭抽屉后切到「配置」Tab，有待处理项时应优先定位到 claude 而非 general
+  ui.nodes(tree).find(n => n.type === "button" && n.children.includes("取消")).props.onClick();
+  await settle();
+  ui.nodes(tree).find(n => n.props["data-tab"] === "setup").props.onClick();
+  await settle();
+  assert.equal(
+    ui.nodes(tree).find(n => n.props["data-dsh-part"] === "setup-agent-tab" && n.props["data-agent"] === "claude").props["aria-pressed"],
+    true,
+  );
+});

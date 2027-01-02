@@ -15,6 +15,15 @@ import {
   typeLabel,
 } from "./format.js";
 
+function validateFailuresInput(value: string): string {
+  const trimmed = value.trim();
+  if (!trimmed) return "请输入连续失败阈值（1–100 的整数）。";
+  const num = Number(trimmed);
+  if (!Number.isInteger(num) || num < 1 || num > 100)
+    return "连续失败阈值须为 1 到 100 之间的整数。";
+  return "";
+}
+
 export function renderCreateDrawer(ctx: {
   agent: string;
   external: string;
@@ -59,6 +68,7 @@ export function renderCreateDrawer(ctx: {
     onChangeTopic,
     onChangeFailures,
   } = ctx;
+  const failuresError = validateFailuresInput(failures);
   return h(
     Drawer,
     { title: "新建订阅", onClose },
@@ -75,6 +85,12 @@ export function renderCreateDrawer(ctx: {
         ...(doubaoCliEnabled ? ([["doubao", "豆包 (CLI)"]] as [string, string][]) : []),
         ...(workbuddyEnabled ? ([["workbuddy", "WorkBuddy (本地助理)"]] as [string, string][]) : []),
       ]),
+      agent === "claude" &&
+        h(
+          "div",
+          { className: "notice muted small" },
+          "选择已有的 Claude Code 终端或 CLI 会话进行订阅。订阅只查阅历史记录，不接管原会话；向终端内活跃会话发送消息需已启用 Claude Channel。",
+        ),
       agent === "workbuddy" &&
         h(
           "div",
@@ -168,6 +184,7 @@ export function renderCreateDrawer(ctx: {
         }),
       ),
       fieldInput("连续失败阈值", failures, onChangeFailures, { min: 1, max: 100 }),
+      failuresError && h("p", { className: "error small", role: "alert" }, failuresError),
       candidateError && h("p", { className: "error", role: "alert" }, candidateError),
       h(
         "p",
@@ -183,7 +200,7 @@ export function renderCreateDrawer(ctx: {
           {
             className: "primary",
             type: "submit",
-            disabled: busy || !external || candidateLoading,
+            disabled: busy || !external || candidateLoading || Boolean(failuresError),
           },
           busy ? "正在保存…" : "创建订阅",
         ),
@@ -394,7 +411,8 @@ export function renderDetailDrawer(
     (sub.agent === "codex" ||
       sub.agent === "agy" ||
       sub.agent === "hermes" ||
-      sub.agent === "grok") &&
+      sub.agent === "grok" ||
+      sub.agent === "workbuddy") &&
       !canSend &&
       h(
         "p",
@@ -432,7 +450,8 @@ export function renderDetailDrawer(
     (sub.agent === "codex" ||
       sub.agent === "agy" ||
       sub.agent === "hermes" ||
-      sub.agent === "grok") &&
+      sub.agent === "grok" ||
+      sub.agent === "workbuddy") &&
       h(
         "p",
         { className: "notice muted" },
@@ -440,7 +459,9 @@ export function renderDetailDrawer(
           ? "Hermes 订阅与查阅只读 state.db；发送消息直接通过无头 hermes CLI 续接，不要求打开会话，历史读取状态未知不代表任务完成。"
           : sub.agent === "grok"
             ? "Grok 订阅与查阅只读本地会话记录；发送消息通过无头 grok -p 续接（保留本机权限策略，活跃 TUI 持有时自动保护），历史读取状态未知不代表任务完成。"
-            : "订阅和查阅不要求会话可发送；发送能力以当前连接与会话检查结果为准，实时状态未知不代表任务完成。",
+            : sub.agent === "workbuddy"
+              ? "WorkBuddy 订阅与查阅只读本地助理状态；发送消息需远程通道就绪或 OAuth 授权且电脑端 WorkBuddy 在线。"
+              : "订阅和查阅不要求会话可发送；发送能力以当前连接与会话检查结果为准，实时状态未知不代表任务完成。",
       ),
     h("footer", null, controls),
   );
@@ -490,19 +511,45 @@ export function renderEditDrawer(
     onSave: (sub: any) => void;
   },
 ) {
+  const failuresError = validateFailuresInput(failures);
   return h(
     Drawer,
     { title: "修改订阅配置", onClose },
     h(
-      "p",
-      { className: "muted" },
-      "固定创建后 24 小时截止；检查频率交由 DSH 按主题及用户要求规划。",
-    ),
-    fieldInput("连续失败阈值", failures, onChangeFailures, { min: 1, max: 100 }),
-    error && h("p", { role: "alert", className: "error" }, error),
-    h("footer", null,
-      h("button", { disabled: busy, onClick: onClose }, "取消"),
-      h("button", { className: "primary", disabled: busy, onClick: () => onSave(sub) }, "保存"),
+      "form",
+      {
+        className: "fields",
+        onSubmit: (event: Event) => {
+          event.preventDefault();
+          if (!busy && !failuresError) onSave(sub);
+        },
+      },
+      h(
+        "p",
+        { className: "muted" },
+        "固定创建后 24 小时截止；检查频率交由 DSH 按主题及用户要求规划。",
+      ),
+      fieldInput("连续失败阈值", failures, onChangeFailures, { min: 1, max: 100 }),
+      failuresError && h("p", { role: "alert", className: "error small" }, failuresError),
+      error && h("p", { role: "alert", className: "error" }, error),
+      h(
+        "footer",
+        null,
+        h("button", { type: "button", disabled: busy, onClick: onClose }, "取消"),
+        h(
+          "button",
+          {
+            type: "submit",
+            className: "primary",
+            disabled: busy || Boolean(failuresError),
+            onClick: (event: Event) => {
+              event?.preventDefault?.();
+              if (!busy && !failuresError) onSave(sub);
+            },
+          },
+          "保存",
+        ),
+      ),
     ),
   );
 }

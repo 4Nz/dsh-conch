@@ -214,6 +214,7 @@ function aliasInput(
         "aria-label": `收起 ${label} 别名`,
         "aria-expanded": true,
         disabled,
+        onMouseDown: (event: MouseEvent<HTMLButtonElement>) => event.preventDefault(),
         onClick: collapse,
       }, panelIcon("down")),
     ),
@@ -226,6 +227,7 @@ function aliasInput(
           type: "button",
           disabled,
           "aria-label": `删除 ${label} 别名 ${name}`,
+          onMouseDown: (event: MouseEvent<HTMLButtonElement>) => event.preventDefault(),
           onClick: (event: MouseEvent<HTMLButtonElement>) => {
             event.currentTarget.closest(".alias-editor-row")?.querySelector<HTMLInputElement>(".alias-list-input")?.focus();
             update({ aliases: row.aliases.filter((item) => item !== name) });

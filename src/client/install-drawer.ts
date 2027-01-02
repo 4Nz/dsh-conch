@@ -233,6 +233,8 @@ export interface InstallDrawerContext {
   onSyncAll?: () => void;
   installError: string;
   setupMessage: string;
+  copiedCommand?: string | null;
+  onCopyCommand?: (command: string) => void;
   onClose: () => void;
   onChangeAgent: (agent: string) => void;
   onToggleOptionalSkill: (name: string, checked: boolean) => void;
@@ -289,12 +291,27 @@ export function renderInstallDrawer(ctx: InstallDrawerContext) {
     onSyncAll,
     installError,
     setupMessage,
+    copiedCommand = null,
+    onCopyCommand,
     onClose,
     onChangeAgent,
     onToggleOptionalSkill,
     onRunSetup,
     onStartProbe,
   } = ctx;
+
+  const triggerCopy = (command: string) =>
+    onCopyCommand ? onCopyCommand(command) : copyCommand(command);
+  const copyBtn = (command: string, label: string) =>
+    h(
+      "button",
+      {
+        type: "button",
+        className: "small",
+        onClick: () => triggerCopy(command),
+      },
+      copiedCommand === command ? "已复制" : label,
+    );
 
   const activeDoubaoMode: DoubaoMode =
     doubaoModeConfig?.mode ?? setupOverview?.doubao?.mode ?? "web";
@@ -618,7 +635,7 @@ export function renderInstallDrawer(ctx: InstallDrawerContext) {
                     h("summary", { className: "muted small" }, "在终端手动安装"),
                     h("div", { className: "setup-cmd-row" },
                       h("code", { className: "setup-cmd-code" }, installCmd),
-                      h("button", { type: "button", className: "small", onClick: () => copyCommand(installCmd) }, "复制安装命令"),
+                      copyBtn(installCmd, "复制安装命令"),
                     ),
                     h("p", { className: "muted small" }, "在终端执行命令，安装完成后点击「重新检测」。"),
                   ),
@@ -707,15 +724,7 @@ export function renderInstallDrawer(ctx: InstallDrawerContext) {
                         },
                         doubaoBusy ? "正在启动…" : "在终端打开扫码登录",
                       ),
-                    h(
-                      "button",
-                      {
-                        type: "button",
-                        className: "small",
-                        onClick: () => copyCommand(loginCmd),
-                      },
-                      "复制命令",
-                    ),
+                    copyBtn(loginCmd, "复制命令"),
                   ),
                   h(
                     "p",
@@ -1445,15 +1454,7 @@ export function renderInstallDrawer(ctx: InstallDrawerContext) {
                 { className: "setup-cmd-code" },
                 remote.cli_tool.login_command,
               ),
-              h(
-                "button",
-                {
-                  type: "button",
-                  className: "small",
-                  onClick: () => copyCommand(remote.cli_tool.login_command),
-                },
-                "复制登录命令",
-              ),
+              copyBtn(remote.cli_tool.login_command, "复制登录命令"),
             ),
           wb.last_test &&
             h(
@@ -1783,15 +1784,7 @@ export function renderInstallDrawer(ctx: InstallDrawerContext) {
                   },
                   "打开授权页 ↗",
                 ),
-                h(
-                  "button",
-                  {
-                    type: "button",
-                    className: "small",
-                    onClick: () => copyCommand(wb.authorize_url!),
-                  },
-                  "复制链接",
-                ),
+                copyBtn(wb.authorize_url!, "复制链接"),
                 onWorkBuddyAction &&
                   h(
                     "button",
@@ -2123,15 +2116,7 @@ export function renderInstallDrawer(ctx: InstallDrawerContext) {
               "div",
               { className: "setup-cmd-row" },
               h("code", { className: "setup-cmd-code" }, "grok login"),
-              h(
-                "button",
-                {
-                  type: "button",
-                  className: "small",
-                  onClick: () => copyCommand("grok login"),
-                },
-                "复制登录命令",
-              ),
+              copyBtn("grok login", "复制登录命令"),
             ),
           ),
       );
