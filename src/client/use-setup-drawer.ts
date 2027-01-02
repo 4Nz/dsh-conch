@@ -215,6 +215,33 @@ export function useSetupDrawer({
   const cliTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   const [installError, setInstallError] = useState("");
   const [setupMessage, setSetupMessage] = useState("");
+  const [copiedCommand, setCopiedCommand] = useState<string | null>(null);
+  const copyTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+
+  useEffect(() => () => {
+    if (copyTimer.current !== undefined) clearTimeout(copyTimer.current);
+  }, []);
+
+  function copySetupCommand(command: string) {
+    try {
+      if (
+        typeof navigator !== "undefined" &&
+        navigator.clipboard &&
+        typeof navigator.clipboard.writeText === "function"
+      ) {
+        void navigator.clipboard.writeText(command).then(
+          () => {
+            setCopiedCommand(command);
+            if (copyTimer.current !== undefined) clearTimeout(copyTimer.current);
+            copyTimer.current = setTimeout(() => setCopiedCommand(null), 2000);
+          },
+          () => {},
+        );
+      }
+    } catch {
+      /* 剪贴板不可用时用户可直接从命令块复制 */
+    }
+  }
 
   function syncDoubaoModeFromOverview(overview: SetupOverview | null) {
     if (!overview?.doubao) return;
@@ -1070,6 +1097,8 @@ export function useSetupDrawer({
     workbuddyError,
     installError,
     setupMessage,
+    copiedCommand,
+    copySetupCommand,
     openInstallDrawer,
     refreshSetupOverview,
     syncAllSetup,

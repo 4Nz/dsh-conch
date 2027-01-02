@@ -216,6 +216,7 @@ export function AgentRelayPanel({ rpc, openSession }: PanelProps) {
   closeDrawer = () => {
     detail.bumpGenerations();
     create.setConflict(null);
+    setError("");
     setDrawer("");
   };
 
@@ -600,6 +601,7 @@ export function AgentRelayPanel({ rpc, openSession }: PanelProps) {
         "data-dsh-part": "subscription-row",
         onClick: () => {
           detail.resetSnapshot();
+          setError("");
           setSelected(sub.id);
           setDrawer("detail");
         },
@@ -713,8 +715,13 @@ export function AgentRelayPanel({ rpc, openSession }: PanelProps) {
               disabled: lockConflict || retryingLock,
               onClick: () => {
                 if (tab === "setup") return;
-                if (setup.installAgent === "general") setTab("setup");
-                else setup.openInstallDrawer("general");
+                if (hasSetupAttention) {
+                  setup.openInstallDrawer();
+                } else if (setup.installAgent === "general") {
+                  setTab("setup");
+                } else {
+                  setup.openInstallDrawer("general");
+                }
               },
             },
             "配置",
@@ -1018,6 +1025,8 @@ export function AgentRelayPanel({ rpc, openSession }: PanelProps) {
           onSyncAll: () => void setup.syncAllSetup(),
           installError: setup.installError,
           setupMessage: setup.setupMessage,
+          copiedCommand: setup.copiedCommand,
+          onCopyCommand: setup.copySetupCommand,
           onClose: () => setTab("subscriptions"),
           enableAgySandbox: setup.enableAgySandbox,
           onToggleSandbox: setup.setEnableAgySandbox,
@@ -1073,10 +1082,12 @@ export function AgentRelayPanel({ rpc, openSession }: PanelProps) {
         onInspect: (sub) => void detail.inspect(sub),
         onOpenSend: () => {
           detail.setMessage("");
+          setError("");
           setDrawer("send");
         },
         onOpenEdit: (sub) => {
           create.setFailures(String(sub.max_consecutive_failures));
+          setError("");
           setDrawer("edit");
         },
         eventSection: renderEventSection(activeSub, {
@@ -1173,6 +1184,8 @@ export function AgentRelayPanel({ rpc, openSession }: PanelProps) {
         onSyncAll: () => void setup.syncAllSetup(),
         installError: setup.installError,
         setupMessage: setup.setupMessage,
+        copiedCommand: setup.copiedCommand,
+        onCopyCommand: setup.copySetupCommand,
         onClose: closeDrawer,
         enableAgySandbox: setup.enableAgySandbox,
         onToggleSandbox: setup.setEnableAgySandbox,
